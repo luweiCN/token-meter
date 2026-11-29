@@ -353,7 +353,7 @@ public struct PricingSnapshot: Equatable, Codable {
 
     /// 从随包分发的快照加载。运行时不发起任何网络请求。
     public static func loadBundled() throws -> PricingSnapshot {
-        guard let url = Bundle.module.url(forResource: "litellm-pricing", withExtension: "json") else {
+        guard let url = PackagedResources.core.url(forResource: "litellm-pricing", withExtension: "json") else {
             throw PricingError.bundledSnapshotMissing
         }
         return try load(from: url)

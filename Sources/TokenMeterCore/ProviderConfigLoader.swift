@@ -2,7 +2,7 @@ import Foundation
 
 public enum ProviderConfigLoader {
     private static let bundled: TokenMeterConfig = {
-        guard let url = Bundle.module.url(forResource: "account-providers", withExtension: "json"),
+        guard let url = PackagedResources.core.url(forResource: "account-providers", withExtension: "json"),
               let config = try? decode(Data(contentsOf: url)) else {
             preconditionFailure("Missing bundled account provider configuration")
         }

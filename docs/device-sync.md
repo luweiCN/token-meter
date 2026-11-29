@@ -39,7 +39,7 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 - **设备服务与 CLI**默认在启动时和每六小时检查 GitHub Releases 的最新正式版。在线设备发现较新版本且发行版含本机系统与架构对应的 CLI 资产时，会校验 GitHub 提供的 SHA-256 并运行候选程序自检，再原子切换活动版本。监督进程启动新版本并保留前一版供启动失败时回退。同一数字版本的正式版高于 `-dev` 构建。GitHub 请求失败时，常驻服务会在下一轮重试。使用 `token-meter update` 可立即检查，使用 `token-meter config auto-update false` 可关闭自动检查。
 - **macOS 桌面 App**在启动时检查新版，检查间隔至少 24 小时。新版可从菜单栏右键菜单安装，App 会下载对应架构的 ZIP、校验 SHA-256、替换应用并重启。随包分发的 `TokenMeterIndex` 随 App 一起更新。
 
-正式发行版从同一个 Git 标签构建 macOS 应用包和独立 CLI。发布工作流核对所有资产的 SHA-256 后才将 Release 公开。[发布工作流](../.github/workflows/release.yml)
+正式发行版从同一个 Git 标签构建 macOS 应用包和独立 CLI。桌面应用和采集器都通过包内资源读取检查，发布工作流核对所有资产的 SHA-256 后才将 Release 公开。[发布工作流](../.github/workflows/release.yml)
 
 ## 连接两台设备
 

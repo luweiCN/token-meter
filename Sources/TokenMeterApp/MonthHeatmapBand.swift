@@ -1,9 +1,12 @@
 import Foundation
 import SwiftUI
+import TokenMeterCore
 
 /// 与全年活跃度共用资源中的固定阈值和颜色，月份与峰值不参与分档。
 enum MonthHeatmapBand: Int, CaseIterable {
     case zero, lightBlue, blue, cyan, green, yellow, red
+
+    static let resourceBundle = PackagedResources.load("TokenMeter_TokenMeterApp", swiftPM: .module)
 
     var minimumTokens: Int64 {
         Self.definitions[rawValue].minimumTokens
@@ -50,7 +53,7 @@ enum MonthHeatmapBand: Int, CaseIterable {
     }
 
     private static let definitions: [Definition] = {
-        guard let url = Bundle.module.url(forResource: "token-heatmap-bands", withExtension: "json") else {
+        guard let url = resourceBundle.url(forResource: "token-heatmap-bands", withExtension: "json") else {
             preconditionFailure("Missing bundled token heatmap configuration")
         }
         do {

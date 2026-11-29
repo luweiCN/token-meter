@@ -46,12 +46,13 @@ cp "$ROOT_DIR/Resources/branding/TokenMeter.icns" \
 npm run rebuild:native --prefix "$RESOURCES_DIR/Electron" -- -f -w better-sqlite3 --build-from-source
 node "$RESOURCES_DIR/Electron/node_modules/electron/cli.js" --version >/dev/null
 
-# SwiftPM 的 Bundle.module 优先从 Bundle.main.resourceURL 查找资源包。
-# 放进标准 Resources 目录后一起签名，避免根目录资源落在签名之外。
+# 桌面 App 和采集器都从签名覆盖的标准 Resources 目录加载数据。
 cp -R "$SWIFT_BIN_DIR/TokenMeter_TokenMeterApp.bundle" "$RESOURCES_DIR/TokenMeter_TokenMeterApp.bundle"
 cp -R "$SWIFT_BIN_DIR/TokenMeter_TokenMeterCore.bundle" "$RESOURCES_DIR/TokenMeter_TokenMeterCore.bundle"
 codesign --remove-signature "$BUILD_APP_DIR" 2>/dev/null || true
 codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$BUILD_APP_DIR" >/dev/null
 codesign --verify --deep --strict "$BUILD_APP_DIR"
+"$MACOS_DIR/TokenMeterApp" _check-resources
+"$MACOS_DIR/TokenMeterIndex" _check-resources
 
 echo "$BUILD_APP_DIR"

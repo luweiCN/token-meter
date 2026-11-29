@@ -5,7 +5,13 @@ import TokenMeterCore
 @main
 struct TokenMeterIndex {
     static func main() async {
-        do { try await scan() }
+        do {
+            if CommandLine.arguments.dropFirst().elementsEqual(["_check-resources"]) {
+                try PackagedResources.checkCore()
+                return
+            }
+            try await scan()
+        }
         catch LocalAgentScannerError.scanAlreadyInProgress { exit(75) }
         catch {
             FileHandle.standardError.write(Data("TokenMeterIndex: \(error)\n".utf8))
