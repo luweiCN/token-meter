@@ -210,7 +210,7 @@ func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) 
 		}
 	}
 	for group, items := range grouped {
-		title := map[string]string{"gemini": "Gemini", "3p": "Claude/GPT", "gemini-argon-wtu": "Gemini Argon WTU"}[group]
+		title := map[string]string{"gemini": "Antigravity", "3p": "Claude/GPT", "gemini-argon-wtu": "Gemini Argon WTU"}[group]
 		if title == "" {
 			title = group
 		}

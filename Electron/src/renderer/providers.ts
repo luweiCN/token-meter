@@ -41,7 +41,7 @@ export function providerColor(id: string): string {
 export const QUOTA_PROVIDERS: Array<{ id: string; name: string; shortName?: string; pill: string; how: string; src: string; keyed?: boolean; login?: boolean }> = [
   { id: 'codex', name: 'Codex', pill: '自动接入', how: '自动读取本机登录凭证', src: '~/.codex/auth.json' },
   { id: 'claude-code', name: 'Claude Code', pill: '自动接入', how: '自动读取本机登录凭证', src: '钥匙串 · Claude Code-credentials' },
-  { id: 'antigravity', name: 'Antigravity', shortName: 'AGY', pill: 'CLI 接入', how: '自动查询已登录账号的 Gemini 和 Claude/GPT 额度', src: 'Antigravity CLI · /usage' },
+  { id: 'antigravity', name: 'Antigravity', shortName: 'AGY', pill: 'CLI 接入', how: '自动查询已登录账号的 Antigravity 和 Claude/GPT 额度', src: 'Antigravity CLI · /usage' },
   { id: 'zhipu', name: '智谱 GLM', pill: '环境变量', how: 'API Key · 应用内填写或读取环境变量', src: 'ZHIPU_API_KEY', keyed: true },
   { id: 'opencode-go', name: 'OpenCode Go', pill: '自动接入', how: '通过 OpenCode 账户登录或 Go API Key 读取额度', src: '~/.config/opencode/opencode-quota/opencode-go.json', login: true },
   { id: 'command-code', name: 'Command Code', pill: 'API Key', how: 'Studio API Key · 不依赖 Command Code CLI', src: 'COMMAND_CODE_API_KEY · ~/.commandcode/auth.json', keyed: true },

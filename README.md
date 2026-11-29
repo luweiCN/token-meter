@@ -69,7 +69,7 @@
 |---|---|
 | Claude Code | 钥匙串（本机登录态） |
 | Codex | `~/.codex/auth.json` |
-| Antigravity（AGY） | 在设置中开启后，用已登录的 CLI 自动查询额度。展开可查看 Gemini、Claude/GPT 和模型专属窗口。[使用与额度规则](docs/antigravity-quota.md) |
+| Antigravity（AGY） | 在设置中开启后，用已登录的 CLI 自动查询额度。展开可查看 Antigravity、Claude/GPT 和模型专属窗口。[使用与额度规则](docs/antigravity-quota.md) |
 | 智谱 GLM | 应用内填写（存钥匙串）或 `ZHIPU_API_KEY` |
 | OpenCode Go | 在设置中登录 OpenCode 账户，或使用 Go API Key |
 | Command Code | 应用内填写 Studio API Key（存钥匙串）、`COMMAND_CODE_API_KEY` 或 `~/.commandcode/auth.json`；无需安装 CLI |

@@ -297,9 +297,8 @@ func TestGrokMoneyWithNoReportedPercent(t *testing.T) {
 		expectedRemaining, expectedUsed, expectedCap string
 		pct                                          *float64
 	}{
-		{`{"config":{"prepaidBalance":{}}}`, "0.00", "", "", nil},
 		{`{"config":{"prepaidBalance":{"val":500}}}`, "5.00", "", "", nil},
-		{`{"monthlyLimit":0,"totalUsed":1}`, "", "0.01", "0.00", nil},
+		{`{"monthlyLimit":0,"totalUsed":1}`, "", "0.01", "", nil},
 		{`{"monthlyLimit":{"val":10000},"usage":{"totalUsed":{"val":2500},"onDemandUsed":{"val":500}}}`, "", "20.00", "100.00", new(float64(20))},
 	} {
 		s, err := grokBillingJSON([]byte(tc.payload), grokProviderFixture)
@@ -311,7 +310,7 @@ func TestGrokMoneyWithNoReportedPercent(t *testing.T) {
 			t.Fatal(tc.payload, m)
 		}
 	}
-	for _, raw := range []string{`{"prepaidBalance":null}`, `{"prepaidBalance":{"val":"NaN"}}`, `{"prepaidBalance":{"val":-1}}`, `{"prepaidBalance":{"other":1}}`, `{"prepaidBalance":{"val":1.5}}`} {
+	for _, raw := range []string{`{"config":{"prepaidBalance":{}}}`, `{"prepaidBalance":null}`, `{"prepaidBalance":{"val":"NaN"}}`, `{"prepaidBalance":{"val":-1}}`, `{"prepaidBalance":{"other":1}}`, `{"prepaidBalance":{"val":1.5}}`, `{"onDemandUsed":{"val":0},"onDemandCap":{"val":0},"prepaidBalance":{"val":0}}`} {
 		if _, err := grokBillingJSON([]byte(raw), grokProviderFixture); !errors.Is(err, errGrokNoQuota) {
 			t.Fatal(raw, err)
 		}

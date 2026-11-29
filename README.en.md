@@ -70,7 +70,7 @@ Doubao Work is not integrated because no token/cost ledger could be validated re
 |---|---|
 | Claude Code | Keychain (local login) |
 | Codex | `~/.codex/auth.json` |
-| Antigravity (AGY) | Enable in Settings to refresh quota automatically using the signed-in CLI. Expand the card for Gemini, Claude/GPT, and model-specific limits. [Setup and quota rules](docs/antigravity-quota.md) |
+| Antigravity (AGY) | Enable in Settings to refresh quota automatically using the signed-in CLI. Expand the card for Antigravity, Claude/GPT, and model-specific limits. [Setup and quota rules](docs/antigravity-quota.md) |
 | Zhipu GLM | In-app key (stored in Keychain) or `ZHIPU_API_KEY` |
 | OpenCode Go | Sign in with your OpenCode account in Settings, or use a Go API key |
 | Grok Build | `~/.grok/auth.json` (`grok login`) |

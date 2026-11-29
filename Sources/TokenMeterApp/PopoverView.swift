@@ -1415,7 +1415,8 @@ struct QuotaDisplayModel {
                 let isGoogle = snapshot.providerId == AntigravityQuota.providerID
                 let isPrimary = isGoogle ? group.id == "gemini"
                     : (snapshot.providerId == "codex" ? group.id == "codex" : group.title == snapshot.displayName)
-                let label = (isPrimary && !isGoogle) || group.title == window ? window : "\(group.title) \(window)"
+                let ownLabel = group.id.hasSuffix("-billing") || (isPrimary && !isGoogle) || group.title == window
+                let label = ownLabel ? window : "\(group.title) \(window)"
                 return (label, metric, isPrimary, group.id)
             }
         }
@@ -1559,6 +1560,9 @@ struct QuotaDisplayModel {
         let quantities = labeledMetrics.flatMap { entry -> [DetailRow] in
             let m = entry.metric
             guard m.usedPercent == nil, m.remainingPercent == nil else { return [] }
+            if entry.groupID.hasSuffix("-billing") {
+                return Self.billingDetail(entry)
+            }
             let fields = [("剩余", m.remainingAmount), ("已用", m.usedAmount), ("总额", m.totalAmount)]
                 .compactMap { field, value in value.flatMap { $0.isEmpty ? nil : (field, $0) } }
             if fields.isEmpty, snapshot.providerId == AntigravityQuota.providerID, let detail = m.detail {
@@ -1585,7 +1589,8 @@ struct QuotaDisplayModel {
         let canUseHeader = summarySegments.isEmpty && snapshot.status == .ok && !isWarn
             && snapshot.accountCredits?.displayBalance == nil && extras.isEmpty && (resetCredits?.availableCount ?? 0) == 0
         let summary = snapshot.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if canUseHeader, quantities.count == 1, let row = quantities.first {
+        let promotesSingleAmount = quantities.count == 1 && quantities[0].id.first?.hasSuffix("-billing") != true
+        if canUseHeader, promotesSingleAmount, let row = quantities.first {
             if labeledMetrics.count == 1, labeledMetrics[0].metric.kind == .tokens, let summary, !summary.isEmpty {
                 plainSummary = summary
             } else {
@@ -1604,6 +1609,25 @@ struct QuotaDisplayModel {
             }
             plainSummaryHelp = plainSummary
         }
+    }
+
+    /// Grok 资金行：0 不占一行；同一项的已用和总额合成一条，避免拆成「已用 / 总额」两行。
+    private static func billingDetail(_ entry: (label: String, metric: UsageMetric, isPrimary: Bool, groupID: String)) -> [DetailRow] {
+        let metric = entry.metric
+        let unit = metric.unit.flatMap { $0.isEmpty ? nil : " " + $0 } ?? ""
+        let visible = [("已用", metric.usedAmount), ("总额", metric.totalAmount), ("剩余", metric.remainingAmount)].compactMap { name, raw -> (String, String)? in
+            guard let raw, !raw.isEmpty, !isZeroAmount(raw) else { return nil }
+            return (name, raw)
+        }
+        guard !visible.isEmpty else { return [] }
+        let value = visible.map { "\($0.0) \(compactAmount($0.1))\(unit)" }.joined(separator: " · ")
+        let exact = visible.map { "\($0.0) \($0.1)\(unit)" }.joined(separator: " · ")
+        return [DetailRow(id: [entry.groupID, metric.id], label: entry.label, value: value, exactValue: exact)]
+    }
+
+    private static func isZeroAmount(_ raw: String) -> Bool {
+        guard let value = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")) else { return false }
+        return value == 0
     }
 
     private static func compactAmount(_ raw: String) -> String {
@@ -1761,8 +1785,8 @@ private struct QuotaGroupView: View {
         )
     }
 
-    private func creditDetail(_ row: QuotaDisplayModel.DetailRow) -> some View {
-        HStack(spacing: 8) {
+    @ViewBuilder private func creditDetail(_ row: QuotaDisplayModel.DetailRow) -> some View {
+        let line = HStack(spacing: 8) {
             Text(verbatim: row.label).foregroundStyle(theme.fg2)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
@@ -1773,6 +1797,17 @@ private struct QuotaGroupView: View {
         .background(PopoverToolTip(text: row.help).accessibilityHidden(true))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: row.help))
+        if row.id.first?.hasSuffix("-billing") == true {
+            line
+                .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(theme.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
+                )
+        } else {
+            line
+        }
     }
 
     @ViewBuilder private var summaryRow: some View {
