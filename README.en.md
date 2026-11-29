@@ -23,7 +23,7 @@ Codex reset cards show the remaining days, hours, or minutes. An opt-in setting 
 - **16 switchable styles**: concentric rings, bars, capsules, dot grid, sentinel, stacked deck… swap whenever you're bored
 - **Deep customization**: toggle brand name / glyph / numbers independently, per-provider window selection, today-usage tail (tokens / cost / off)
 - **Quota alerts**: system notification when usage crosses your threshold
-- **One-click self-update**: download, SHA-256 verify, atomic swap, and relaunch in one go (the existing install is never touched unless every check passes)
+- The app checks for newer releases on launch and offers **one-click installation**. It verifies the download against its SHA-256 checksum before replacing the app and relaunching. [Desktop and CLI updates](docs/device-sync.md#更新)
 
 ### Main window (Electron)
 

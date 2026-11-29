@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -199,6 +200,10 @@ func (s *Store) serve(ctx context.Context) error {
 		return err
 	})
 	workers.Go(func() { s.nativeLoop(ctx) })
+	if runtime.GOOS == "linux" {
+		client := &http.Client{Timeout: 2 * time.Minute}
+		start(time.Hour, "pricing", func() error { return refreshPrices(ctx, client, s.home) })
+	}
 	start(time.Minute, "accounts", func() error { return s.refreshAccounts(ctx, "", false) })
 	start(time.Minute, "Codex reset cards", func() error { return s.checkResetCards(ctx) })
 	start(time.Minute, "scan", s.scan)

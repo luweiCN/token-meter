@@ -14,7 +14,7 @@ TokenMeter 保留来源上报的 Token 和 USD 成本；需要本地换算时，
 
 上下文选档依据见[阿里云分档规则](https://www.alibabacloud.com/help/en/model-studio/model-pricing#tiered-pricing-rules)。缓存费用应分别核对[阿里云缓存规则](https://www.alibabacloud.com/help/en/model-studio/context-cache)及 [Claude 价卡](https://platform.claude.com/docs/en/about-claude/pricing)，不能使用跨厂商统一比例。上游明确给出的 OpenAI 同档缓存写入价复用于两种 TTL，已有独立 1 小时价时仍优先使用独立价。
 
-定价键的供应商前缀与用量模型名使用不同归一规则：第三方托管价不能冒充同名官方价。匹配规则以 `CostCalculator.pricingKeyCanonical` 为准；保留在上游快照中的键不代表它一定参与官方模型的本地计价。官方 Grok 目录键带 `xai/` 前缀，这个前缀在定价键白名单里。
+定价键的供应商前缀与用量模型名使用不同归一规则。macOS 和 CLI 使用定价键前缀白名单来匹配 `gemini/`、`vertex_ai/` 和 `xai/` 等官方目录键。第三方托管价保留独立的模型键。跨语言口径由 `scripts/test_transform_pricing.py` 对账。
 
 Grok Build 把会话模型写成基础名加末尾 `-build`（`grok-4.7-build`）。有专属价用专属价；没有则按去掉这一个后缀的基础模型计价。展示名和 `model_canonical` 仍保留 `-build`。`grok-4.7-build-fast` 以 `-fast` 结尾，不回退。`grok-build` 是产品名，也不回退。
 
@@ -45,7 +45,9 @@ Grok Build 把会话模型写成基础名加末尾 `-build`（`grok-4.7-build`�
 
 读取旧缓存和用户配置时，旧 `longContext` 单对象转换为单元素列表；内部计算和新写入只有列表格式。未知缓存单价保持可空，不补造历史价格。
 
-CI 按快照格式发布 `litellm-pricing-v2.json` 与对应 SHA-256 文件；应用运行时每小时核对相应格式的校验和，缓存缺失或内容变化时下载并验证完整快照，失败后 15 分钟重试。本地缓存和下载检查时间也按格式隔离。升级时优先使用新版随包快照，旧缓存不覆盖新版价格。旧的无版本资产保留最后一份兼容快照，不覆盖为新格式，旧客户端需要升级才能获取后续价格。旧资产和单对象解码只服务旧客户端及旧配置迁移；结束其兼容支持并迁移旧缓存、用户配置后可一并移除。
+CI 按快照格式发布 `litellm-pricing-v2.json` 与对应 SHA-256 文件。macOS App 和 Linux 常驻设备服务在启动时及每小时检查快照。缓存缺失或校验和变化时下载并验证完整快照，成功后原子替换缓存。macOS 检查失败后 15 分钟重试，Linux 在下一轮重试。设备用新价格重算本机账本，配对设备在后续同步中收到更新后的费用。
+
+本地缓存和下载检查时间按格式隔离。macOS 升级时优先使用新版随包快照。旧的无版本资产保留最后一份兼容快照，旧客户端需要升级才能获取后续价格。旧资产和单对象解码只服务旧客户端及旧配置迁移，结束兼容支持并迁移旧缓存和用户配置后可一并移除。
 
 ## 自定义价格与历史统计
 

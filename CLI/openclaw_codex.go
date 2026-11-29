@@ -17,6 +17,8 @@ import (
 type clawCodexCall struct {
 	sample
 	thread, turn, response string
+	at                     time.Time
+	fast                   bool
 	// The request and its legacy token_count projection share this identity.
 	rolloutID string
 	// Four billable dimensions in this turn, through this request. Complete
@@ -111,9 +113,9 @@ type codexRolloutPayload struct {
 }
 
 type codexTurnState struct {
-	model, counterEpoch string
-	observed            Counts
-	started, continuous bool
+	model, firstContextModel, counterEpoch string
+	observed                               Counts
+	started, continuous                    bool
 }
 
 type codexRollout struct {
@@ -215,7 +217,11 @@ func (s *codexRollout) line(kind, stamp string, ordinal *int64, p codexRolloutPa
 			p.Model = p.ModelInfo.Slug
 		}
 		if p.Model != "" {
-			s.turnState(s.turn).model = p.Model
+			t := s.turnState(s.turn)
+			if t.firstContextModel == "" {
+				t.firstContextModel = p.Model
+			}
+			t.model = p.Model
 		}
 		return nil
 	case "event_msg":
@@ -347,13 +353,8 @@ func (s *codexRollout) usage(explicit bool, stamp string, ordinal *int64, p code
 			if err != nil {
 				return fmt.Errorf("Codex usage timestamp: %w", err)
 			}
-			canonical, err := s.clawUsageSample(digest("openclaw", "openai", p.Response), call.model, at,
-				clawUsage{Input: last.Input, Output: last.Output, CacheRead: last.CacheRead, CacheWrite: last.CacheWrite})
-			if err != nil {
-				return err
-			}
 			corrected := call.tokenCounts() != last.Counts
-			call.sample = canonical
+			call.Counts, call.at = last.Counts, at
 			if hasTurnTotal {
 				call.complete = turn != "" && call.cumulative == turnTotal.Counts
 				call.cumulative, call.reportedTurn = turnTotal.Counts, true
@@ -441,12 +442,6 @@ func (s *codexRollout) usage(explicit bool, stamp string, ordinal *int64, p code
 	} else {
 		t.model = model
 	}
-	if model == "" {
-		model = "unknown"
-	}
-	if (s.tier == "fast" || s.tier == "priority") && !strings.HasSuffix(model, "-fast") {
-		model += "-fast"
-	}
 	amounts, ok := t.observed.checkedSum(last.Counts)
 	if !ok {
 		return errors.New("Codex turn token counts exceed supported range")
@@ -458,13 +453,17 @@ func (s *codexRollout) usage(explicit bool, stamp string, ordinal *int64, p code
 		amounts = turnTotal.Counts
 		t.continuous = complete
 	}
-	usage, err := s.clawUsageSample(key, model, at, clawUsage{Input: last.Input, Output: last.Output, CacheRead: last.CacheRead, CacheWrite: last.CacheWrite})
-	if err != nil {
-		return err
-	}
 	call := clawCodexCall{
-		sample: usage,
-		thread: s.thread, turn: turn, response: p.Response, rolloutID: key, cumulative: amounts, complete: complete, reportedTurn: hasTurnTotal,
+		sample:       sample{id: key, model: model, Counts: last.Counts},
+		thread:       s.thread,
+		turn:         turn,
+		response:     p.Response,
+		at:           at,
+		fast:         s.tier == "fast" || s.tier == "priority",
+		rolloutID:    key,
+		cumulative:   amounts,
+		complete:     complete,
+		reportedTurn: hasTurnTotal,
 	}
 	index := len(s.calls)
 	if key != "" {
@@ -556,6 +555,24 @@ func (c catalog) readCodexRollout(path string, standalone bool, emit func(clawCo
 		return nil
 	}
 	for _, call := range s.calls {
+		model := call.model
+		// Codex can log compaction usage before the first context of that turn.
+		if model == "" && call.turn != "" {
+			model = s.turns[call.turn].firstContextModel
+		}
+		if model == "" {
+			model = "unknown"
+		}
+		if call.fast && !strings.HasSuffix(model, "-fast") {
+			model += "-fast"
+		}
+		usage, err := c.clawUsageSample(call.id, model, call.at, clawUsage{
+			Input: call.Input, Output: call.Output, CacheRead: call.CacheRead, CacheWrite: call.CacheWrite,
+		})
+		if err != nil {
+			return err
+		}
+		call.sample = usage
 		if err := emit(call); err != nil {
 			return err
 		}

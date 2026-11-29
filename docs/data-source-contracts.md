@@ -16,8 +16,9 @@ OpenClaw 和 Hermes Agent 由跨平台设备服务采集，来源及记账口径
 
 | 产品 | 会话 / Token | 成本 | Credits / 额度 | 验证边界 |
 |---|---|---|---|---|
-| Antigravity CLI | 按本机会话库逐次生成统计 | 匹配模型价格后估算 | AGY 订阅窗口单独查询 | 已与本机有用量的 CLI 会话明细核对 |
+| Antigravity CLI | macOS、Linux 按本机会话库逐次生成统计 | 匹配模型价格后估算 | AGY 订阅窗口单独查询 | 已核对终端 CLI 和 Orca 启动的 `agy` 会话 |
 | Gemini CLI | 读取旧版 JSON 及新版 JSONL 会话 | 匹配模型价格后估算 | 此来源只记录会话用量 | 已与本机两种格式的历史记录核对 |
+| Grok Build | macOS 和 Linux 读取本机逐轮用量 | 匹配模型价格后估算 | SuperGrok 订阅额度单独查询 | 已与 Linux 真实会话的逐轮记录和用量汇总核对 |
 | 千问 Code | 支持 | 有 Token 和模型时按本地价格表计算；无供应商上报 USD | 未发现可靠额度接口 | 已核对本机 `@qwen-code/qwen-code` 0.24.0 的实现与本地目录；本机现有会话没有非零 Token 事件 |
 | Qoder CLI | 来源上报时支持；当前 Qwen3.8-Max 实测未提供可用 Token | 有 Token 和模型时按本地价格表计算；Token 未上报时成本未知 | 支持逐请求 Credits 与账户套餐/加购额度 | 已用本机 CLI 1.1.58、真实会话和官方 SDK 契约核对 |
 | Qoder Desktop | 与 CLI 共用会话文件，Token 边界相同 | 同 Qoder CLI | 支持逐请求 Credits；账户额度由 Qoder CLI 官方控制接口读取 | 已核对桌面端 SQLite 的会话归属关系 |
@@ -26,7 +27,7 @@ OpenClaw 和 Hermes Agent 由跨平台设备服务采集，来源及记账口径
 
 ## Antigravity CLI
 
-TokenMeter 只读 `~/.gemini/antigravity-cli/conversations/<会话 ID>.db` 及其已提交的 WAL。每个 `gen_metadata` 条目是一轮生成，按响应 ID 去重。没有响应 ID 的记录按会话内的生成序号区分。步骤元数据提供响应时间，旧格式可提供生成时间。订阅额度刷新和初始化留下的无用量记录会被跳过。CLI 可以在编辑器关闭时采集，聊天正文不写入 TokenMeter。[Tokscale 的会话库解析](https://github.com/junhoyeo/tokscale/blob/b265e836c58f085f50a836525aa60b8d45bd8d57/crates/tokscale-core/src/sessions/antigravity_cli.rs)
+TokenMeter 只读 `~/.gemini/antigravity-cli/conversations/<会话 ID>.db` 及其已提交的 WAL。设置了 `GEMINI_CLI_HOME` 时，以该目录代替 `~`。Orca 启动的 `agy` 会话由实际运行 `agy` 的设备采集。每个 `gen_metadata` 条目是一轮生成，按会话内的响应 ID 去重。没有响应 ID 的记录按生成序号区分。步骤元数据提供响应时间，旧格式可提供生成时间。订阅额度刷新和初始化留下的无用量记录会被跳过。CLI 可以在编辑器关闭时采集，聊天正文不写入 TokenMeter。[Tokscale 的会话库解析](https://github.com/junhoyeo/tokscale/blob/b265e836c58f085f50a836525aa60b8d45bd8d57/crates/tokscale-core/src/sessions/antigravity_cli.rs)
 
 菜单栏的会话数只计当天有用量、用户可见的主会话。TokenMeter 按扫描来源读取该配置目录的 `cache/conversation_metadata.json`，用 `is_internal` 识别内部会话，再用 `conversation_summaries.db` 的父会话和嵌套深度识别子会话。已有账本可以直接使用这两份索引。当天存在无法分类的会话时，菜单隐藏会话数。Token、费用和缓存命中率仍包含所有已采集的生成记录。
 
@@ -37,6 +38,12 @@ TokenMeter 只读 `~/.gemini/antigravity-cli/conversations/<会话 ID>.db` 及�
 从 `~/.gemini/tmp/<项目>/chats/` 读取旧版 JSON 和新版 JSONL 会话。子代理日志位于完整父会话 ID 对应的子目录。同一消息可在生成、补写用量和工具完成时多次出现。按会话与消息 ID 采用最后一次有用量的记录。历史重放、聊天快照以及缺少用量的登录提示都不会增加 Token。[官方会话说明](https://geminicli.com/docs/cli/session-management/) · [Google 的记录格式](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/services/chatRecordingTypes.ts)
 
 `cached` 包含在 `input` 中，`thoughts` 与 `output` 分开上报。TokenMeter 将缓存从输入拆出，把思考计入输出一次，并按 `total` 对齐工具提示所用的输入 Token。设置中的两个 CLI 开关分别控制其本地采集。
+
+## Grok Build
+
+读取 `$GROK_HOME/sessions/<项目>/<会话>/updates.jsonl`，`GROK_HOME` 默认是 `~/.grok`。每轮以 `params.update.usage` 为准，按会话 ID、事件 ID 和文件内偏移去重。`modelUsage` 只有一个模型时采用该模型，否则使用同目录 `summary.json` 的模型。用量按记录中的时间归入设备本地日期。
+
+输入 Token 包含缓存读取，采集时拆开两个桶。推理已包含在输出中。只含累计计数的旧日志按正向增量记录用量。出现逐轮用量后重新核算该文件，移除旧累计估算。费用来自本地价格表，`costUsdTicks` 不作美元金额使用。Linux 设备只同步按日汇总。
 
 ## 千问 Code
 

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/luweiCN/token-meter/internal/protowire"
 )
 
 func grokBillingJSON(data []byte, p Provider) (Snapshot, error) {
@@ -261,77 +263,26 @@ func grokGRPCMessage(data []byte) ([]byte, error) {
 	return message, nil
 }
 
-type grokProtoField struct {
-	wire   uint64
-	number uint64
-	data   []byte
-}
-
-func grokProtoFields(data []byte) (map[uint64]grokProtoField, error) {
-	fields := make(map[uint64]grokProtoField)
-	for len(data) > 0 {
-		tag, n := binary.Uvarint(data)
-		if n <= 0 || tag>>3 == 0 {
-			return nil, errGrokNoQuota
-		}
-		data = data[n:]
-		field := grokProtoField{wire: tag & 7}
-		var size uint64
-		switch field.wire {
-		case 0:
-			v, n := binary.Uvarint(data)
-			if n <= 0 {
-				return nil, errGrokNoQuota
-			}
-			field.number = v
-			data = data[n:]
-		case 1:
-			size = 8
-		case 2:
-			v, n := binary.Uvarint(data)
-			if n <= 0 {
-				return nil, errGrokNoQuota
-			}
-			size = v
-			data = data[n:]
-		case 5:
-			size = 4
-		default:
-			return nil, errGrokNoQuota
-		}
-		if size > uint64(len(data)) {
-			return nil, errGrokNoQuota
-		}
-		field.data = data[:size]
-		data = data[size:]
-		// Only the credit and billing-period tags are part of this projection.
-		if tag>>3 <= 5 {
-			fields[tag>>3] = field
-		}
-	}
-	return fields, nil
-}
-
 func grokBillingGRPC(data []byte, p Provider) (Snapshot, error) {
 	payload, err := grokGRPCMessage(data)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	fields, err := grokProtoFields(payload)
+	fields, err := protowire.Decode(payload, 5)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, errGrokNoQuota
 	}
-	if wrapper := fields[1]; wrapper.wire == 2 {
-		fields, err = grokProtoFields(wrapper.data)
+	if fields[1].Type == protowire.Bytes {
+		fields, err = fields.Message(1, 5)
 		if err != nil {
-			return Snapshot{}, err
+			return Snapshot{}, errGrokNoQuota
 		}
 	}
 	usage := fields[1]
-	if usage.wire != 5 || len(usage.data) != 4 {
+	if usage.Type != protowire.Fixed32 || len(usage.Data) != 4 {
 		return Snapshot{}, errGrokNoQuota
 	}
-	pct := float64(math.Float32frombits(binary.LittleEndian.Uint32(usage.data)))
+	pct := float64(math.Float32frombits(binary.LittleEndian.Uint32(usage.Data)))
 	if math.IsNaN(pct) || math.IsInf(pct, 0) {
 		return Snapshot{}, errGrokNoQuota
 	}
@@ -341,17 +292,17 @@ func grokBillingGRPC(data []byte, p Provider) (Snapshot, error) {
 	pct = math.Round(pct*10) / 10
 	var reset time.Time
 	for _, tag := range []uint64{5, 4} {
-		if fields[tag].wire != 2 {
+		if fields[tag].Type != protowire.Bytes {
 			continue
 		}
-		stamp, err := grokProtoFields(fields[tag].data)
+		stamp, err := fields.Message(tag, 2)
 		if err != nil {
-			return Snapshot{}, err
+			return Snapshot{}, errGrokNoQuota
 		}
 		sec, found := stamp[1]
 		nanos := stamp[2]
-		if found && sec.wire == 0 && sec.number <= 253402300799 && nanos.wire == 0 && nanos.number < 1_000_000_000 {
-			reset = time.Unix(int64(sec.number), int64(nanos.number))
+		if found && sec.Type == protowire.Varint && sec.Number <= 253402300799 && nanos.Type == protowire.Varint && nanos.Number < 1_000_000_000 {
+			reset = time.Unix(int64(sec.Number), int64(nanos.Number))
 			break
 		}
 	}

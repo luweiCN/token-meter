@@ -32,7 +32,14 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 
 系统级 Mac 任务可用同样的用户参数执行 `service status-boot USER` 或 `service uninstall-boot USER`。
 
-常驻进程启动时和每六小时检查官方 GitHub 稳定发行版。发现较新版本后，它核对当前平台、GitHub 发行资产 SHA-256 和候选程序自检结果，再原子切换活动版本。监督进程启动新版本并保留前一版供启动失败时回退。`token-meter update` 可立即检查。`token-meter config auto-update false` 可关闭自动检查。`service uninstall` 停止并注销本用户的常驻任务，数据保存在原设备上。
+`service uninstall` 停止并注销本用户的常驻任务，数据保存在原设备上。
+
+## 更新
+
+- **设备服务与 CLI**默认在启动时和每六小时检查 GitHub Releases 的最新正式版。在线设备发现较新版本且发行版含本机系统与架构对应的 CLI 资产时，会校验 GitHub 提供的 SHA-256 并运行候选程序自检，再原子切换活动版本。监督进程启动新版本并保留前一版供启动失败时回退。同一数字版本的正式版高于 `-dev` 构建。GitHub 请求失败时，常驻服务会在下一轮重试。使用 `token-meter update` 可立即检查，使用 `token-meter config auto-update false` 可关闭自动检查。
+- **macOS 桌面 App**在启动时检查新版，检查间隔至少 24 小时。新版可从菜单栏右键菜单安装，App 会下载对应架构的 ZIP、校验 SHA-256、替换应用并重启。随包分发的 `TokenMeterIndex` 随 App 一起更新。
+
+正式发行版从同一个 Git 标签构建 macOS 应用包和独立 CLI。发布工作流核对所有资产的 SHA-256 后才将 Release 公开。[发布工作流](../.github/workflows/release.yml)
 
 ## 连接两台设备
 
@@ -54,6 +61,9 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 - **OpenClaw 调用 Codex 时**，一轮对话可以包含多次模型请求。设备服务从各 Agent 专属的 `agent/codex-home/sessions` 和 `archived_sessions` 读取逐次用量，按请求发生的日期、模型和上下文大小计价。缓存读取从总输入中拆出，推理 Token 已包含在输出中。同一请求出现在多份日志时只计一次。OpenClaw 的运行记录和聊天记录可能只保存该轮某一次请求的用量；逐次记录缺失时，只计能够核实的部分。轮次之间通过线程和轮次标识关联。同步到其他设备的仍是按日汇总。
 - **Hermes Agent** 读取 `state.db` 以及 `profiles/*/state.db` 的 `session_model_usage`，按模型消耗计入并补足会话总账中尚未分配的差额。重扫覆盖已采集的累计值。Hermes 的这些计数按会话聚合，跨日会话归在开始日。已记录的实际费用优先于估算。[Hermes 官方统计实现](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/agent/insights.py)
 - **Linux 上的 Codex** 读取 `~/.codex/sessions/` 和 `~/.codex/archived_sessions/` 的独立 Codex 运行记录，包括 T3 Code 使用 Codex 时写入的记录。按实际请求日期与模型汇总，去重常规记录与归档副本。
+- **Codex 模型归属** 独立 Codex 和 OpenClaw 内的 Codex 都可能先写用量，再写同一轮的模型上下文。采集器用该轮的模型上下文补齐缺失的模型名，并按请求发生时的用量计价。缺少可归属的模型信息时，费用保留为未知。
+- **Linux 上的 Grok Build** 由设备服务读取本机会话。已保存的日志会在扫描时补入历史，并随设备快照同步。[Grok Build 数据口径](data-source-contracts.md#grok-build)
+- **Linux 上的 Antigravity CLI** 由设备服务读取本机会话库，包含 Orca 在该设备上启动的 `agy` 会话。设备之间同步按日用量汇总。[Antigravity CLI 数据口径](data-source-contracts.md#antigravity-cli)
 - **Mac 已有 Agent** 由随应用分发的 `TokenMeterIndex` 使用原有采集器、开关和价格库写入本机账本。设备服务复用按日汇总。Windows 独立 CLI 可直接采集 OpenClaw 和 Hermes Agent。
 - **账户额度** 来自供应商读数。OpenClaw 提供窗口时通过 `openclaw status --usage --json` 获取。各系统由 CLI 按本机配置查询账户并发布额度快照，退出菜单栏后继续运行。主动查询使用 `token-meter quota-refresh`，也可在命令后指定供应商 ID。桌面从后台快照显示读取时间、查询失败原因、剩余窗口及已报告的余额。没有上游窗口时仍可查看推理 Token、缓存及已知费用。多台机器使用同一个订阅时，在各机执行 `token-meter account PROVIDER SAME_ALIAS`，该账户显示最后一次读数。按设备区分未经关联的账户，积分按提供单位的供应商分开统计。
 - **历史和隐私** 每台采集设备签署自己的完整日汇总与额度快照。对端只接受较新的有效签名版本，同一主机经多条路径抵达只计一次。同步字段包括来源设备、当地记账日、Agent、模型、Token、已知费用、缺失项和额度窗口。原始对话、文件路径、API Key、登录态保存在来源设备。每份原始 Agent 数据应指定一台采集设备，避免把同一个网络挂载当作两台机器各自的消耗。

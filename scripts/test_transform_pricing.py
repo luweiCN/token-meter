@@ -98,6 +98,12 @@ class CrossLanguageContractTests(unittest.TestCase):
             "Swift CostCalculator 与 Python 的定价键前缀白名单已经漂移",
         )
 
+    def test_cli_pricing_key_prefixes_match_python(self):
+        cli = pathlib.Path(__file__).resolve().parent.parent / "CLI" / "pricing.go"
+        block = re.search(r"pricingKeyPrefixes\s*=\s*\[\]string\{(.*?)\}", cli.read_text(encoding="utf-8"), re.S)
+        self.assertIsNotNone(block)
+        self.assertEqual(sorted(re.findall(r'"([^"]+/)"', block.group(1))), sorted(PROVIDER_PREFIXES))
+
 
 class RateTests(unittest.TestCase):
     def test_uses_published_value_when_present(self):

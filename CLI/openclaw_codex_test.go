@@ -78,6 +78,89 @@ func TestLinuxCodexScanReadsStandaloneAndDeduplicatesArchive(t *testing.T) {
 	}
 }
 
+func TestLinuxCodexScanRepairsCachedModel(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("standalone Codex uses the Linux CLI collector")
+	}
+	s := testStore(t)
+	path := filepath.Join(s.home, ".codex", "archived_sessions", "rollout-2026-11-28T00-00-00-"+rolloutThread+".jsonl")
+	writeTestFile(t, filepath.Join(s.home, ".token-meter", "cache", "litellm-pricing-v2.json"),
+		[]byte(`{"schemaVersion":2,"models":{"model-a":{"inputPerMTok":2,"outputPerMTok":6,"cacheReadPerMTok":1}}}`))
+	at := "2026-11-28T00:33:40.574Z"
+	usage := rolloutAmounts(450109, 449920, 0, 4520, 0)
+	body := strings.Join([]string{
+		rolloutMeta(rolloutThread, "T3 Code"),
+		rolloutTask("task_started", rolloutTurn),
+		rolloutCall(at, rolloutTurn, "compaction", usage, usage, usage),
+		rolloutJSON("compacted", at, nil),
+		"",
+	}, "\n")
+	writeTestFile(t, path, []byte(body))
+	check(t, s.scan())
+	before, err := s.report("local", "", "")
+	check(t, err)
+	if before.Tokens != 454629 || before.UnknownCost != 1 || len(before.Agents) != 1 || before.Agents[0].Model != "unknown" {
+		t.Fatalf("unexpected report before the model is available: %+v", before)
+	}
+
+	// Simulate an older collector having indexed the complete file with the unknown model.
+	writeTestFile(t, path, []byte(body+rolloutContext(rolloutTurn, "model-a")+"\n"))
+	cat, err := prices(s.home)
+	check(t, err)
+	oldFingerprint, err := fingerprint(path, "codex:v1:"+cat.fingerprint)
+	check(t, err)
+	_, err = s.db.Exec("UPDATE indexed_sources SET fingerprint=? WHERE file=?", oldFingerprint, path)
+	check(t, err)
+
+	for range 2 {
+		check(t, s.scan())
+		after, err := s.report("local", "", "")
+		check(t, err)
+		if after.Tokens != before.Tokens || after.CostMicros != 477418 || after.UnknownCost != 0 ||
+			len(after.Agents) != 1 || after.Agents[0].Model != "model-a" || after.Agents[0].Events != 1 {
+			t.Fatalf("unexpected report after reindexing: %+v", after)
+		}
+	}
+}
+
+func TestCodexLateContextOnlyBackfillsUnattributedCallsInTheSameTurn(t *testing.T) {
+	at := "2026-11-28T09:19:02.781Z"
+	otherTurn := "019f8178-5e12-7000-8000-000000000003"
+	input, output, cache := 2.0, 6.0, 1.0
+	prices := catalog{Models: map[string]price{
+		"model-a-fast": {rate: rate{InputPerMTok: &input, OutputPerMTok: &output, CacheReadPerMTok: &cache}},
+	}}
+	first := rolloutAmounts(450121, 14464, 0, 3183, 0)
+	second := rolloutAmounts(30, 0, 0, 2, 0)
+	calls := readTestRollout(t, prices, rolloutPath(t, "sessions"),
+		rolloutMeta(rolloutThread, "openclaw"),
+		rolloutTask("task_started", rolloutTurn),
+		rolloutJSON("thread_settings_applied", at, map[string]any{"service_tier": "priority"}),
+		rolloutCall(at, rolloutTurn, "compaction", first, first, first),
+		rolloutJSON("compacted", at, nil),
+		rolloutContext(rolloutTurn, "model-a"),
+		rolloutJSON("thread_settings_applied", at, map[string]any{"service_tier": "standard"}),
+		rolloutSnapshot(at, first, first),
+		rolloutContext(rolloutTurn, "model-b"),
+		rolloutJSON("token_usage_record", at, map[string]any{
+			"thread_id": rolloutThread, "turn_id": rolloutTurn, "response_id": "explicit", "model": "request-model", "usage": second,
+		}),
+		rolloutTask("task_complete", rolloutTurn),
+		rolloutTask("task_started", otherTurn),
+		rolloutCall(at, otherTurn, "unattributed", second, second, nil),
+	)
+	if len(calls) != 3 {
+		t.Fatalf("expected three distinct requests, got %+v", calls)
+	}
+	want := Counts{Input: 435657, Output: 3183, CacheRead: 14464, CostMicros: 904876, Events: 1}
+	if calls[0].model != "model-a-fast" || calls[0].Counts != want || calls[0].response != "compaction" {
+		t.Fatalf("late context did not attribute and price the original request: %+v", calls[0])
+	}
+	if calls[1].model != "request-model" || calls[2].model != "unknown" || calls[2].UnknownCost != 1 {
+		t.Fatalf("model attribution leaked to another request or turn: %+v", calls[1:])
+	}
+}
+
 func TestClawCodexExplicitPerRequestAndLegacyMirror(t *testing.T) {
 	one, two := 1.0, 2.0
 	prices := catalog{Models: map[string]price{"model-a": {rate: rate{InputPerMTok: &one, OutputPerMTok: &two, CacheReadPerMTok: &one, CacheWrite5mPerMTok: &two}}}}

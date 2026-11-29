@@ -1,0 +1,242 @@
+package main
+
+import (
+	"cmp"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/luweiCN/token-meter/internal/protowire"
+)
+
+const antigravityAgent = "antigravity-cli"
+
+var antigravitySessionDB = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\.db$`)
+var errAntigravityFormat = errors.New("unsupported Antigravity conversation format")
+
+func antigravitySources(home string) ([]source, error) {
+	root := filepath.Join(rootDir("GEMINI_CLI_HOME", home), ".gemini", "antigravity-cli", "conversations")
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sources []source
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && antigravitySessionDB.MatchString(entry.Name()) {
+			sources = append(sources, source{filepath.Join(root, entry.Name()), antigravityAgent})
+		}
+	}
+	return sources, nil
+}
+
+func (c catalog) antigravityFile(path string, emit emitSample) error {
+	db, err := readDB(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	// A response and its step timestamp must come from the same committed WAL view.
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	hasGenerations, err := tableExists(tx, "gen_metadata")
+	if err != nil {
+		return err
+	}
+	var present int
+	if !hasGenerations {
+		err := tx.QueryRow("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").Scan(&present)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return errors.Join(err, errAntigravityFormat)
+	}
+	if err := tx.QueryRow("SELECT 1 FROM gen_metadata LIMIT 1").Scan(&present); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	times, err := antigravityTimestamps(tx)
+	if err != nil {
+		return err
+	}
+	session := strings.TrimSuffix(filepath.Base(path), ".db")
+	return antigravityMetadata(tx, "SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx", 1,
+		func(index int64, record protowire.Fields) error {
+			chat, err := record.Message(1, 21)
+			if err != nil {
+				return err
+			}
+			usage, err := chat.Message(4, 11)
+			if err != nil || usage == nil {
+				return err
+			}
+			counts, err := antigravityCounts(usage)
+			if err != nil || counts.tokens() == 0 {
+				return err
+			}
+			response := usage.Text(11)
+			observed := cmp.Or(times.responses[response], times.generations[index])
+			if observed.IsZero() {
+				generation, err := chat.Message(9, 4)
+				if err != nil {
+					return err
+				}
+				stamp, err := antigravityTimestamp(generation, 4)
+				if err != nil {
+					return err
+				}
+				observed = cmp.Or(stamp, times.created)
+			}
+			if observed.IsZero() {
+				return errAntigravityFormat
+			}
+			model := antigravityModel(chat.Text(19), chat.Text(21))
+			if cost, ok := c.estimate(model, observed, counts); ok {
+				counts.CostMicros = cost
+			} else {
+				counts.UnknownCost = 1
+			}
+			basis, identity := "response", response
+			if identity == "" {
+				basis, identity = "generation", strconv.FormatInt(index, 10)
+			}
+			return emit(sample{id: digest(antigravityAgent, session, basis, identity), day: day(observed), agent: antigravityAgent, model: model, Counts: counts})
+		})
+}
+
+type antigravityTimes struct {
+	created     time.Time
+	responses   map[string]time.Time
+	generations map[int64]time.Time
+}
+
+func antigravityTimestamps(tx *sql.Tx) (antigravityTimes, error) {
+	times := antigravityTimes{responses: map[string]time.Time{}, generations: map[int64]time.Time{}}
+	if exists, err := tableExists(tx, "trajectory_metadata_blob"); err != nil {
+		return times, err
+	} else if exists {
+		err := antigravityMetadata(tx, "SELECT 0, data FROM trajectory_metadata_blob WHERE id = 'main' AND data IS NOT NULL", 2,
+			func(_ int64, record protowire.Fields) error {
+				var err error
+				times.created, err = antigravityTimestamp(record, 2)
+				return err
+			})
+		if err != nil {
+			return times, err
+		}
+	}
+	exists, err := tableExists(tx, "steps")
+	if err != nil || !exists {
+		return times, err
+	}
+	// Step type 15 links the response timestamp to the generation by ID or index.
+	err = antigravityMetadata(tx, "SELECT idx, metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL ORDER BY idx", 20,
+		func(_ int64, record protowire.Fields) error {
+			stamp, err := antigravityTimestamp(record, 1)
+			if err != nil || stamp.IsZero() {
+				return err
+			}
+			usage, err := record.Message(9, 11)
+			if err != nil {
+				return err
+			}
+			if id := usage.Text(11); id != "" {
+				times.responses[id] = stamp
+			}
+			ref, err := record.Message(20, 3)
+			if err != nil || ref == nil {
+				return err
+			}
+			index, err := antigravityCount(ref, 3)
+			if err == nil {
+				times.generations[index] = stamp
+			}
+			return err
+		})
+	return times, err
+}
+
+func antigravityMetadata(tx *sql.Tx, query string, lastTag uint64, use func(int64, protowire.Fields) error) error {
+	rows, err := tx.Query(query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var index int64
+		var data []byte
+		if err := rows.Scan(&index, &data); err != nil {
+			return err
+		}
+		fields, err := protowire.Decode(data, lastTag)
+		if err == nil {
+			err = use(index, fields)
+		}
+		if err != nil {
+			return fmt.Errorf("Antigravity metadata row %d: %w", index, err)
+		}
+	}
+	return rows.Err()
+}
+
+func antigravityCount(fields protowire.Fields, tag uint64) (int64, error) {
+	f, found := fields[tag]
+	if found && (f.Type != protowire.Varint || f.Number > math.MaxUint32) {
+		return 0, errAntigravityFormat
+	}
+	return int64(f.Number), nil
+}
+
+func antigravityTimestamp(fields protowire.Fields, tag uint64) (time.Time, error) {
+	stamp, err := fields.Message(tag, 2)
+	if err != nil {
+		return time.Time{}, err
+	}
+	seconds, secErr := antigravityCount(stamp, 1)
+	nanos, nanoErr := antigravityCount(stamp, 2)
+	if seconds == 0 || nanos >= int64(time.Second) || secErr != nil || nanoErr != nil {
+		return time.Time{}, errors.Join(secErr, nanoErr)
+	}
+	return time.Unix(seconds, nanos), nil
+}
+
+func antigravityCounts(usage protowire.Fields) (Counts, error) {
+	var values [11]int64
+	tags := []uint64{2, 3, 4, 5}
+	_, hasOutput := usage[3]
+	if !hasOutput {
+		tags = append(tags, 9, 10)
+	}
+	for _, tag := range tags {
+		value, err := antigravityCount(usage, tag)
+		if err != nil {
+			return Counts{}, err
+		}
+		values[tag] = value
+	}
+	return Counts{Input: values[2], Output: values[3] + values[9] + values[10], CacheWrite: values[4], CacheRead: values[5], Events: 1}, nil
+}
+
+func antigravityModel(id, label string) string {
+	if open := strings.LastIndex(label, " ("); open >= 0 && strings.HasPrefix(label, "Gemini ") && strings.HasSuffix(label, ")") {
+		model := strings.ReplaceAll(strings.ToLower(label[:open]), " ", "-")
+		effort := strings.ToLower(label[open+2 : len(label)-1])
+		if id == model+"-tiered-"+effort || id == model+"-n" {
+			return model
+		}
+	}
+	return cmp.Or(strings.ToLower(id[strings.LastIndexByte(id, '/')+1:]), "unknown")
+}

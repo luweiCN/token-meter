@@ -1,8 +1,4 @@
-# 发布流水线：推 tag（v*）即构建并上传 Release 产物。
-# 本地发布只剩两条命令：
-#   git tag -a v1.x.x -m "..." && git push origin v1.x.x
-# 构建逻辑与本地 install-app.sh 同源（scripts/build-app.sh），不会漂移。
-# workflow_dispatch 支持对已有 tag 手动补跑（输入 tag 名，产物 --clobber 覆盖）。
+# 稳定版本的桌面应用和 CLI 从同一标签构建。资产完整后公开 Release。
 name: release
 
 on:
@@ -17,21 +13,26 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
 jobs:
   build-and-release:
     # Apple Silicon runner；必须 macos-15+（Xcode 16 / macOS 15 SDK——
     # onGeometryChange 与新并发检查，macos-14 的 Xcode 编不过，CI 实测）。
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      ASSET_DIR: ${{ runner.temp }}/token-meter-release
     steps:
       - name: 解析目标 tag
         id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
-          fi
+          tag=${INPUT_TAG:-${GITHUB_REF#refs/tags/}}
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         with:
@@ -41,11 +42,16 @@ jobs:
         with:
           node-version: 'lts/*'
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
       - name: 校验 tag 与 Info.plist 版本一致
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           PLIST_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
-          TAG_VERSION="${{ steps.tag.outputs.tag }}"
-          TAG_VERSION="${TAG_VERSION#v}"
+          TAG_VERSION="${TAG#v}"
           if [ "$PLIST_VERSION" != "$TAG_VERSION" ]; then
             echo "::error::tag 是 v$TAG_VERSION 但 Info.plist 是 $PLIST_VERSION——先 bump 版本号再打 tag"
             exit 1
@@ -56,25 +62,48 @@ jobs:
           swift --version
           ./scripts/build-app.sh
 
-      - name: 打包 zip
-        id: zip
+      - name: 打包桌面应用和独立 CLI
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" build/TokenMeter.app/Contents/Info.plist)
+          VERSION=${TAG#v}
           ARCH=$(uname -m)
+          if [ "$ARCH" = x86_64 ]; then ARCH=x64; fi
           ZIP="TokenMeter-${VERSION}-${ARCH}.zip"
-          ditto -c -k --keepParent build/TokenMeter.app "$ZIP"
-          shasum -a 256 "$ZIP" > "$ZIP.sha256"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          mkdir -p "$ASSET_DIR"
+          ditto -c -k --keepParent build/TokenMeter.app "$ASSET_DIR/$ZIP"
+          (cd "$ASSET_DIR" && shasum -a 256 "$ZIP" > "$ZIP.sha256")
 
-      - name: 创建或更新 Release
+          for os in darwin linux windows; do
+            suffix=""
+            if [ "$os" = windows ]; then suffix=.exe; fi
+            for arch in amd64 arm64; do
+              GOOS="$os" GOARCH="$arch" TOKEN_METER_CLI_VERSION="$VERSION" \
+                ./scripts/build-cli.sh "$ASSET_DIR/token-meter-$os-$arch$suffix"
+            done
+          done
+
+      - name: 校验并公开 Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          TAG="${{ steps.tag.outputs.tag }}"
-          ZIP="${{ steps.zip.outputs.zip }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
-          else
-            gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
-              --title "TokenMeter ${TAG#v}" --generate-notes
+          draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)
+          if [ "$draft" = false ]; then
+            echo "Release $TAG is already public"
+            exit 0
           fi
+          if [ "$draft" != true ]; then
+            gh release create "$TAG" --draft --verify-tag --title "TokenMeter ${TAG#v}" --generate-notes
+          fi
+          gh release upload "$TAG" "$ASSET_DIR"/* --clobber
+
+          release_id=$(gh release view "$TAG" --json databaseId -q .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RUNNER_TEMP/token-meter-release.json"
+          for artifact in "$ASSET_DIR"/*; do
+            digest="sha256:$(shasum -a 256 "$artifact" | cut -d ' ' -f 1)"
+            jq -e --arg name "${artifact##*/}" --arg digest "$digest" \
+              '.assets | any(.name == $name and .state == "uploaded" and .digest == $digest)' \
+              "$RUNNER_TEMP/token-meter-release.json" >/dev/null
+          done
+          gh release edit "$TAG" --draft=false --latest

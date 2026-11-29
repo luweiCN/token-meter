@@ -109,6 +109,20 @@ func (s *Store) discover() ([]source, error) {
 				return nil, err
 			}
 		}
+		grok := rootDir("GROK_HOME", filepath.Join(s.home, ".grok"))
+		if err := walk(filepath.Join(grok, "sessions"), func(path string, entry fs.DirEntry) error {
+			if entry.Type().IsRegular() && entry.Name() == "updates.jsonl" {
+				out = append(out, source{path, "grok"})
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		antigravity, err := antigravitySources(s.home)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, antigravity...)
 	}
 	return out, nil
 }
@@ -130,9 +144,21 @@ func fingerprint(path, revision string) (string, error) {
 func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error {
 	compressed := src.kind == "claw" && filepath.Ext(src.path) == ".zst"
 	revision := "v1:" + cat.fingerprint
-	if src.kind == "codex" {
-		revision = "codex:" + revision
-	} else if src.kind != "hermes" {
+	switch src.kind {
+	case "codex", "claw-codex":
+		// Revisit cached Codex usage with late model context in the source.
+		revision = src.kind + "-turn-model:" + revision
+	case antigravityAgent:
+		revision = src.kind + ":" + revision
+	case "grok":
+		revision = "grok:" + revision
+		if summary, err := fingerprint(grokSummaryPath(src.path), revision); err == nil {
+			revision = summary
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	case "hermes":
+	default:
 		revision = "claw-turns:" + revision
 	}
 	if compressed {
@@ -163,9 +189,9 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 	}
 	defer tx.Rollback()
 	lines := src.kind == "claw" && filepath.Ext(src.path) != ".sqlite" && !compressed
-	// Hermes reports revisable session totals and residuals. OpenClaw reports
-	// billed requests that can outlive every transcript containing them.
-	changed := src.kind == "hermes" || src.kind == "codex"
+	// Revised usage sources replace their prior projection atomically.
+	// OpenClaw's billed requests can outlive every transcript containing them.
+	changed := src.kind == "hermes" || src.kind == "codex" || src.kind == "grok" || src.kind == antigravityAgent
 	if changed {
 		if _, e = tx.Exec("DELETE FROM samples WHERE file=?", src.path); e != nil {
 			return e
@@ -288,6 +314,10 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 	}
 	if lines {
 		e = s.indexLines(tx, src, cat, old, revision, emit, repair)
+	} else if src.kind == antigravityAgent {
+		e = cat.antigravityFile(src.path, emit)
+	} else if src.kind == "grok" {
+		e = cat.grokFile(src.path, emit)
 	} else if src.kind == "codex" {
 		e = cat.readCodexRollout(src.path, true, func(call clawCodexCall) error {
 			x := call.sample

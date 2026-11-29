@@ -18,13 +18,19 @@ import (
 )
 
 func atomicJSON(path string, v any) error {
+	return atomicWrite(path, func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(v)
+	})
+}
+
+func atomicWrite(path string, write func(io.Writer) error) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".token-meter-*")
 	if e != nil {
 		return e
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if e = json.NewEncoder(f).Encode(v); e == nil {
+	if e = write(f); e == nil {
 		e = f.Sync()
 	}
 	closeErr := f.Close()
