@@ -22,8 +22,6 @@ jobs:
     # onGeometryChange 与新并发检查，macos-14 的 Xcode 编不过，CI 实测）。
     runs-on: macos-15
     timeout-minutes: 45
-    env:
-      ASSET_DIR: ${{ runner.temp }}/token-meter-release
     steps:
       - name: 解析目标 tag
         id: tag
@@ -33,6 +31,7 @@ jobs:
           tag=${INPUT_TAG:-${GITHUB_REF#refs/tags/}}
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ASSET_DIR=$RUNNER_TEMP/token-meter-release" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
         with:
