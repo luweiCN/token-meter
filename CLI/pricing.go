@@ -164,3 +164,69 @@ func (c catalog) estimate(m string, t time.Time, v Counts) (int64, bool) {
 	}
 	return int64(math.Round(cost)), true
 }
+
+type customRate struct {
+	InputPerMTok        *float64 `json:"inputPerMTok"`
+	OutputPerMTok       *float64 `json:"outputPerMTok"`
+	CacheReadPerMTok    *float64 `json:"cacheReadPerMTok"`
+	CacheWrite5mPerMTok *float64 `json:"cacheWrite5mPerMTok"`
+}
+
+func customRates(home string) map[string]customRate {
+	data, err := os.ReadFile(filepath.Join(home, ".token-meter", "custom-pricing.json"))
+	if err != nil {
+		return nil
+	}
+	var entries map[string]customRate
+	if json.Unmarshal(data, &entries) != nil {
+		return nil
+	}
+	return entries
+}
+
+// quote is the base card plus an explicit custom-pricing overlay. Missing
+// input or output means this model cannot price a forward estimate. Long-context
+// tiers stay out of that estimate; everyday use is the base card.
+func (c catalog) quote(model string, custom map[string]customRate) (rate, bool) {
+	base, ok := c.modelPrice(model)
+	// Grok Build records grok-4.x-build, which has no card of its own. Costing
+	// already uses the base card; the estimator has to do the same. A -fast
+	// id is a different product and stays unpriced.
+	if !ok && strings.HasPrefix(model, "grok-") && model != "grok-build" {
+		if trimmed, cut := strings.CutSuffix(model, "-build"); cut {
+			base, ok = c.modelPrice(trimmed)
+		}
+	}
+	entry, has := custom[model]
+	if !has {
+		if canonical, found := custom[canonicalPriceKey(model)]; found {
+			entry, has = canonical, true
+		}
+	}
+	if !has {
+		if !ok {
+			return rate{}, false
+		}
+		return base.rate, true
+	}
+	merge := func(over, fallback *float64) *float64 {
+		if over != nil {
+			return over
+		}
+		return fallback
+	}
+	var fallback rate
+	if ok {
+		fallback = base.rate
+	}
+	out := rate{
+		InputPerMTok:        merge(entry.InputPerMTok, fallback.InputPerMTok),
+		OutputPerMTok:       merge(entry.OutputPerMTok, fallback.OutputPerMTok),
+		CacheReadPerMTok:    merge(entry.CacheReadPerMTok, fallback.CacheReadPerMTok),
+		CacheWrite5mPerMTok: merge(entry.CacheWrite5mPerMTok, fallback.CacheWrite5mPerMTok),
+	}
+	if out.InputPerMTok == nil || out.OutputPerMTok == nil || *out.InputPerMTok < 0 || *out.OutputPerMTok < 0 {
+		return rate{}, false
+	}
+	return out, true
+}

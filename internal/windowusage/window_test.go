@@ -1,0 +1,452 @@
+package windowusage
+
+import (
+	"testing"
+	"time"
+)
+
+func TestResetExtrapolatesObservedDropNotTime(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	resetOld := now.Add(-30 * time.Minute)
+	resetNew := now.Add(4 * time.Hour)
+	first := now.Add(-2 * time.Hour)
+	mid := now.Add(-time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5 小时", first, 0, 100, resetOld, 5*time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", mid, 50, 50, resetOld, 5*time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", now.Add(-20*time.Minute), 0, 100, resetNew, 5*time.Hour),
+	}
+	usage := []Usage{{
+		Provider: "codex", Device: "a", AccountHash: "h1", Agent: "codex", Model: "gpt",
+		Start: bucketTime(first), Tokens: 2_000_000, CostMicros: 800_000,
+	}}
+	accounts := Project(now, readings, usage, usage)
+	closed := closedWindow(t, accounts, "codex", "5h")
+	if closed.TimeProgress == nil || *closed.TimeProgress != 100 {
+		t.Fatalf("closed time progress = %v, want 100", closed.TimeProgress)
+	}
+	if closed.FullTokens == nil || *closed.FullTokens != 4_000_000 {
+		t.Fatalf("full tokens = %v, want 4000000 from a 50 point drop, not the 100%% time progress", closed.FullTokens)
+	}
+	if closed.FullCostMicros == nil || *closed.FullCostMicros != 1_600_000 {
+		t.Fatalf("full cost = %v", closed.FullCostMicros)
+	}
+	if closed.RemainTokens != nil {
+		t.Fatalf("closed window should not invent a remaining estimate: %d", *closed.RemainTokens)
+	}
+	open := openWindow(t, Current(now, readings, usage, usage), "codex", "5h")
+	if open.FullTokens != nil {
+		t.Fatalf("the new window has not moved: %#v", open)
+	}
+}
+
+func TestResetClockJitterStaysOneWindow(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(3 * time.Hour)
+	first := now.Add(-2 * time.Hour)
+	readings := []Reading{
+		percentReading("antigravity", "a", "h1", "gemini-5h", "5 小时", first, 10, 90, reset, 5*time.Hour),
+		percentReading("antigravity", "a", "h1", "gemini-5h", "5 小时", first.Add(10*time.Minute), 15, 85, reset.Add(6*time.Minute), 5*time.Hour),
+		percentReading("antigravity", "a", "h1", "gemini-5h", "5 小时", first.Add(20*time.Minute), 20, 80, reset.Add(time.Second), 5*time.Hour),
+	}
+	accounts := Project(now, readings, nil, nil)
+	if len(accounts) != 1 || len(accounts[0].Windows) != 1 || accounts[0].Windows[0].Closed {
+		t.Fatalf("jitter split the window: %+v", accounts)
+	}
+	jumped := append(readings, percentReading("antigravity", "a", "h1", "gemini-5h", "5 小时", first.Add(30*time.Minute), 0, 100, reset.Add(5*time.Hour), 5*time.Hour))
+	accounts = Project(now, jumped, nil, nil)
+	if len(accounts) != 1 || len(accounts[0].Windows) != 2 || !accounts[0].Windows[0].Closed || accounts[0].Windows[1].Closed {
+		t.Fatalf("a full period reset should open one new window: %+v", accounts[0].Windows)
+	}
+}
+
+func TestOpenWindowIgnoresTimeProgress(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(150 * time.Minute)
+	first := now.Add(-100 * time.Minute)
+	last := now.Add(-10 * time.Minute)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5 小时", first, 0, 100, reset, 5*time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", last, 25, 75, reset, 5*time.Hour),
+	}
+	usage := []Usage{{
+		Provider: "codex", Device: "a", AccountHash: "h1", Start: bucketTime(first), Tokens: 1_000_000, CostMicros: 100,
+	}}
+	window := openWindow(t, Current(now, readings, usage, usage), "codex", "5h")
+	if window.TimeProgress == nil || *window.TimeProgress < 49 || *window.TimeProgress > 51 {
+		t.Fatalf("time progress = %v, want about 50", window.TimeProgress)
+	}
+	if window.FullTokens == nil || *window.FullTokens != 4_000_000 {
+		t.Fatalf("full = %v, want 4000000 from the 25 point quota drop", window.FullTokens)
+	}
+	if window.RemainTokens == nil || *window.RemainTokens != 3_000_000 {
+		t.Fatalf("remain = %v, want 75%% of the full estimate", window.RemainTokens)
+	}
+}
+
+func TestLateStartUsesObservedSpan(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(3 * time.Hour)
+	first := now.Add(-2 * time.Hour)
+	last := now.Add(-time.Minute)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5 小时", first, 20, 80, reset, 5*time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", last, 50, 50, reset, 5*time.Hour),
+	}
+	usage := []Usage{{
+		Provider: "codex", Device: "a", AccountHash: "h1", Start: bucketTime(first.Add(time.Minute)), Tokens: 300_000,
+	}}
+	window := openWindow(t, Current(now, readings, usage, usage), "codex", "5h")
+	if !window.PartialStart || window.ObservedSpan == nil || *window.ObservedSpan != 30 {
+		t.Fatalf("span = %+v", window)
+	}
+	if window.OfficialUsed == nil || *window.OfficialUsed != 50 {
+		t.Fatalf("official used = %v, want the cumulative 50", window.OfficialUsed)
+	}
+	if window.FullTokens == nil || *window.FullTokens != 1_000_000 {
+		t.Fatalf("full = %v, want 1000000 from the 30 points actually seen", window.FullTokens)
+	}
+}
+
+func TestSmallDropSkipsDivisionUntilOnePoint(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	base := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5 小时", now.Add(-30*time.Minute), 10, 90, reset, time.Hour),
+	}
+	usage := []Usage{{Provider: "codex", Device: "a", AccountHash: "h1", Start: bucketTime(now.Add(-30 * time.Minute)), Tokens: 80_000}}
+	small := append([]Reading{}, base...)
+	small = append(small, percentReading("codex", "a", "h1", "5h", "5 小时", now.Add(-time.Minute), 10.4, 89.6, reset, time.Hour))
+	window := openWindow(t, Current(now, small, usage, usage), "codex", "5h")
+	if window.FullTokens != nil || window.Tokens != 80_000 {
+		t.Fatalf("under 1 point should keep the recorded usage and skip division: %+v", window)
+	}
+	reached := append([]Reading{}, base...)
+	reached = append(reached, percentReading("codex", "a", "h1", "5h", "5 小时", now.Add(-time.Minute), 11, 89, reset, time.Hour))
+	window = openWindow(t, Current(now, reached, usage, usage), "codex", "5h")
+	if window.FullTokens == nil || *window.FullTokens != 8_000_000 {
+		t.Fatalf("a 1 point drop should publish the estimate, got %+v", window)
+	}
+}
+
+func TestHashMatchMergesAndMismatchDoesNot(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	usage := []Usage{
+		{Provider: "codex", Device: "a", Name: "办公机", AccountHash: "h1", Alias: "work", Start: bucketTime(now), Tokens: 100},
+		{Provider: "codex", Device: "b", Name: "家里", AccountHash: "h1", Alias: "other", Start: bucketTime(now), Tokens: 50},
+		{Provider: "codex", Device: "c", Name: "另一登录", AccountHash: "h2", Alias: "work", Start: bucketTime(now), Tokens: 80},
+		{Provider: "codex", Device: "gw", Name: "网关", Alias: "work", Agent: "openrouter", Start: bucketTime(now), Tokens: 20},
+		{Provider: "codex", Device: "d1", Name: "未识别甲", Alias: "shared", Start: bucketTime(now), Tokens: 10},
+		{Provider: "codex", Device: "d2", Name: "未识别乙", Alias: "shared", Start: bucketTime(now), Tokens: 15},
+	}
+	accounts := Project(now, nil, nil, usage)
+	if got := tokensOf(accounts, "h1"); got != 150 {
+		t.Fatalf("matching hash tokens = %d, want 150", got)
+	}
+	if got := tokensOf(accounts, "h2"); got != 80 {
+		t.Fatalf("other hash tokens = %d, want 80 even though the alias is work", got)
+	}
+	gateway := findAccount(accounts, func(a Account) bool { return a.Hash == "" && containsDevice(a, "网关") })
+	if gateway.Tokens != 20 {
+		t.Fatalf("gateway usage joined an official account: %+v", accounts)
+	}
+	shared := findAccount(accounts, func(a Account) bool { return containsDevice(a, "未识别甲") })
+	if shared.Tokens != 25 || !containsDevice(shared, "未识别乙") {
+		t.Fatalf("same alias without a hash should merge, got %+v", shared)
+	}
+}
+
+func TestEmailLabelsWithoutChangingHashMerge(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5 小时", now, 10, 90, reset, time.Hour),
+		percentReading("codex", "b", "h1", "5h", "5 小时", now, 10, 90, reset, time.Hour),
+		percentReading("codex", "c", "h2", "5h", "5 小时", now, 10, 90, reset, time.Hour),
+	}
+	readings[0].Email = "ada@example.com"
+	readings[2].Email = "ada@example.com"
+	named := percentReading("claude-code", "a", "org", "5h", "5 小时", now, 1, 99, reset, time.Hour)
+	accounts := Current(now, append(readings, named), nil, nil)
+	same := findAccount(accounts, func(a Account) bool { return a.Hash == "h1" })
+	if same.Label != "ada@example.com" || len(same.Devices) != 2 {
+		t.Fatalf("email should name the merged hash, missing email still joins: %+v", same)
+	}
+	other := findAccount(accounts, func(a Account) bool { return a.Hash == "h2" })
+	if other.Label != "ada@example.com" || other.Tokens != 0 && len(accounts) < 3 {
+		t.Fatalf("same email on another hash must stay separate: %+v", other)
+	}
+	blank := findAccount(accounts, func(a Account) bool { return a.Hash == "org" })
+	if blank.Label != "已识别的登录" {
+		t.Fatalf("label = %q, want 已识别的登录", blank.Label)
+	}
+}
+
+func TestMissingDeviceMarksIncomplete(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	first := now.Add(-30 * time.Minute)
+	last := now.Add(-time.Minute)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5 小时", first, 0, 100, reset, time.Hour),
+		percentReading("codex", "b", "h1", "5h", "5 小时", first, 0, 100, reset, time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", last, 20, 80, reset, time.Hour),
+		percentReading("codex", "b", "h1", "5h", "5 小时", last, 20, 80, reset, time.Hour),
+	}
+	usage := []Usage{{Provider: "codex", Device: "a", AccountHash: "h1", Start: bucketTime(first), Tokens: 200}}
+	window := openWindow(t, Current(now, readings, usage, usage), "codex", "5h")
+	if !window.Incomplete || window.FullTokens == nil || *window.FullTokens != 1_000 {
+		t.Fatalf("missing device should flag the estimate, not hide it: %+v", window)
+	}
+}
+
+func TestConflictUsesNewerDeviceSpan(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(2 * time.Hour)
+	readings := []Reading{
+		percentReading("codex", "b", "h1", "5h", "5 小时", now.Add(-40*time.Minute), 20, 80, reset, 2*time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", now.Add(-30*time.Minute), 0, 100, reset, 2*time.Hour),
+		percentReading("codex", "a", "h1", "5h", "5 小时", now.Add(-20*time.Minute), 10, 90, reset, 2*time.Hour),
+		percentReading("codex", "b", "h1", "5h", "5 小时", now.Add(-time.Minute), 40, 60, reset, 2*time.Hour),
+	}
+	usage := []Usage{
+		{Provider: "codex", Device: "a", AccountHash: "h1", Start: bucketTime(now.Add(-40 * time.Minute)), Tokens: 100},
+		{Provider: "codex", Device: "b", AccountHash: "h1", Start: bucketTime(now.Add(-40 * time.Minute)), Tokens: 100},
+	}
+	window := openWindow(t, Current(now, readings, usage, usage), "codex", "5h")
+	if !window.Conflict || window.ObservedSpan == nil || *window.ObservedSpan != 20 {
+		t.Fatalf("span = %+v, want the newer device's own 20 points", window)
+	}
+	if window.FullTokens == nil || *window.FullTokens != 1_000 {
+		t.Fatalf("full = %v, want 1000 from both devices over the newer device's span", window.FullTokens)
+	}
+}
+
+func TestBalanceStaysInProviderUnits(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	readings := []Reading{{
+		Provider: "zhipu", Device: "a", AccountHash: "hz", WindowID: "wallet", Label: "余额",
+		At: now, HasPercent: false, Balance: "12.50", BalanceUnit: "CNY",
+	}}
+	accounts := Current(now, readings, nil, nil)
+	account := findAccount(accounts, func(a Account) bool { return a.Provider == "zhipu" })
+	if len(account.Windows) != 0 || len(account.Balances) != 1 || account.Balances[0].Amount != "12.50" || account.Balances[0].Unit != "CNY" {
+		t.Fatalf("balance should stay as reported: %+v", account)
+	}
+}
+
+func TestFivePointSlicesTakeMedianAndMean(t *testing.T) {
+	b0 := time.Unix(1_800_000_000, 0).UTC()
+	reset := b0.Add(7 * 24 * time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", b0, 0, 100, reset, 7*24*time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(10*time.Minute), 5, 95, reset, 7*24*time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(20*time.Minute), 10, 90, reset, 7*24*time.Hour),
+	}
+	usage := []Usage{
+		{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(5 * time.Minute), CostMicros: 1_000_000},
+		{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(15 * time.Minute), CostMicros: 3_000_000},
+	}
+	median, mean, n := sliceWorth(readings, usage)
+	if n != 2 || median == nil || *median != 40_000_000 || mean == nil || *mean != 40_000_000 {
+		t.Fatalf("median=%v mean=%v slices=%d", median, mean, n)
+	}
+}
+
+func TestShortOrEmptyRunDoesNotPriceTheWindow(t *testing.T) {
+	b0 := time.Unix(1_800_000_000, 0).UTC()
+	reset := b0.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", b0, 0, 100, reset, time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(10*time.Minute), 4, 96, reset, time.Hour),
+	}
+	usage := []Usage{{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(5 * time.Minute), CostMicros: 1_000_000}}
+	if median, _, n := sliceWorth(readings, usage); median != nil || n != 0 {
+		t.Fatalf("4 points priced the window: %v slices=%d", median, n)
+	}
+	readings[1].Used, readings[1].Remaining = 5, 95
+	usage[0].CostMicros = 0
+	if median, _, n := sliceWorth(readings, usage); median != nil || n != 0 {
+		t.Fatalf("a run with no cost priced the window: %v slices=%d", median, n)
+	}
+}
+
+func TestSixPointRunDropsTheLeftover(t *testing.T) {
+	b0 := time.Unix(1_800_000_000, 0).UTC()
+	reset := b0.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", b0, 0, 100, reset, time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(10*time.Minute), 6, 94, reset, time.Hour),
+	}
+	usage := []Usage{{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(5 * time.Minute), CostMicros: 1_200_000}}
+	median, mean, n := sliceWorth(readings, usage)
+	if n != 1 || median == nil || *median != 20_000_000 || mean == nil || *mean != 20_000_000 {
+		t.Fatalf("median=%v mean=%v slices=%d", median, mean, n)
+	}
+}
+
+func TestSliceWorthRestartsAfterTheMeterDrops(t *testing.T) {
+	b0 := time.Unix(1_800_000_000, 0).UTC()
+	reset := b0.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", b0, 0, 100, reset, time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(10*time.Minute), 5, 95, reset, time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(20*time.Minute), 0, 100, reset, time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(30*time.Minute), 5, 95, reset, time.Hour),
+	}
+	usage := []Usage{
+		{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(5 * time.Minute), CostMicros: 1_000_000},
+		{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(25 * time.Minute), CostMicros: 3_000_000},
+	}
+	median, mean, n := sliceWorth(readings, usage)
+	if n != 2 || median == nil || *median != 40_000_000 || mean == nil || *mean != 40_000_000 {
+		t.Fatalf("median=%v mean=%v slices=%d", median, mean, n)
+	}
+}
+
+func TestOpenWindowPublishesSliceWorthWithoutChangingTokenMath(t *testing.T) {
+	b0 := time.Unix(1_800_000_000, 0).UTC()
+	now := b0.Add(30 * time.Minute)
+	reset := now.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", b0, 0, 100, reset, time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", b0.Add(10*time.Minute), 5, 95, reset, time.Hour),
+	}
+	usage := []Usage{{Provider: "codex", Device: "a", AccountHash: "h1", Start: b0.Add(5 * time.Minute), Tokens: 100, CostMicros: 1_000_000}}
+	window := openWindow(t, Current(now, readings, usage, usage), "codex", "7d")
+	if window.WorthSlices != 1 || window.WorthMedianMicros == nil || *window.WorthMedianMicros != 20_000_000 {
+		t.Fatalf("worth = %+v", window)
+	}
+	if window.FullTokens == nil || *window.FullTokens != 2_000 {
+		t.Fatalf("full tokens = %v, want 2000", window.FullTokens)
+	}
+}
+
+func TestAssignFoldsUnhashedRowsIntoTheMachinesLogin(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", now, 10, 90, reset, time.Hour),
+		percentReading("codex", "a", "", "7d", "7d", now.Add(time.Minute), 40, 60, reset, time.Hour),
+		percentReading("codex", "b", "", "7d", "7d", now, 10, 90, reset, time.Hour),
+		percentReading("codex", "c", "", "7d", "7d", now, 12, 88, reset, time.Hour),
+	}
+	readings[0].Email = "ada@example.com"
+	usage := []Usage{
+		{Provider: "codex", Device: "a", Name: "Studio", AccountHash: "h1", Start: bucketTime(now), Tokens: 100},
+		{Provider: "codex", Device: "a", Name: "Studio", Start: bucketTime(now), Tokens: 5},
+		{Provider: "codex", Device: "b", Name: "Omarchy", Start: bucketTime(now), Tokens: 7},
+		{Provider: "codex", Device: "c", Name: "Forge", Start: bucketTime(now), Tokens: 8},
+	}
+	accounts := Assign(now, readings, usage, usage, nil)
+	if len(accounts) != 2 {
+		t.Fatalf("%d accounts, want the login and one shared group: %+v", len(accounts), accounts)
+	}
+	login := findAccount(accounts, func(a Account) bool { return a.Hash == "h1" })
+	if login.Label != "ada@example.com" || login.Tokens != 105 || !containsDevice(login, "Studio") {
+		t.Fatalf("login = %+v", login)
+	}
+	shared := findAccount(accounts, func(a Account) bool { return a.Label == "未指定" })
+	if shared.Hash != "" || shared.Tokens != 15 || !containsDevice(shared, "Omarchy") || !containsDevice(shared, "Forge") {
+		t.Fatalf("shared = %+v", shared)
+	}
+}
+
+func TestAssignLabelOverridesTheLoginAndKeepsOtherLogins(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", now, 10, 90, reset, time.Hour),
+		percentReading("codex", "d", "h2", "7d", "7d", now, 10, 90, reset, time.Hour),
+	}
+	readings[0].Email = "ada@example.com"
+	readings[1].Email = "ada@example.com"
+	usage := []Usage{
+		{Provider: "codex", Device: "a", Name: "Studio", AccountHash: "h1", Start: bucketTime(now), Tokens: 100},
+		{Provider: "codex", Device: "b", Name: "Omarchy", Start: bucketTime(now), Tokens: 7},
+		{Provider: "codex", Device: "c", Name: "Forge", Start: bucketTime(now), Tokens: 8},
+		{Provider: "codex", Device: "d", Name: "Other", AccountHash: "h2", Start: bucketTime(now), Tokens: 9},
+	}
+	labels := map[string]string{"codex\x00a": "家里", "codex\x00b": "家里"}
+	accounts := Assign(now, readings, usage, usage, labels)
+	home := findAccount(accounts, func(a Account) bool { return a.Label == "家里" })
+	if home.Hash != "" || home.Tokens != 107 || !containsDevice(home, "Studio") || !containsDevice(home, "Omarchy") {
+		t.Fatalf("labeled = %+v", home)
+	}
+	if findAccount(accounts, func(a Account) bool { return a.Hash == "h1" }).Tokens != 0 {
+		t.Fatalf("labeled machine still has its own login group: %+v", accounts)
+	}
+	other := findAccount(accounts, func(a Account) bool { return a.Hash == "h2" })
+	if other.Label != "ada@example.com" || other.Tokens != 9 {
+		t.Fatalf("other login = %+v", other)
+	}
+	shared := findAccount(accounts, func(a Account) bool { return a.Label == "未指定" })
+	if shared.Tokens != 8 || !containsDevice(shared, "Forge") || containsDevice(shared, "Omarchy") {
+		t.Fatalf("shared = %+v", shared)
+	}
+}
+
+func percentReading(provider, device, hash, id, label string, at time.Time, used, remaining float64, reset time.Time, duration time.Duration) Reading {
+	return Reading{
+		Provider: provider, Device: device, AccountHash: hash, WindowID: id, Label: label,
+		At: at, Used: used, Remaining: remaining, HasPercent: true, ResetAt: reset, Duration: duration,
+	}
+}
+
+func bucketTime(t time.Time) time.Time {
+	return time.Unix(t.UTC().Unix()/300*300, 0).UTC()
+}
+
+func closedWindow(t *testing.T, accounts []Account, provider, id string) Estimate {
+	t.Helper()
+	for _, account := range accounts {
+		if account.Provider != provider {
+			continue
+		}
+		for _, window := range account.Windows {
+			if window.ID == id && window.Closed {
+				return window
+			}
+		}
+	}
+	t.Fatalf("no closed %s/%s window in %+v", provider, id, accounts)
+	return Estimate{}
+}
+
+func openWindow(t *testing.T, accounts []Account, provider, id string) Estimate {
+	t.Helper()
+	for _, account := range accounts {
+		if account.Provider != provider {
+			continue
+		}
+		for _, window := range account.Windows {
+			if window.ID == id && !window.Closed {
+				return window
+			}
+		}
+	}
+	t.Fatalf("no open %s/%s window in %+v", provider, id, accounts)
+	return Estimate{}
+}
+
+func tokensOf(accounts []Account, hash string) int64 {
+	return findAccount(accounts, func(a Account) bool { return a.Hash == hash }).Tokens
+}
+
+func findAccount(accounts []Account, match func(Account) bool) Account {
+	for _, account := range accounts {
+		if match(account) {
+			return account
+		}
+	}
+	return Account{}
+}
+
+func containsDevice(account Account, name string) bool {
+	for _, device := range account.Devices {
+		if device == name {
+			return true
+		}
+	}
+	return false
+}

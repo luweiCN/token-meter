@@ -241,6 +241,110 @@ export interface ModelTrendResult {
   rows: ModelTrendRow[];
 }
 
+/// 其他设备的模型行。会话数不在这里：别的机器没有会话明细。
+export interface WindowDeviceModel {
+  model: string;
+  deviceId: string;
+  deviceName: string;
+  tokens: number;
+  costMicros: number;
+  daily?: boolean;
+  provider?: string;
+}
+
+export interface ModelDevicesResult {
+  localDevice: string;
+  models: WindowDeviceModel[];
+  note?: string;
+  error?: string;
+}
+
+export interface WindowDevice {
+  id: string;
+  name: string;
+  /// 用户给这台机器填的账号名称。空字符串表示还没单独指定。
+  account?: string;
+}
+
+export interface WindowView {
+  id: string;
+  label: string;
+  timeProgress?: number;
+  officialUsed?: number;
+  observedSpan?: number;
+  partialStart?: boolean;
+  tokens: number;
+  costMicros: number;
+  fullTokens?: number;
+  fullCostMicros?: number;
+  remainTokens?: number;
+  remainCostMicros?: number;
+  remainingPercent?: number;
+  conflict?: boolean;
+  incomplete?: boolean;
+  readingAt?: string;
+  worthMedianMicros?: number;
+  worthMeanMicros?: number;
+  worthSlices?: number;
+}
+
+export interface WindowAmount {
+  label: string;
+  amount: string;
+  unit?: string;
+}
+
+export interface WindowAccount {
+  provider: string;
+  label: string;
+  hash?: string;
+  devices: WindowDevice[];
+  windows: WindowView[];
+  balances?: WindowAmount[];
+  tokens: number;
+  costMicros: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+export interface WindowPrice {
+  model: string;
+  inputPerMTok?: number;
+  outputPerMTok?: number;
+  cacheReadPerMTok?: number;
+  cacheWritePerMTok?: number;
+}
+
+export interface WindowReport {
+  localDevice: string;
+  accounts: WindowAccount[];
+  /// 供应商页用的聚合。旧命令行没有这个字段时，页面退回 accounts。
+  groups?: WindowAccount[];
+  models: WindowDeviceModel[];
+  prices?: WindowPrice[];
+  note?: string;
+}
+
+export interface WindowPreferences {
+  deviceAccounts: Record<string, Record<string, string>>;
+  creditUsdPerPoint: Record<string, Record<string, number>>;
+}
+
+export interface WindowPreferencePatch {
+  deviceAccount?: { provider: string; device: string; account: string };
+  creditUsdPerPoint?: { provider: string; account: string; usd: number | null };
+}
+
+export interface WindowReportFilter {
+  fromEpochMs?: number;
+  toEpochMs?: number;
+  device?: string;
+  model?: string;
+  provider?: string;
+}
+
 /// 会话活跃趋势（会话页直方图，与主进程 SessionTrendResult 同形）：
 /// 事件日口径（与菜单栏「今日」一致），sessions = 当天活跃主会话数。
 export interface SessionTrendRow {
@@ -432,6 +536,12 @@ declare global {
       models: {
         query(filter: ModelsFilter): Promise<ModelsQueryResult>;
         trend(filter: ModelsFilter): Promise<ModelTrendResult>;
+        devices(filter: WindowReportFilter): Promise<ModelDevicesResult>;
+      };
+      windows: {
+        report(filter: WindowReportFilter): Promise<WindowReport>;
+        preferences(): Promise<WindowPreferences>;
+        savePreferences(patch: WindowPreferencePatch): Promise<WindowPreferences>;
       };
       projects: {
         list(): Promise<ProjectCard[]>;

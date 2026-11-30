@@ -171,10 +171,10 @@ func openStore(dir, home string) (*Store, error) {
 	if e = db.QueryRow("PRAGMA user_version").Scan(&schemaVersion); e != nil {
 		return fail(e)
 	}
-	if schemaVersion > 2 {
+	if schemaVersion > 3 {
 		return fail(errors.New("device database requires a newer CLI"))
 	}
-	if schemaVersion < 2 {
+	if schemaVersion < 3 {
 		unlock, err := lockScan(dir, 30*time.Second)
 		if err != nil {
 			return fail(err)
@@ -185,7 +185,7 @@ func openStore(dir, home string) (*Store, error) {
 			return fail(err)
 		}
 		err = tx.QueryRow("PRAGMA user_version").Scan(&schemaVersion)
-		if err == nil && schemaVersion > 2 {
+		if err == nil && schemaVersion > 3 {
 			err = errors.New("device database requires a newer CLI")
 		}
 		if err == nil && schemaVersion == 0 {
@@ -206,6 +206,9 @@ func openStore(dir, home string) (*Store, error) {
 		}
 		if err == nil && schemaVersion < 2 {
 			_, err = tx.Exec(clawEvidenceSchema)
+		}
+		if err == nil && schemaVersion < 3 {
+			_, err = tx.Exec(historySchema)
 		}
 		if err == nil {
 			err = tx.Commit()

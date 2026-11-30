@@ -251,6 +251,9 @@ func AntigravityCapture(home string, args []string, in io.Reader, out io.Writer)
 				}
 				return nil
 			}
+			if hash, email := agyIdentity(prefix); hash != "" || email != "" {
+				_ = RememberIdentity(home, "antigravity", hash, email, started)
+			}
 			// A malformed or unavailable cache should not interrupt the original prompt.
 			_ = agySave(home, obs, started, true)
 		}

@@ -3,7 +3,6 @@ import { useState } from 'react';
 import type {
   MenubarAppearance as MenubarAppearanceModel,
   MenubarStyleId,
-  MenubarWindowChoice,
   PeakBadgeStyle,
   SettingsPatch,
   SettingsSnapshot
@@ -13,7 +12,8 @@ import type { SettingsApplyRequest } from '../stores/settingsStore.js';
 import { MenubarPreviewBar, PREVIEW_PROVIDERS, type MenubarPreviewState } from './MenubarPreview.js';
 import { showToast } from './toast.js';
 
-/// 设置下钻页「菜单栏外观」：实时预览 / 样式画廊 / 元素 / 今日用量 / 按服务商配置。
+/// 设置下钻页「菜单栏外观」：实时预览 / 样式画廊 / 元素 / 今日用量 / 峰谷标识。
+/// 菜单栏里每家显示哪个窗口，在「供应商」页。
 /// 元素锁定与切换副作用 = spec §3 表（Swift MenuBarQuotaModel.effectiveElements 同表，
 /// 两端注释互指）。所有改动即时保存，Swift 端经 settingsChanged 即时重投影。
 
@@ -66,8 +66,8 @@ export function currentStyleName(snapshot: SettingsSnapshot): string {
 
 /// 菜单栏行清单：真实 providerId ↔ 预览 demo id（PREVIEW_PROVIDERS）。
 /// windows = 该家菜单栏可选的窗口标签（首=短窗、末=长窗；三窗家多一个「全部」档）。
-/// 与 Settings.tsx 的 QUOTA_PROVIDERS 同名单（那份服务于额度接入卡，不复用避免循环 import）。
-const MENUBAR_PROVIDERS: Array<{ id: string; name: string; demoId: string; short: string; windows?: string[] }> = [
+/// 与 providers.ts 的 QUOTA_PROVIDERS 同名单（额度接入卡用那份，不复用避免循环 import）。
+export const MENUBAR_PROVIDERS: Array<{ id: string; name: string; demoId: string; short: string; windows?: string[] }> = [
   { id: 'claude-code', name: 'Claude Code', demoId: 'claude', short: 'CC' },
   { id: 'codex', name: 'Codex', demoId: 'codex', short: 'CX' },
   { id: 'zhipu', name: '智谱 GLM', demoId: 'zhipu', short: '智谱' },
@@ -139,6 +139,18 @@ export function elementLocks(style: MenubarStyleId): { name?: boolean; glyph?: b
   if (style === 'ringdeck' || style === 'barsdeck') return { glyph: true, pct: true };
   if (style === 'grid' || style === 'strip' || style === 'sentinel') return { glyph: true };
   return {};
+}
+
+/// 图形列、数字列何时不能选窗口。混合系和数字支的本体不受「元素」开关关掉。
+export function menuWindowDisabled(appearance: MenubarAppearanceModel): { glyph: boolean; number: boolean } {
+  const effective = effectiveElements(appearance);
+  const noGlyphStyle = ['digits', 'monogram', 'tagnum', 'deck2'].includes(appearance.style);
+  const hybrid = appearance.style === 'ringdeck' || appearance.style === 'barsdeck';
+  const digitBranch = appearance.style === 'tagnum' || appearance.style === 'deck2';
+  return {
+    glyph: noGlyphStyle || (!effective.glyph && !hybrid),
+    number: !effective.pct && !digitBranch && !hybrid
+  };
 }
 
 /// 元素开关的有效显示值（Swift MenuBarQuotaModel.effectiveElements 同表）。
@@ -328,14 +340,6 @@ export function MenubarAppearance({ onBack }: { onBack: () => void }) {
     return '';
   })();
 
-  /// 窗口 seg 禁用联动：图形列在（样式无图形 或 图形关且非混合系）时禁用；
-  /// 数字列在（数字关 且非数字支/混合系）时禁用。
-  const noGlyphStyle = ['digits', 'monogram', 'tagnum', 'deck2'].includes(appearance.style);
-  const hybrid = appearance.style === 'ringdeck' || appearance.style === 'barsdeck';
-  const digitBranch = appearance.style === 'tagnum' || appearance.style === 'deck2';
-  const glyphSegDisabled = noGlyphStyle || (!effective.glyph && !hybrid);
-  const numberSegDisabled = !effective.pct && !digitBranch && !hybrid;
-
   const elementRow = (key: 'name' | 'glyph' | 'pct', label: string, patchKey: keyof SettingsPatch) => {
     const on = effective[key];
     const locked = locks[key] === true;
@@ -351,52 +355,6 @@ export function MenubarAppearance({ onBack }: { onBack: () => void }) {
           onClick={() => apply({ [patchKey]: !on } as SettingsPatch)}
         />
         <span>{label}</span>
-      </div>
-    );
-  };
-
-  /// 多选窗口控件：勾选窗口标签（至少一个）+「全部」一键全选。
-  const windowSeg = (
-    provider: { id: string; windows?: string[] },
-    column: 'glyph' | 'number',
-    disabled: boolean
-  ) => {
-    const override = settings.providerOverrides.find((o) => o.providerId === provider.id);
-    const patchKey = column === 'glyph' ? 'providerGlyphWindows' : 'providerNumberWindows';
-    const all = provider.windows ?? ['5h', '7d'];
-    // 新多选优先；旧 choice 映射为等价标签集（short=首窗、long=末窗、both=首+末、all=全部）。
-    const saved = column === 'glyph' ? override?.menubarGlyphWindows : override?.menubarNumberWindows;
-    const savedChoice = column === 'glyph' ? override?.menubarGlyphWindow : override?.menubarNumberWindow;
-    const selected = (() => {
-      if (saved && saved.length > 0) return saved.filter((label) => all.includes(label));
-      if (savedChoice === 'short') return [all[0]];
-      if (savedChoice === 'long') return [all[all.length - 1]];
-      if (savedChoice === 'both') return [all[0], all[all.length - 1]];
-      return all;
-    })();
-    const effective = selected.length > 0 ? selected : all;
-
-    const commit = (labels: string[]) => {
-      const next = labels.length === 0 ? [effective[0]] : labels;
-      apply({ [patchKey]: { [provider.id]: next } } as SettingsPatch);
-    };
-    const toggle = (label: string) => {
-      commit(effective.includes(label) ? effective.filter((l) => l !== label) : [...effective, label]);
-    };
-
-    return (
-      <div className={disabled ? 'seg mini dis' : 'seg mini'} role="group">
-        {all.map((label) => (
-          <button
-            key={label}
-            type="button"
-            className={effective.includes(label) ? 'on' : ''}
-            aria-pressed={effective.includes(label)}
-            onClick={() => toggle(label)}
-          >
-            {label}
-          </button>
-        ))}
       </div>
     );
   };
@@ -565,47 +523,6 @@ export function MenubarAppearance({ onBack }: { onBack: () => void }) {
             onClick={() => apply({ menubarShowPeakSection: !appearance.showPeakSection })}
           />
           <span id="peak-section-label">在菜单栏弹窗中显示峰谷时段</span>
-        </div>
-      </div>
-
-      <div className="card" aria-label="按服务商配置">
-        <div className="chead">
-          <div>
-            <h2>按服务商配置</h2>
-            <div className="desc">
-              开关只控制菜单栏排布（数据接入启停在设置 · 供应商额度接入）；图形与数字的窗口各自独立，
-              任意交叉都成立；单窗口服务商任选均显示其唯一窗口
-            </div>
-          </div>
-        </div>
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ minWidth: 560 }}>
-            <thead>
-              <tr><th>服务商</th><th>菜单栏显示</th><th>图形窗口</th><th>数字窗口</th></tr>
-            </thead>
-            <tbody>
-              {MENUBAR_PROVIDERS.map((provider) => {
-                const override = settings.providerOverrides.find((o) => o.providerId === provider.id);
-                const visible = override?.showInMenuBar ?? true;
-                return (
-                  <tr key={provider.id}>
-                    <td><b>{provider.name}</b> <span className="mbkeep">{provider.short}</span></td>
-                    <td>
-                      <button
-                        type="button"
-                        className={visible ? 'sw on' : 'sw'}
-                        aria-pressed={visible}
-                        aria-label={`${provider.name} 菜单栏显示`}
-                        onClick={() => apply({ providerMenubarVisible: { [provider.id]: !visible } })}
-                      />
-                    </td>
-                    <td>{windowSeg(provider, 'glyph', glyphSegDisabled)}</td>
-                    <td>{windowSeg(provider, 'number', numberSegDisabled)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
         </div>
       </div>
     </section>

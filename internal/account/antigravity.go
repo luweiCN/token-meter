@@ -75,6 +75,30 @@ func agyWritePrivate(path string, value any) error {
 	return os.Rename(file.Name(), path)
 }
 
+// agyIdentity reads a stable login id and a display email from the raw status
+// line. Neither value is part of the quota observation.
+func agyIdentity(data []byte) (hash, email string) {
+	var payload struct {
+		Email     string `json:"email"`
+		AccountID string `json:"account_id"`
+		UserID    string `json:"user_id"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return "", ""
+	}
+	id := payload.AccountID
+	if id == "" {
+		id = payload.UserID
+	}
+	if id != "" {
+		hash = accountHash([]byte("antigravity\x00" + id))
+	}
+	if strings.Contains(payload.Email, "@") && !strings.ContainsAny(payload.Email, " \t\r\n") {
+		email = payload.Email
+	}
+	return hash, email
+}
+
 func agyParse(data []byte, now time.Time) (*agyObservation, error) {
 	var payload struct {
 		Quota      map[string]json.RawMessage `json:"quota"`

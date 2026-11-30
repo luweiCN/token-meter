@@ -302,6 +302,16 @@ function installTokenMeterApi(): TokenMeterApi {
       trend: vi.fn(async () => ({ buckets: [], rows: [] })),
       projects: vi.fn(async () => [])
     },
+    models: {
+      query: vi.fn(async () => ({ items: [] })),
+      trend: vi.fn(async () => ({ buckets: [], rows: [] })),
+      devices: vi.fn(async () => ({ localDevice: 'local', models: [] }))
+    },
+    windows: {
+      report: vi.fn(async () => ({ localDevice: 'local', accounts: [], groups: [], models: [] })),
+      preferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} })),
+      savePreferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} }))
+    },
     projects: {
       list: vi.fn(async () => [
         {
@@ -385,6 +395,9 @@ describe('AppShell renderer routes', () => {
     expect(within(nav).queryByRole('button', { name: '索引状态' })).toBeNull();
     expect((within(nav).getByRole('button', { name: '项目' }) as HTMLButtonElement).disabled).toBe(false);
     expect((within(nav).getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(nav).getAllByRole('button').map((button) => button.textContent)).toEqual(
+      ['总览', '项目', '会话', '模型', '供应商', '设备', '设置']
+    );
     // 「查询」已移除（用户裁定 2026-07-17：不需要该页）。
     expect(within(nav).queryByRole('button', { name: '查询' })).toBeNull();
     expect(document.querySelectorAll('a:not([href])')).toHaveLength(0);
@@ -653,6 +666,9 @@ describe('AppShell renderer routes', () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
+    expect(screen.queryByRole('button', { name: '启用 智谱 GLM' })).toBeNull();
+    expect(screen.getByText(/侧栏「供应商」/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '供应商' }));
 
     // fixture 里 zhipu 无 override → 默认启用；点开关 = 停用。
     await user.click(await screen.findByRole('button', { name: '启用 智谱 GLM' }));
@@ -665,7 +681,7 @@ describe('AppShell renderer routes', () => {
   it('enables Antigravity quota only after the user opts in', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await user.click(screen.getByRole('button', { name: '供应商' }));
     const toggle = await screen.findByRole('button', { name: '启用 Antigravity' });
     expect((screen.getByRole('textbox', { name: 'Antigravity 显示名' }) as HTMLInputElement).value).toBe('AGY');
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
@@ -677,7 +693,7 @@ describe('AppShell renderer routes', () => {
     const user = userEvent.setup();
     api.credentials.state.mockResolvedValue(true);   // 已配置过 → 显示清除按钮
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await user.click(screen.getByRole('button', { name: '供应商' }));
 
     const keyInput = await screen.findByLabelText('Command Code API Key');
     const providerRow = keyInput.closest('.qprov');
@@ -715,7 +731,7 @@ describe('AppShell renderer routes', () => {
   it('shows Codex reset auto-use disabled and only writes the setting after a click', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await user.click(screen.getByRole('button', { name: '供应商' }));
     const toggle = await screen.findByRole('button', { name: '重置卡到期前自动使用' });
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(api.settings.update).not.toHaveBeenCalled();
@@ -728,7 +744,7 @@ describe('AppShell renderer routes', () => {
       providerOverrides: [{ providerId: 'codex', enabled: false }] });
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await user.click(screen.getByRole('button', { name: '供应商' }));
     expect(await screen.findByText('Codex 已停用，自动使用已暂停')).toBeTruthy();
     expect(api.settings.update).not.toHaveBeenCalled();
   });

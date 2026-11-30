@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,20 @@ func (s *Store) handler() http.Handler {
 			http.Error(w, "replication requires peer access", 403)
 			return
 		}
+		if r.URL.Path == "/v1/history" {
+			after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			if r.URL.Query().Get("after") != "" && err != nil {
+				http.Error(w, "invalid history cursor", 400)
+				return
+			}
+			env, err := s.signedHistory(after, historyPage)
+			if err != nil {
+				http.Error(w, "storage unavailable", 500)
+				return
+			}
+			json.NewEncoder(w).Encode(env)
+			return
+		}
 		if r.URL.Path == "/v1/versions" {
 			v, e := s.versions()
 			if e != nil {
@@ -150,7 +165,7 @@ func (s *Store) pull(ctx context.Context, peer peerRoute) error {
 			return e
 		}
 	}
-	return nil
+	return s.pullHistory(ctx, c, peer.ID, base)
 }
 func (s *Store) sync(ctx context.Context) error {
 	peers, e := s.peerRoutes(ctx, "", false)

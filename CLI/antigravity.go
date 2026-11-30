@@ -113,7 +113,7 @@ func (c catalog) antigravityFile(path string, emit emitSample) error {
 			if identity == "" {
 				basis, identity = "generation", strconv.FormatInt(index, 10)
 			}
-			return emit(sample{id: digest(antigravityAgent, session, basis, identity), day: day(observed), agent: antigravityAgent, model: model, Counts: counts})
+			return emit(sample{id: digest(antigravityAgent, session, basis, identity), day: day(observed), agent: antigravityAgent, model: model, at: observed, Counts: counts})
 		})
 }
 

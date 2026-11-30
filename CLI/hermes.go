@@ -99,7 +99,7 @@ func hermesFile(path string, emit emitSample) error {
 		if h.at <= 0 {
 			return fmt.Errorf("Hermes session missing start time")
 		}
-		return emit(sample{id: digest("hermes", h.session, id), day: time.Unix(int64(h.at), 0).In(time.Local).Format(time.DateOnly), agent: "hermes", model: h.model, Counts: v})
+		return emit(sample{id: digest("hermes", h.session, id), day: time.Unix(int64(h.at), 0).In(time.Local).Format(time.DateOnly), agent: "hermes", model: h.model, at: time.Unix(int64(h.at), 0), Counts: v})
 	}
 	e = hermesRows(db, "session_model_usage", func(h hermesUsage) error {
 		v := h.value()

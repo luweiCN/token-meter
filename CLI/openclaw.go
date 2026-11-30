@@ -22,6 +22,7 @@ import (
 
 type sample struct {
 	id, day, agent, model string
+	at                    time.Time
 	Counts
 	clawTurn, clawResponse   string
 	clawRank                 int
@@ -109,7 +110,7 @@ func (c catalog) clawUsageSample(id, model string, at time.Time, u clawUsage) (s
 	if model == "" {
 		model = "unknown"
 	}
-	s := sample{id: id, day: at.In(time.Local).Format(time.DateOnly), agent: "openclaw", model: model,
+	s := sample{id: id, day: at.In(time.Local).Format(time.DateOnly), agent: "openclaw", model: model, at: at,
 		Counts: Counts{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Events: 1}}
 	if !s.Counts.valid() {
 		return sample{}, errors.New("invalid OpenClaw usage")

@@ -331,6 +331,7 @@ func claudeFileToken(path string) string {
 type claudeAPI struct {
 	client        *http.Client
 	base, version string
+	home          string
 }
 
 func (a claudeAPI) get(ctx context.Context, path, token, org string) ([]byte, error) {
@@ -398,11 +399,19 @@ func (a claudeAPI) prepaid(ctx context.Context, token string) *claudeMoney {
 	if err != nil {
 		return nil
 	}
-	var profile struct{ Organization struct{ UUID string } }
+	var profile struct {
+		Email        string
+		Organization struct{ UUID string }
+	}
 	if json.Unmarshal(data, &profile) != nil || !claudeOrgPattern.MatchString(profile.Organization.UUID) {
 		return nil
 	}
 	org := strings.ToLower(profile.Organization.UUID)
+	email := ""
+	if strings.Contains(profile.Email, "@") && !strings.ContainsAny(profile.Email, " \t\r\n") {
+		email = profile.Email
+	}
+	_ = RememberIdentity(a.home, "claude-code", accountHash([]byte("claude\x00"+org)), email, time.Now())
 	data, err = a.get(ctx, "organizations/"+org+"/prepaid/credits", token, org)
 	if err != nil {
 		return nil
@@ -435,6 +444,6 @@ func collectClaude(ctx context.Context, e Environment, p Provider) (Snapshot, er
 		s.AccountCredits = claudeCredits{}.wire()
 		return s, err
 	}
-	api := claudeAPI{client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "https://api.anthropic.com/api/oauth/", version: claudeCommandVersion(ctx, e)}
+	api := claudeAPI{client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base: "https://api.anthropic.com/api/oauth/", version: claudeCommandVersion(ctx, e), home: e.Home}
 	return api.read(ctx, p, token)
 }

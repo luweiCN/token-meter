@@ -61,6 +61,21 @@ function creditPicosBigInt(value: string | number): bigint {
 
 /// 成本以微美元存储。成本从 rollup 读出来永远是数字（NULL 已被折成 0），看不出是否完整——
 /// 「部分未知」由 costUnknownEvents 单独表达，见 formatUnknownCostNote 与各处调用点。
+/// 估算金额输入框和页面上的金额用同一套币种。存的仍是美元微元。
+export function moneyInputFromMicros(micros: number): string {
+  const usd = micros / 1_000_000;
+  const amount = moneyDisplay.currency === 'cny' ? usd * moneyDisplay.usdToCny : usd;
+  return amount.toFixed(2);
+}
+
+export function moneyInputToUsdMicros(text: string): number | null {
+  const amount = Number(text);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  const rate = moneyDisplay.usdToCny > 0 ? moneyDisplay.usdToCny : 1;
+  const usd = moneyDisplay.currency === 'cny' ? amount / rate : amount;
+  return Math.round(usd * 1_000_000);
+}
+
 export function formatUsdMicros(micros: number): string {
   const usd = micros / 1_000_000;
   if (moneyDisplay.currency === 'cny') {

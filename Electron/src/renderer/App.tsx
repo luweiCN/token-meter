@@ -8,6 +8,7 @@ import { Devices } from './routes/Devices.js';
 import { Models } from './routes/Models.js';
 import { Overview } from './routes/Overview.js';
 import { Projects } from './routes/Projects.js';
+import { Providers } from './routes/Providers.js';
 import { Sessions } from './routes/Sessions.js';
 import { Settings } from './routes/Settings.js';
 import { settingsStore } from './stores/settingsStore.js';
@@ -153,6 +154,7 @@ export function AppShell() {
       {route === 'sessions' && <Sessions />}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
       {route === 'models' && <Models />}
+      {route === 'providers' && <Providers />}
       {route === 'settings' && <Settings />}
     </Layout>
   );

@@ -207,7 +207,7 @@ func (c catalog) grokFile(path string, emit emitSample) error {
 		} else {
 			turn.counts.UnknownCost = 1
 		}
-		if err := emit(sample{id: turn.id, day: day(turn.at), agent: "grok", model: model, Counts: turn.counts}); err != nil {
+		if err := emit(sample{id: turn.id, day: day(turn.at), agent: "grok", model: model, at: turn.at, Counts: turn.counts}); err != nil {
 			return err
 		}
 	}
