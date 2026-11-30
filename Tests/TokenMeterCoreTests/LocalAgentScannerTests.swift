@@ -1343,8 +1343,10 @@ final class LocalAgentScannerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let cliDir = home.appendingPathComponent(".gemini/antigravity-cli/conversations", isDirectory: true)
         let appDir = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        let t3Dir = home.appendingPathComponent(".t3/userdata/providers/antigravity/profile-hash/antigravity-acp/conversations", isDirectory: true)
         try FileManager.default.createDirectory(at: cliDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: t3Dir, withIntermediateDirectories: true)
 
         func writeSessionDB(at url: URL) throws {
             let source = try SQLiteDatabase(path: url.path)
@@ -1358,6 +1360,7 @@ final class LocalAgentScannerTests: XCTestCase {
 
         try writeSessionDB(at: cliDir.appendingPathComponent(UUID().uuidString + ".db"))
         try writeSessionDB(at: appDir.appendingPathComponent(UUID().uuidString + ".db"))
+        try writeSessionDB(at: t3Dir.appendingPathComponent(UUID().uuidString + ".db"))
         // Legacy protobuf conversation files in .gemini/antigravity/conversations must be ignored.
         try Data([0x0a, 0x01]).write(to: appDir.appendingPathComponent(UUID().uuidString + ".pb"))
 
@@ -1369,8 +1372,8 @@ final class LocalAgentScannerTests: XCTestCase {
             try await scanner.scanRoot(id: try XCTUnwrap(row.int("id")))
         }
 
-        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM agent_sessions"), 2)
-        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 440)
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM agent_sessions"), 3)
+        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 660)
     }
 
     func testAntigravitySameUUIDPartiallyOverlappingRootsDeduplicateWithoutDroppingResponses() async throws {
@@ -1413,7 +1416,7 @@ final class LocalAgentScannerTests: XCTestCase {
             "SELECT id FROM scan_roots WHERE kind = ? ORDER BY id",
             [.text(SourceKind.antigravitySQLite.rawValue)]
         ).compactMap { $0.int("id") }
-        XCTAssertEqual(rootIDs.count, 2)
+        XCTAssertEqual(rootIDs.count, 3)
         for id in rootIDs {
             try await scanner.scanRoot(id: id)
         }
@@ -1467,7 +1470,7 @@ final class LocalAgentScannerTests: XCTestCase {
 
         XCTAssertEqual(roots.map(\.kind), [
             .claudeJSONL, .codexJSONL, .codexJSONL, .opencodeSQLite, .ompJSONL, .reasonixStats, .dshJSONL, .grokJSONL,
-            .qwenJSONL, .qoderJSONL, .workbuddyJSONL, .antigravitySQLite, .antigravitySQLite, .geminiChat
+            .qwenJSONL, .qoderJSONL, .workbuddyJSONL, .antigravitySQLite, .antigravitySQLite, .antigravitySQLite, .geminiChat
         ])
         XCTAssertEqual(roots.map { $0.rootURL.path }, [
             "/tmp/token-meter-home/.claude/projects",
@@ -1483,6 +1486,7 @@ final class LocalAgentScannerTests: XCTestCase {
             "/tmp/token-meter-home/.workbuddy/projects",
             "/tmp/token-meter-home/.gemini/antigravity-cli/conversations",
             "/tmp/token-meter-home/.gemini/antigravity/conversations",
+            "/tmp/token-meter-home/.t3/userdata/providers/antigravity",
             "/tmp/token-meter-home/.gemini/tmp"
         ])
         XCTAssertEqual(
@@ -1494,7 +1498,7 @@ final class LocalAgentScannerTests: XCTestCase {
         try TokenMeterDatabaseMigrator.migrate(database)
         try LocalAgentScanner.seedDefaultScanRoots(database: database, homeDirectory: homeDirectory, environment: [:])
 
-        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM scan_roots"), 14)
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM scan_roots"), 15)
         XCTAssertEqual(
             try database.query("SELECT auxiliary_path FROM scan_roots WHERE kind = ?", [.text(SourceKind.qwenJSONL.rawValue)])
                 .first?.string("auxiliary_path"),

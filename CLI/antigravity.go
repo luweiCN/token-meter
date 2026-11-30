@@ -23,9 +23,18 @@ var errAntigravityFormat = errors.New("unsupported Antigravity conversation form
 
 func antigravitySources(home string) ([]source, error) {
 	gemini := filepath.Join(rootDir("GEMINI_CLI_HOME", home), ".gemini")
-	var sources []source
+	var roots []string
 	for _, dir := range []string{"antigravity-cli", "antigravity"} {
-		root := filepath.Join(gemini, dir, "conversations")
+		roots = append(roots, filepath.Join(gemini, dir, "conversations"))
+	}
+	t3Roots, err := t3AntigravityConversationDirs(home)
+	if err != nil {
+		return nil, err
+	}
+	roots = append(roots, t3Roots...)
+
+	var sources []source
+	for _, root := range roots {
 		entries, err := os.ReadDir(root)
 		if os.IsNotExist(err) {
 			continue
@@ -41,6 +50,48 @@ func antigravitySources(home string) ([]source, error) {
 		}
 	}
 	return sources, nil
+}
+
+// T3 Code launches `agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<profile> --app-data-dir antigravity-acp`,
+// writing identical SQLite session DBs under `<profile>/<app-data-dir>/conversations/<uuid>.db`.
+func t3AntigravityConversationDirs(home string) ([]string, error) {
+	base := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	profiles, err := os.ReadDir(base)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, profile := range profiles {
+		if !profile.IsDir() {
+			continue
+		}
+		profileDir := filepath.Join(base, profile.Name())
+		children, err := os.ReadDir(profileDir)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			if !child.IsDir() {
+				continue
+			}
+			childPath := filepath.Join(profileDir, child.Name())
+			if child.Name() == "conversations" {
+				dirs = append(dirs, childPath)
+				continue
+			}
+			convDir := filepath.Join(childPath, "conversations")
+			if info, err := os.Stat(convDir); err == nil && info.IsDir() {
+				dirs = append(dirs, convDir)
+			}
+		}
+	}
+	return dirs, nil
 }
 
 func (c catalog) antigravityFile(path string, emit emitSample) error {

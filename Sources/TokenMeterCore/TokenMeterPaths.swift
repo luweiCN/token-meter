@@ -155,6 +155,13 @@ public enum TokenMeterPaths {
                 rootURL: geminiDirectory.appendingPathComponent("antigravity/conversations", isDirectory: true),
                 displayName: "Antigravity"
             ),
+            // T3 Code 以 `agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<profile> --app-data-dir antigravity-acp`
+            // 启动独立会话库，表结构与 antigravity-cli 完全一致。
+            DefaultScanRoot(
+                kind: .antigravitySQLite,
+                rootURL: homeDirectory.appendingPathComponent(".t3/userdata/providers/antigravity", isDirectory: true),
+                displayName: "Antigravity (T3 Code)"
+            ),
             DefaultScanRoot(
                 kind: .geminiChat,
                 rootURL: geminiDirectory.appendingPathComponent("tmp", isDirectory: true),

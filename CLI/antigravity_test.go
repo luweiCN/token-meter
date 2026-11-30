@@ -89,16 +89,19 @@ func TestAntigravitySourcesIncludeDesktopAndCLIDatabases(t *testing.T) {
 	home := t.TempDir()
 	cliID := "6c5ba0bd-6933-43cb-a100-000000000001.db"
 	appID := "6c5ba0bd-6933-43cb-a100-000000000002.db"
+	t3ID := "6c5ba0bd-6933-43cb-a100-000000000004.db"
 	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity-cli", "conversations", cliID), nil)
 	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", cliID), nil)
 	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", appID), nil)
 	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", "6c5ba0bd-6933-43cb-a100-000000000003.pb"), nil)
 	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", "conversation_summaries.db"), nil)
+	writeTestFile(t, filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "profile-hash-1", "antigravity-acp", "conversations", t3ID), nil)
+	writeTestFile(t, filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "profile-hash-1", "antigravity-acp", "conversation_summaries.db"), nil)
 
 	sources, err := antigravitySources(home)
 	check(t, err)
-	if len(sources) != 3 {
-		t.Fatalf("expected all 3 Antigravity SQLite databases across CLI and desktop roots, got %+v", sources)
+	if len(sources) != 4 {
+		t.Fatalf("expected all 4 Antigravity SQLite databases across CLI, desktop, and T3 roots, got %+v", sources)
 	}
 	if filepath.Base(sources[0].path) != cliID || filepath.Base(filepath.Dir(filepath.Dir(sources[0].path))) != "antigravity-cli" {
 		t.Fatalf("unexpected first Antigravity source: %+v", sources[0])
@@ -108,6 +111,9 @@ func TestAntigravitySourcesIncludeDesktopAndCLIDatabases(t *testing.T) {
 	}
 	if filepath.Base(sources[2].path) != appID || filepath.Base(filepath.Dir(filepath.Dir(sources[2].path))) != "antigravity" {
 		t.Fatalf("unexpected third Antigravity source: %+v", sources[2])
+	}
+	if filepath.Base(sources[3].path) != t3ID || filepath.Base(filepath.Dir(filepath.Dir(sources[3].path))) != "antigravity-acp" {
+		t.Fatalf("unexpected fourth Antigravity T3 source: %+v", sources[3])
 	}
 }
 
