@@ -155,4 +155,48 @@ describe('renderer settingsStore', () => {
       expect(screen.getByLabelText('primary provider').textContent).toBe('claude-code');
     });
   });
+
+  it('serializes concurrent applyPatch calls so the second waits for the reloaded version and latest snapshot', async () => {
+    let resolveFirst!: (value: SettingsApplyRequest) => void;
+    const firstPending = new Promise<SettingsApplyRequest>((resolve) => { resolveFirst = resolve; });
+    const afterFirst: SettingsSnapshot = {
+      ...codexSnapshot,
+      version: 8,
+      enabledAgentKinds: ['claudeCode', 'codex', 'omp']
+    };
+    const afterSecond: SettingsSnapshot = {
+      ...afterFirst,
+      version: 9,
+      enabledAgentKinds: ['claudeCode', 'codex', 'omp', 'grok']
+    };
+
+    api.settings.get
+      .mockResolvedValueOnce(codexSnapshot)
+      .mockResolvedValueOnce(afterFirst)
+      .mockResolvedValueOnce(afterSecond);
+    api.settings.update
+      .mockReturnValueOnce(firstPending)
+      .mockResolvedValueOnce({ requestedVersion: 9, status: 'applied' });
+
+    await settingsStore.load();
+
+    const first = settingsStore.applyPatch((cur) => ({
+      enabledAgentKinds: [...cur.enabledAgentKinds, 'omp']
+    }));
+    const second = settingsStore.applyPatch((cur) => ({
+      enabledAgentKinds: [...cur.enabledAgentKinds, 'grok']
+    }));
+
+    await waitFor(() => expect(api.settings.update).toHaveBeenCalledTimes(1));
+    expect(api.settings.update).toHaveBeenNthCalledWith(1, { enabledAgentKinds: ['claudeCode', 'codex', 'omp'] }, 7);
+
+    resolveFirst({ requestedVersion: 8, status: 'applied' });
+    const [r1, r2] = await Promise.all([first, second]);
+
+    expect(r1.status).toBe('applied');
+    expect(r2.status).toBe('applied');
+    expect(api.settings.update).toHaveBeenCalledTimes(2);
+    expect(api.settings.update).toHaveBeenNthCalledWith(2, { enabledAgentKinds: ['claudeCode', 'codex', 'omp', 'grok'] }, 8);
+    expect(settingsStore.getSnapshot()).toEqual(afterSecond);
+  });
 });

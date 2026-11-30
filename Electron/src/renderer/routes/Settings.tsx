@@ -60,6 +60,8 @@ export function Settings({
   const [rebuildError, setRebuildError] = useState<string | null>(null);
   const [quotaReport, setQuotaReport] = useState<WindowReport | null>(null);
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
+  const [quotaError, setQuotaError] = useState<{ providerId?: string; message: string } | null>(null);
+  const quotaRequestRef = useRef(0);
   const [theme, setTheme] = useState(storedThemePref);
   const themeName = THEMES.find((item) => item.value === theme)?.label ?? '跟随系统';
   const currencyName = CURRENCIES.find((item) => item.value === settings.displayCurrency)?.label ?? '美元';
@@ -88,27 +90,56 @@ export function Settings({
     };
   }, []);
 
-  const refreshQuota = useCallback(async () => {
+  const loadQuotaReport = useCallback(async (opts?: { clearError?: boolean; reportError?: boolean }) => {
     const api = window.tokenMeter?.windows?.report;
     if (!api) return;
-    setQuotaRefreshing(true);
+    const requestId = ++quotaRequestRef.current;
     try {
-      setQuotaReport(await api({}));
-    } catch {
-      // 额度报告读取失败时不阻塞设置页其他功能。
-    } finally {
-      setQuotaRefreshing(false);
+      const next = await api({});
+      if (requestId !== quotaRequestRef.current) return;
+      setQuotaReport(next);
+      if (opts?.clearError) setQuotaError(null);
+    } catch (failure: unknown) {
+      if (requestId !== quotaRequestRef.current) return;
+      if (opts?.reportError) {
+        setQuotaError({ message: failure instanceof Error ? failure.message : '读取失败' });
+      }
     }
   }, []);
 
+  const refreshQuota = useCallback(async (providerId?: string) => {
+    const windowsApi = window.tokenMeter?.windows;
+    if (!windowsApi) return;
+    setQuotaRefreshing(true);
+    setQuotaError(null);
+    let refreshFailure: string | null = null;
+    try {
+      if (typeof windowsApi.refresh === 'function') {
+        try {
+          await windowsApi.refresh(providerId);
+        } catch (failure: unknown) {
+          refreshFailure = failure instanceof Error ? failure.message : '额度刷新失败';
+        }
+      }
+      if (typeof windowsApi.report === 'function') {
+        await loadQuotaReport({ clearError: !refreshFailure, reportError: !refreshFailure });
+      }
+      if (refreshFailure) {
+        setQuotaError({ providerId, message: refreshFailure });
+      }
+    } finally {
+      setQuotaRefreshing(false);
+    }
+  }, [loadQuotaReport]);
+
   useEffect(() => {
-    void refreshQuota();
-  }, [refreshQuota]);
+    void loadQuotaReport();
+  }, [loadQuotaReport]);
 
   const saveQuotaPreferences = useCallback(async (patch: WindowPreferencePatch) => {
     await window.tokenMeter.windows.savePreferences(patch);
-    await refreshQuota();
-  }, [refreshQuota]);
+    await loadQuotaReport();
+  }, [loadQuotaReport]);
 
   const refreshIndex = useCallback(async () => {
     try {
@@ -249,6 +280,7 @@ export function Settings({
               accounts={quotaAccounts}
               initialProviderId={initialProviderId}
               refreshing={quotaRefreshing}
+              refreshError={quotaError}
               onRefresh={refreshQuota}
               onSaveAccount={saveQuotaPreferences}
               onOpenMenubar={() => setSection('menubar')}
@@ -361,9 +393,10 @@ function NotificationSettings() {
   useEffect(() => { void window.tokenMeter.notifications.state().then(setAuth).catch(() => {}); }, []);
 
   async function toggle() {
-    if (await save({ quotaUsedThresholdPercent: on ? 0 : threshold })) {
+    const turningOn = !on;
+    if (await save((current) => ({ quotaUsedThresholdPercent: current.quotaUsedThresholdPercent > 0 ? 0 : threshold }))) {
       setDraft(null);
-      if (!on) void window.tokenMeter.notifications.requestAuthorization().then(setAuth).catch(() => {});
+      if (turningOn) void window.tokenMeter.notifications.requestAuthorization().then(setAuth).catch(() => {});
     }
   }
 

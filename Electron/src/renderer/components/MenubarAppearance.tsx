@@ -66,6 +66,7 @@ export function currentStyleName(snapshot: SettingsSnapshot): string {
 const PREVIEW_PROVIDER_IDS: Record<string, string> = {
   claude: 'claude-code',
   codex: 'codex',
+  antigravity: 'antigravity',
   zhipu: 'zhipu',
   opencodeGo: 'opencode-go',
   commandCode: 'command-code',
@@ -309,7 +310,7 @@ export function MenubarAppearance() {
   const settings = useSettings();
   const appearance = settings.menubarAppearance;
   const { save, saving, saveError } = useSettingsSave();
-  const apply = (patch: SettingsPatch) => { void save(patch); };
+  const apply = (patch: Parameters<typeof save>[0]) => { void save(patch); };
 
   const locks = elementLocks(appearance.style);
   const effective = effectiveElements(appearance);
@@ -320,7 +321,7 @@ export function MenubarAppearance() {
       <span>{label}</span>
       <button type="button" className={effective[key] ? 'sw on' : 'sw'} aria-label={label} aria-pressed={effective[key]}
         disabled={locks[key] || (effective[key] && onCount === 1)}
-        onClick={() => apply({ [patchKey]: !effective[key] } as SettingsPatch)} />
+        onClick={() => apply((current) => ({ [patchKey]: !effectiveElements(current.menubarAppearance)[key] } as SettingsPatch))} />
     </div>
   );
 
@@ -340,7 +341,7 @@ export function MenubarAppearance() {
         <div className="mbgal">
           {STYLE_GROUPS.map((group) => (
             <StyleGroup key={group.title} group={group} activeStyle={appearance.style}
-              onPick={(style) => apply(stylePatch(style, { showName: appearance.showName, showNumber: appearance.showNumber }))} />
+              onPick={(style) => apply((current) => stylePatch(style, { showName: current.menubarAppearance.showName, showNumber: current.menubarAppearance.showNumber }))} />
           ))}
         </div>
       </details>
@@ -401,7 +402,10 @@ export function MenubarAppearance() {
                     className={visible ? 'sw on' : 'sw'}
                     aria-pressed={visible}
                     aria-label={`${provider.name} 菜单栏显示`}
-                    onClick={() => apply({ providerMenubarVisible: { [provider.id]: !visible } })}
+                    onClick={() => apply((current) => {
+                      const item = current.providerOverrides.find((candidate) => candidate.providerId === provider.id);
+                      return { providerMenubarVisible: { [provider.id]: !(item?.showInMenuBar ?? true) } };
+                    })}
                   />
                 </div>
                 {visible && all.length > 1 ? (
@@ -435,7 +439,7 @@ export function MenubarAppearance() {
         <div className="detail-row">
           <span>在顶部菜单栏显示峰/谷标识</span>
           <button type="button" className={appearance.showPeakBadge ? 'sw on' : 'sw'} aria-label="在顶部菜单栏显示峰/谷标识"
-            aria-pressed={appearance.showPeakBadge} onClick={() => apply({ menubarShowPeakBadge: !appearance.showPeakBadge })} />
+            aria-pressed={appearance.showPeakBadge} onClick={() => apply((current) => ({ menubarShowPeakBadge: !current.menubarAppearance.showPeakBadge }))} />
         </div>
         {appearance.showPeakBadge ? (
           <div className="detail-row">
@@ -458,7 +462,7 @@ export function MenubarAppearance() {
         <div className="detail-row">
           <span>在菜单栏弹窗中显示峰谷时段</span>
           <button type="button" className={appearance.showPeakSection ? 'sw on' : 'sw'} aria-label="在菜单栏弹窗中显示峰谷时段"
-            aria-pressed={appearance.showPeakSection} onClick={() => apply({ menubarShowPeakSection: !appearance.showPeakSection })} />
+            aria-pressed={appearance.showPeakSection} onClick={() => apply((current) => ({ menubarShowPeakSection: !current.menubarAppearance.showPeakSection }))} />
         </div>
       </section>
     </fieldset>

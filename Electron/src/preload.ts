@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('tokenMeter', {
   },
   windows: {
     report: (filter: WindowReportFilter) => ipcRenderer.invoke('windows:report', filter),
+    refresh: (provider?: string) => ipcRenderer.invoke('windows:refresh', provider),
     preferences: () => ipcRenderer.invoke('windows:preferences'),
     savePreferences: (patch: WindowPreferencePatch) => ipcRenderer.invoke('windows:savePreferences', patch)
   },

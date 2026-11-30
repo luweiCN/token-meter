@@ -261,6 +261,16 @@
 
 .qp-devices-note { margin: 0 0 6px; }
 
+.qp-detail .provider-input,
+.detail-dialog .provider-input {
+  width: min(180px, 34vw);
+  height: 32px;
+  flex: none;
+  font-size: 13px;
+}
+
+.provider-saved { color: var(--ok); }
+
 .qp-cred-block {
   display: grid;
   gap: 8px;

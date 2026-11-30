@@ -341,3 +341,36 @@ it('shows pending sample guidance and cancels token plan edits without saving', 
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(localStorage.getItem('tm-token-plans:codex')).toBeNull();
 });
+
+it('runs windows.refresh on manual refresh and ignores out-of-order stale report responses', async () => {
+  const user = userEvent.setup();
+  let resolveFirst!: (value: WindowReport) => void;
+  const firstPending = new Promise<WindowReport>((resolve) => { resolveFirst = resolve; });
+  const freshReport: WindowReport = {
+    localDevice: 'local', models: [], accounts: [],
+    groups: [account('codex', [quota('codex-primary', '7d', { remainingPercent: 80 })], { label: 'fresh@example.com', hash: 'h1' })]
+  };
+  const staleReport: WindowReport = {
+    localDevice: 'local', models: [], accounts: [],
+    groups: [account('codex', [quota('codex-primary', '7d', { remainingPercent: 10 })], { label: 'stale@example.com', hash: 'h1' })]
+  };
+  const refreshQuota = vi.fn(async () => {});
+  const loadReport = vi.fn()
+    .mockReturnValueOnce(firstPending)
+    .mockResolvedValueOnce(freshReport);
+  vi.stubGlobal('tokenMeter', {
+    windows: { report: loadReport, refresh: refreshQuota, savePreferences: vi.fn() }
+  });
+
+  render(<Providers />);
+  await user.click(screen.getByRole('button', { name: '刷新' }));
+
+  await waitFor(() => expect(refreshQuota).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText('80%')).toBeTruthy();
+
+  // Resolve the earlier in-flight report after the newer report already rendered.
+  resolveFirst(staleReport);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.getByText('80%')).toBeTruthy();
+  expect(screen.queryByText('10%')).toBeNull();
+});

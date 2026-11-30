@@ -1,6 +1,6 @@
 import { BrowserWindow, ipcMain, session } from 'electron';
 import { queryDeviceUsage } from './deviceUsage.js';
-import { queryModelDevices, queryWindowReport, readWindowPreferences, saveWindowPreferences } from './windowUsage.js';
+import { queryModelDevices, queryWindowReport, readWindowPreferences, refreshWindowQuota, saveWindowPreferences } from './windowUsage.js';
 import { registerPairing } from './devicePairing.js';
 import { DashboardRepository } from './dashboardRepository.js';
 import { IndexStatusRepository } from './indexStatusRepository.js';
@@ -83,6 +83,7 @@ export function registerIpcHandlers() {
   ipcMain.handle('models:trend', async (_event, filter) => models.trend(filter));
   ipcMain.handle('models:devices', async (_event, filter) => queryModelDevices(filter ?? {}));
   ipcMain.handle('windows:report', async (_event, filter) => queryWindowReport(filter ?? {}));
+  ipcMain.handle('windows:refresh', async (_event, provider?: string) => refreshWindowQuota(provider));
   ipcMain.handle('windows:preferences', async () => readWindowPreferences());
   ipcMain.handle('windows:savePreferences', async (_event, patch) => saveWindowPreferences(patch ?? {}));
   ipcMain.handle('sessions:projects', async () => sessions.projects());

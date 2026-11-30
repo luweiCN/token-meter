@@ -191,10 +191,13 @@ function AgentDetail({ agent, binary, roots, status, indexError, progress, refre
               aria-label="计入用量统计"
               aria-pressed={enabled}
               disabled={saving}
-              onClick={() => void save({
-                enabledAgentKinds: enabled
-                  ? settings.enabledAgentKinds.filter((kind) => kind !== agent.id)
-                  : [...settings.enabledAgentKinds, agent.id]
+              onClick={() => void save((current) => {
+                const isEnabled = current.enabledAgentKinds.includes(agent.id);
+                return {
+                  enabledAgentKinds: isEnabled
+                    ? current.enabledAgentKinds.filter((kind) => kind !== agent.id)
+                    : [...current.enabledAgentKinds, agent.id]
+                };
               })}
             />
           </label>

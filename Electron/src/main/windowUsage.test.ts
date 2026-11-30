@@ -1,8 +1,32 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const tempState = vi.hoisted(() => ({ home: '' }));
 
 vi.mock('electron', () => ({ app: { getAppPath: () => '/tmp/TokenMeter.app/Contents/Resources/app' } }));
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, homedir: () => tempState.home || actual.homedir() };
+});
 
-import { applyWindowPreference, emptyWindowPreferences, windowCLIArgs } from './windowUsage.js';
+import {
+  applyWindowPreference,
+  emptyWindowPreferences,
+  quotaRefreshCLIArgs,
+  readWindowPreferences,
+  saveWindowPreferences,
+  windowCLIArgs
+} from './windowUsage.js';
+
+afterEach(async () => {
+  if (tempState.home) {
+    const dir = tempState.home;
+    tempState.home = '';
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 describe('windowCLIArgs', () => {
   it('sends instants and never turns a search into an exact model', () => {
@@ -43,5 +67,29 @@ describe('applyWindowPreference', () => {
     expect(() => applyWindowPreference(saved, {
       creditUsdPerPoint: { provider: 'codex', account: '家里', usd: -1 }
     })).toThrow(/积分汇率无效/);
+  });
+});
+
+describe('quotaRefreshCLIArgs', () => {
+  it('builds global and per-provider quota-refresh CLI arguments', () => {
+    expect(quotaRefreshCLIArgs()).toEqual(['quota-refresh']);
+    expect(quotaRefreshCLIArgs('antigravity')).toEqual(['quota-refresh', 'antigravity']);
+    expect(() => quotaRefreshCLIArgs('--bad')).toThrow(/供应商无效/);
+  });
+});
+
+describe('saveWindowPreferences concurrency', () => {
+  it('serializes concurrent saves with unique temp files and preserves every update', async () => {
+    tempState.home = await mkdtemp(join(tmpdir(), 'tm-win-pref-'));
+    await Promise.all([
+      saveWindowPreferences({ deviceAccount: { provider: 'codex', device: 'machine-a', account: '家里' } }),
+      saveWindowPreferences({ deviceAccount: { provider: 'codex', device: 'machine-b', account: '公司' } }),
+      saveWindowPreferences({ deviceAccount: { provider: 'antigravity', device: 'machine-c', account: '主号' } })
+    ]);
+    const final = await readWindowPreferences();
+    expect(final.deviceAccounts).toEqual({
+      codex: { 'machine-a': '家里', 'machine-b': '公司' },
+      antigravity: { 'machine-c': '主号' }
+    });
   });
 });

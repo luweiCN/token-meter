@@ -1,14 +1,13 @@
 import { useRef, useState } from 'react';
 
-import type { SettingsPatch } from '../api.js';
-import { settingsStore } from './settingsStore.js';
+import { settingsStore, type SettingsPatchInput } from './settingsStore.js';
 
 export function useSettingsSave() {
   const writing = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  async function save(patch: SettingsPatch): Promise<boolean> {
+  async function save(patch: SettingsPatchInput): Promise<boolean> {
     if (writing.current) return false;
     writing.current = true;
     setSaving(true);

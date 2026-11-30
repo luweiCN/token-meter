@@ -816,4 +816,53 @@ describe('AppShell renderer routes', () => {
     expect(screen.getByRole('status').textContent).toMatch(/SQLite unavailable/);
     expectNoEnglishScaffold();
   });
+
+  it('passes providerId to windows.refresh in Settings, shows refresh errors in-panel, and preserves DeviceAccount saved feedback', async () => {
+    const user = userEvent.setup();
+    let currentAccount = '';
+    const refreshQuota = vi.fn(async (providerId?: string) => {
+      if (providerId === 'codex') throw new Error('上游额度接口超时');
+    });
+    const reportMock = vi.fn(async () => ({
+      localDevice: 'local',
+      models: [],
+      accounts: [],
+      groups: [{
+        provider: 'codex',
+        label: currentAccount || '未指定',
+        devices: [{ id: 'dev-1', name: 'Mac Studio', account: currentAccount }],
+        windows: [{ id: '5h', label: '5 小时', remainingPercent: 75, tokens: 0, costMicros: 0 }],
+        tokens: 0,
+        costMicros: 0
+      }]
+    }));
+    const savePreferencesMock = vi.fn(async (patch: { deviceAccount?: { account: string } }) => {
+      currentAccount = patch.deviceAccount?.account ?? '';
+      return { deviceAccounts: { codex: { 'dev-1': currentAccount } }, creditUsdPerPoint: {} };
+    });
+    api.windows = {
+      ...api.windows,
+      report: reportMock,
+      refresh: refreshQuota,
+      savePreferences: savePreferencesMock
+    };
+
+    render(<AppShell />);
+    await user.click(screen.getByRole('button', { name: '设置' }));
+
+    const devicesCard = await screen.findByRole('region', { name: '设备账号' });
+    const input = within(devicesCard).getByRole('textbox', { name: 'Mac Studio 的登录账号' });
+    await user.type(input, '家里');
+    await user.click(within(devicesCard).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(savePreferencesMock).toHaveBeenCalledWith({
+      deviceAccount: { provider: 'codex', device: 'dev-1', account: '家里' }
+    }));
+    // Saving updated report.groups device.account from '' -> '家里'; "已保存" must NOT be swallowed by remount!
+    expect(await screen.findByText('已保存')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(refreshQuota).toHaveBeenCalledWith('codex'));
+    expect(await screen.findByText(/额度刷新失败：上游额度接口超时/)).toBeTruthy();
+  });
 });

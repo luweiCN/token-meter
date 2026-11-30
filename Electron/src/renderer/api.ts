@@ -581,6 +581,7 @@ declare global {
       };
       windows: {
         report(filter: WindowReportFilter): Promise<WindowReport>;
+        refresh?(provider?: string): Promise<void>;
         preferences(): Promise<WindowPreferences>;
         savePreferences(patch: WindowPreferencePatch): Promise<WindowPreferences>;
       };

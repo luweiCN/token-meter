@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -43,6 +44,22 @@ async function readWindowReport(query: WindowQuery, command: 'windows' | '_quota
   args[0] = command;
   const result = await exec(deviceCLI(), args, { timeout: 20_000, maxBuffer: 32 * 1024 * 1024 });
   return JSON.parse(result.stdout) as WindowReport;
+}
+
+export function quotaRefreshCLIArgs(provider?: string): string[] {
+  const args = ['quota-refresh'];
+  const clean = textFlag('供应商', provider);
+  if (clean) args.push(clean);
+  return args;
+}
+
+export async function refreshWindowQuota(provider?: string): Promise<void> {
+  const args = quotaRefreshCLIArgs(provider);
+  try {
+    await exec(deviceCLI(), args, { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 });
+  } catch (error) {
+    throw new Error(commandError(error));
+  }
 }
 
 export async function queryWindowReport(query: WindowQuery): Promise<WindowReport> {
@@ -174,12 +191,24 @@ export async function readWindowPreferences(): Promise<WindowPreferences> {
   }
 }
 
+let savePreferencesQueue: Promise<unknown> = Promise.resolve();
+
 export async function saveWindowPreferences(patch: WindowPreferencePatch): Promise<WindowPreferences> {
-  const next = applyWindowPreference(await readWindowPreferences(), patch);
-  const path = preferencesFile();
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
-  await rename(temporary, path);
-  return next;
+  const run = async (): Promise<WindowPreferences> => {
+    const next = applyWindowPreference(await readWindowPreferences(), patch);
+    const path = preferencesFile();
+    await mkdir(dirname(path), { recursive: true });
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
+      await rename(temporary, path);
+    } catch (error) {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
+    return next;
+  };
+  const task = savePreferencesQueue.then(run, run);
+  savePreferencesQueue = task.then(() => {}, () => {});
+  return task;
 }

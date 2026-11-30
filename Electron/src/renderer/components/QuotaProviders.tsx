@@ -1,6 +1,6 @@
 import { ArrowRight, KeyRound, RefreshCw, Settings2 } from 'lucide-react';
 import { Dialog } from 'radix-ui';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { WindowAccount, WindowDevice, WindowPreferencePatch } from '../api.js';
 import { QUOTA_PROVIDERS, quotaProviderLabel, type QuotaProvider } from '../providers.js';
@@ -12,12 +12,14 @@ import { Input } from './ui/input.js';
 import './quotaProviders.css';
 
 type SaveAccount = (patch: WindowPreferencePatch) => Promise<void>;
+export type QuotaRefreshError = string | { providerId?: string; message: string } | null;
 
 export interface QuotaProviderManagerProps {
   accounts: WindowAccount[];
   initialProviderId?: string;
   refreshing?: boolean;
-  onRefresh?: () => Promise<void> | void;
+  refreshError?: QuotaRefreshError;
+  onRefresh?: (providerId?: string) => Promise<void> | void;
   onSaveAccount: SaveAccount;
   onOpenMenubar?: () => void;
 }
@@ -32,12 +34,14 @@ interface ProviderListEntry {
   inMenubar: boolean;
 }
 
-export function QuotaProviders({ accounts, open, onOpenChange, onSaveAccount, onRefresh, onOpenMenubar }: {
+export function QuotaProviders({ accounts, open, onOpenChange, refreshing, refreshError, onSaveAccount, onRefresh, onOpenMenubar }: {
   accounts: WindowAccount[];
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  refreshing?: boolean;
+  refreshError?: QuotaRefreshError;
   onSaveAccount: SaveAccount;
-  onRefresh?: () => Promise<void> | void;
+  onRefresh?: (providerId?: string) => Promise<void> | void;
   onOpenMenubar?: () => void;
 }) {
   return (
@@ -48,6 +52,8 @@ export function QuotaProviders({ accounts, open, onOpenChange, onSaveAccount, on
       <DetailDialog title="管理供应商" wide>
         <QuotaProviderManager
           accounts={accounts}
+          refreshing={refreshing}
+          refreshError={refreshError}
           onSaveAccount={onSaveAccount}
           onRefresh={onRefresh}
           onOpenMenubar={onOpenMenubar}
@@ -61,6 +67,7 @@ export function QuotaProviderManager({
   accounts,
   initialProviderId,
   refreshing = false,
+  refreshError = null,
   onRefresh,
   onSaveAccount,
   onOpenMenubar
@@ -205,6 +212,13 @@ export function QuotaProviderManager({
             goConfigured={goConfigured}
             onGoChange={setGoConfigured}
             refreshing={refreshing}
+            refreshError={
+              typeof refreshError === 'string'
+                ? refreshError
+                : refreshError && (!refreshError.providerId || refreshError.providerId === active.id)
+                  ? refreshError.message
+                  : null
+            }
             onRefresh={onRefresh}
             onSaveAccount={onSaveAccount}
             onOpenMenubar={onOpenMenubar}
@@ -224,6 +238,7 @@ function ProviderDetailPane({
   goConfigured,
   onGoChange,
   refreshing,
+  refreshError,
   onRefresh,
   onSaveAccount,
   onOpenMenubar
@@ -236,7 +251,8 @@ function ProviderDetailPane({
   goConfigured: boolean | null;
   onGoChange: (configured: boolean) => void;
   refreshing: boolean;
-  onRefresh?: () => Promise<void> | void;
+  refreshError: string | null;
+  onRefresh?: (providerId?: string) => Promise<void> | void;
   onSaveAccount: SaveAccount;
   onOpenMenubar?: () => void;
 }) {
@@ -283,7 +299,7 @@ function ProviderDetailPane({
         </div>
         <div className="qp-hero-actions">
           {onRefresh ? (
-            <button type="button" className="btn qp-refresh-btn" disabled={refreshing} onClick={() => void onRefresh()}>
+            <button type="button" className="btn qp-refresh-btn" disabled={refreshing} onClick={() => void onRefresh(id)}>
               <RefreshCw size={13} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
               {refreshing ? '刷新中' : '刷新'}
             </button>
@@ -297,12 +313,18 @@ function ProviderDetailPane({
                 aria-label={`启用 ${provider.name}`}
                 aria-pressed={enabled}
                 disabled={saving}
-                onClick={() => apply({ providerEnabled: { [id]: !enabled } })}
+                onClick={() => apply((current) => {
+                  const item = current.providerOverrides.find((candidate) => candidate.providerId === id);
+                  const isEnabled = item?.enabled ?? id !== 'antigravity';
+                  return { providerEnabled: { [id]: !isEnabled } };
+                })}
               />
             </label>
           ) : null}
         </div>
       </header>
+
+      {refreshError ? <p role="status" className="status-error">额度刷新失败：{refreshError}</p> : null}
 
       {summaryChips.length > 0 ? (
         <div className="qp-live-strip" aria-label="当前额度摘要">
@@ -398,7 +420,11 @@ function ProviderDetailPane({
                     className={visibleInMenubar ? 'sw on' : 'sw'}
                     aria-pressed={visibleInMenubar}
                     aria-label={`${provider.name} 菜单栏显示`}
-                    onClick={() => apply({ providerMenubarVisible: { [id]: !visibleInMenubar } })}
+                    onClick={() => apply((current) => {
+                      const item = current.providerOverrides.find((candidate) => candidate.providerId === id);
+                      const isVisible = item?.showInMenuBar ?? true;
+                      return { providerMenubarVisible: { [id]: !isVisible } };
+                    })}
                   />
                 </div>
               </div>
@@ -408,7 +434,7 @@ function ProviderDetailPane({
           {id === 'codex' ? (
             <CodexResetSettings
               providerEnabled={enabled}
-              onChange={(value) => apply({ codexResetAutoRedeemEnabled: value })}
+              onChange={() => apply((current) => ({ codexResetAutoRedeemEnabled: !current.codexResetAutoRedeemEnabled }))}
             />
           ) : null}
 
@@ -427,7 +453,7 @@ function ProviderDetailPane({
             <DeviceAccount
               device={device}
               provider={id}
-              key={`${device.id}:${device.account ?? ''}`}
+              key={device.id}
               onSave={onSaveAccount}
             />
           ))}
@@ -601,13 +627,24 @@ function DeviceAccount({ device, provider, onSave }: {
   onSave: SaveAccount;
 }) {
   const fieldId = useId();
-  const [saved, setSaved] = useState(device.account ?? '');
-  const [draft, setDraft] = useState(saved);
+  const externalAccount = device.account ?? '';
+  const [saved, setSaved] = useState(externalAccount);
+  const [draft, setDraft] = useState(externalAccount);
   const [saving, setSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastExternal = useRef(externalAccount);
   const name = device.name || device.id;
   const dirty = draft.trim() !== saved;
+
+  useEffect(() => {
+    if (externalAccount === lastExternal.current) return;
+    lastExternal.current = externalAccount;
+    if (!dirty && !saving) {
+      setSaved(externalAccount);
+      setDraft(externalAccount);
+    }
+  }, [externalAccount, dirty, saving]);
 
   async function commit() {
     const account = draft.trim();

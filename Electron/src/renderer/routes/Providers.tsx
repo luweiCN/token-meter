@@ -1,5 +1,5 @@
 import { RefreshCw, Settings2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { WindowAccount, WindowPreferencePatch, WindowReport } from '../api.js';
 import { QuotaProviders } from '../components/QuotaProviders.js';
@@ -16,12 +16,17 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     try {
-      setReport(await window.tokenMeter.windows.report({}));
+      const next = await window.tokenMeter.windows.report({});
+      if (requestId !== requestIdRef.current) return;
+      setReport(next);
       setError(null);
     } catch (failure: unknown) {
+      if (requestId !== requestIdRef.current) return;
       setError(failure instanceof Error ? failure.message : '读取失败');
     }
   }, []);
@@ -33,11 +38,21 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
 
   const { accounts, providers } = useMemo(() => groupAccounts(report), [report]);
 
-  async function handleRefresh() {
+  async function handleRefresh(providerId?: string) {
     if (refreshing) return;
     setRefreshing(true);
+    let refreshFailure: string | null = null;
     try {
-      await refresh();
+      const triggerRefresh = window.tokenMeter?.windows?.refresh;
+      if (triggerRefresh) {
+        try {
+          await triggerRefresh(providerId);
+        } catch (failure: unknown) {
+          refreshFailure = failure instanceof Error ? failure.message : '额度刷新失败';
+        }
+      }
+      await load();
+      if (refreshFailure) setError(refreshFailure);
     } finally {
       setRefreshing(false);
     }
@@ -45,7 +60,7 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
 
   async function savePreferences(patch: WindowPreferencePatch) {
     await window.tokenMeter.windows.savePreferences(patch);
-    void refresh();
+    await load();
   }
 
   return (
@@ -65,6 +80,8 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
               accounts={accounts}
               open={manageOpen}
               onOpenChange={setManageOpen}
+              refreshing={refreshing}
+              refreshError={error}
               onRefresh={handleRefresh}
               onSaveAccount={savePreferences}
             />
