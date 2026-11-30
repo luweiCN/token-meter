@@ -74,6 +74,7 @@ interface DemoProvider {
 export const PREVIEW_PROVIDERS: DemoProvider[] = [
   { id: 'claude', short: 'CC', mono: 'C', w5: { p: 62, c: 'ok' }, w7: { p: 41, c: 'ok' }, w3: null, exampleBalance: 'US$18.50' },
   { id: 'codex', short: 'CX', mono: 'X', w5: { p: 34, c: 'warn' }, w7: { p: 18, c: 'warn' }, w3: null },
+  { id: 'antigravity', short: 'AGY', mono: 'A', w5: { p: 84, c: 'ok' }, w7: { p: 66, c: 'ok' }, w3: null },
   { id: 'zhipu', short: '智谱', mono: '智', w5: { p: 8, c: 'bad' }, w7: { p: 55, c: 'ok' }, w3: null },
   { id: 'opencodeGo', short: 'Go', mono: 'G', w5: { p: 98, c: 'ok' }, w7: { p: 100, c: 'ok' }, w3: { p: 100, c: 'ok' } },
   { id: 'commandCode', short: 'Command', mono: 'M', w5: { p: 75, c: 'ok' }, w7: { p: 80, c: 'ok' }, w3: { p: 80, c: 'ok' } },

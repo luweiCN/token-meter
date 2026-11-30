@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 
-import type { ModelsFilter, ModelTrendResult, ModelUsageItem } from '../api.js';
+import type { ModelsFilter, ModelTrendResult, ModelUsageItem, WindowDeviceModel } from '../api.js';
 import { StackedTrendChart, type TrendSeriesDef } from '../charts/StackedTrendChart.js';
 import { DateTimeRangePicker, type DateTimeRangeValue } from '../components/ui.js';
 import {
@@ -30,15 +30,113 @@ function modelSeriesDefs(items: ModelUsageItem[]): TrendSeriesDef[] {
   return defs;
 }
 
+export interface ModelDeviceLine {
+  deviceId: string;
+  deviceName: string;
+  tokens: number;
+  costMicros: number;
+  sessions: number | null;
+  daily: boolean;
+}
+
+export interface MergedModel {
+  model: string;
+  displayName: string;
+  tokensTotal: number;
+  costUsdMicros: number;
+  costUnknownEvents: number;
+  tokenUnreportedEvents: number;
+  eventsCount: number | null;
+  sessionsCount: number | null;
+  agents: string[];
+  credits: ModelUsageItem['credits'];
+  lastUsedEpochMs: number | null;
+  devices: ModelDeviceLine[];
+}
+
+/// 本机结果已经按显示名筛过。其他设备没有显示名，再按模型 ID 子串补上；本机命中的模型保留全部设备行。
+export function remoteRowsForSearch(local: ModelUsageItem[], remote: WindowDeviceModel[], search: string): WindowDeviceModel[] {
+  const needle = search.trim().toLowerCase();
+  if (needle === '') return remote;
+  const matched = new Set(local.map((item) => item.model));
+  return remote.filter((row) => matched.has(row.model) || row.model.toLowerCase().includes(needle));
+}
+
+/// 本机行来自 models.query，带真实会话数。其他设备只加 token 和金额，会话数留空，不写成 0。
+export function mergeModelDevices(local: ModelUsageItem[], remote: WindowDeviceModel[]): MergedModel[] {
+  const byModel = new Map<string, MergedModel>();
+  for (const item of local) {
+    byModel.set(item.model, {
+      model: item.model,
+      displayName: item.displayName,
+      tokensTotal: item.tokensTotal,
+      costUsdMicros: item.costUsdMicros,
+      costUnknownEvents: item.costUnknownEvents,
+      tokenUnreportedEvents: item.tokenUnreportedEvents,
+      eventsCount: item.eventsCount,
+      sessionsCount: item.sessionsCount,
+      agents: item.agents,
+      credits: item.credits,
+      lastUsedEpochMs: item.lastUsedEpochMs,
+      devices: [{
+        deviceId: 'local',
+        deviceName: '本机',
+        tokens: item.tokensTotal,
+        costMicros: item.costUsdMicros,
+        sessions: item.sessionsCount,
+        daily: false
+      }]
+    });
+  }
+  for (const row of remote) {
+    let parent = byModel.get(row.model);
+    if (!parent) {
+      parent = {
+        model: row.model,
+        displayName: row.model,
+        tokensTotal: 0,
+        costUsdMicros: 0,
+        costUnknownEvents: 0,
+        tokenUnreportedEvents: 0,
+        eventsCount: null,
+        sessionsCount: null,
+        agents: [],
+        credits: [],
+        lastUsedEpochMs: null,
+        devices: []
+      };
+      byModel.set(row.model, parent);
+    }
+    parent.tokensTotal += row.tokens;
+    parent.costUsdMicros += row.costMicros;
+    const existing = parent.devices.find((device) => device.deviceId === row.deviceId);
+    if (existing) {
+      existing.tokens += row.tokens;
+      existing.costMicros += row.costMicros;
+      existing.daily = existing.daily || row.daily === true;
+    } else {
+      parent.devices.push({
+        deviceId: row.deviceId,
+        deviceName: row.deviceName || row.deviceId,
+        tokens: row.tokens,
+        costMicros: row.costMicros,
+        sessions: null,
+        daily: row.daily === true
+      });
+    }
+  }
+  return [...byModel.values()];
+}
+
 /// 模型页统计卡（跟随筛选时间段）：Token / 花费 / 模型数 / 用量第一的模型。
 function ModelStatCards({
   items,
   totals
 }: {
-  items: ModelUsageItem[];
+  items: MergedModel[];
   totals: { tokens: number; tokenUnreported: number; cost: number; costUnknown: number; events: number };
 }) {
-  const top = items.reduce<ModelUsageItem | null>(
+  const top = items.reduce<MergedModel | null>(
     (best, item) => (best === null || item.tokensTotal > best.tokensTotal ? item : best),
     null
   );
@@ -125,8 +223,12 @@ export function Models() {
   const [sortBy, setSortBy] = useState<SortKey>('tokens');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [items, setItems] = useState<ModelUsageItem[]>([]);
+  const [remote, setRemote] = useState<WindowDeviceModel[]>([]);
   const [trend, setTrend] = useState<ModelTrendResult | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [deviceNote, setDeviceNote] = useState<string | null>(null);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [openModels, setOpenModels] = useState<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
@@ -152,6 +254,26 @@ export function Models() {
     } catch (unknownError: unknown) {
       setLoadError(unknownError instanceof Error ? unknownError.message : '模型统计加载失败');
     }
+    const deviceFilter = {
+      ...(range.from === undefined ? {} : { fromEpochMs: range.from.getTime() }),
+      ...(range.to === undefined ? {} : { toEpochMs: range.to.getTime() })
+    };
+    try {
+      const devices = await window.tokenMeter.models.devices(deviceFilter);
+      if (devices.error) {
+        setRemote([]);
+        setDeviceNote(null);
+        setDeviceError(devices.error);
+      } else {
+        setRemote(devices.models);
+        setDeviceNote(devices.note ?? null);
+        setDeviceError(null);
+      }
+    } catch (unknownError: unknown) {
+      setRemote([]);
+      setDeviceNote(null);
+      setDeviceError(unknownError instanceof Error ? unknownError.message : '其他设备的用量没有读到');
+    }
   }, [range, debouncedSearch, sortBy, sortDir]);
 
   useEffect(() => {
@@ -161,19 +283,31 @@ export function Models() {
   // 事件驱动刷新:扫描完成(data.changed → dashboard:invalidate)后重取。
   useEffect(() => window.tokenMeter.overview.onInvalidate(() => void load()), [load]);
 
+  const merged = useMemo(() => {
+    const rows = mergeModelDevices(items, remoteRowsForSearch(items, remote, debouncedSearch));
+    const direction = sortDir === 'asc' ? 1 : -1;
+    const value = (row: MergedModel) => {
+      if (sortBy === 'cost') return row.costUsdMicros;
+      if (sortBy === 'events') return row.eventsCount ?? -1;
+      if (sortBy === 'lastUsed') return row.lastUsedEpochMs ?? -1;
+      return row.tokensTotal;
+    };
+    return rows.sort((a, b) => value(a) === value(b) ? a.model.localeCompare(b.model) : (value(a) - value(b)) * direction);
+  }, [items, remote, debouncedSearch, sortBy, sortDir]);
+
   const totals = useMemo(
     () =>
-      items.reduce(
+      merged.reduce(
         (acc, item) => ({
           tokens: acc.tokens + item.tokensTotal,
           tokenUnreported: acc.tokenUnreported + item.tokenUnreportedEvents,
           cost: acc.cost + item.costUsdMicros,
           costUnknown: acc.costUnknown + item.costUnknownEvents,
-          events: acc.events + item.eventsCount
+          events: acc.events + (item.eventsCount ?? 0)
         }),
         { tokens: 0, tokenUnreported: 0, cost: 0, costUnknown: 0, events: 0 }
       ),
-    [items]
+    [merged]
   );
 
   const onSort = (key: SortKey) => {
@@ -187,7 +321,7 @@ export function Models() {
 
   const sortClass = (key: SortKey) => `r sort${sortBy === key ? ` ${sortDir}` : ''}`;
   const filtered = range.from !== undefined || range.to !== undefined;
-  const maxTokens = useMemo(() => items.reduce((max, it) => Math.max(max, it.tokensTotal), 0), [items]);
+  const maxTokens = useMemo(() => merged.reduce((max, it) => Math.max(max, it.tokensTotal), 0), [merged]);
   const trendSeries = useMemo(() => modelSeriesDefs(items), [items]);
 
   return (
@@ -195,7 +329,7 @@ export function Models() {
       <div className="vhead">
         <h1>模型</h1>
         <span className="sub">
-          <b className="num">{items.length}</b> 个模型 ·{' '}
+          <b className="num">{merged.length}</b> 个模型 ·{' '}
           <b className="num">
             {formatReportedTokens(totals.tokens, totals.tokenUnreported)}
           </b> tokens ·{' '}
@@ -229,8 +363,10 @@ export function Models() {
       </div>
 
       {loadError ? <p className="status-error" role="status">模型统计加载失败：{loadError}</p> : null}
+      {deviceError ? <p className="status-error" role="status">其他设备的用量没有读到，下面只显示本机：{deviceError}</p> : null}
+      {deviceNote ? <p className="muted" role="note">{deviceNote}</p> : null}
 
-      <ModelStatCards items={items} totals={totals} />
+      <ModelStatCards items={merged} totals={totals} />
       <ModelTrendCard trend={trend} series={trendSeries} />
 
       <div className="card sess-table-card">
@@ -249,57 +385,85 @@ export function Models() {
               </tr>
             </thead>
             <tbody>
-              {items.map((item) => {
+              {merged.map((item) => {
                 const unknownNote = formatUnknownCostNote(item.costUnknownEvents);
+                const open = openModels.has(item.model);
                 return (
-                  <tr key={item.model}>
-                    <td>
-                      <span className="mname" title={item.displayName === item.model ? undefined : `原始模型 ID：${item.model}`}>
-                        {item.displayName}
-                      </span>
-                    </td>
-                    <td>
-                      <span className="t2">
-                        {item.agents.map((agent) => providerLabel(agent)).join(' · ')}
-                      </span>
-                    </td>
-                    <td
-                      className="r num"
-                      title={item.tokensTotal === 0 && item.tokenUnreportedEvents === 0 && item.credits.length > 0
-                          ? '上游明确上报 Token 为 0；Credits 是独立用量单位'
-                          : undefined}
-                    >
-                      <span className="rowbar">
-                        <span>
-                          {formatReportedTokens(item.tokensTotal, item.tokenUnreportedEvents)}
+                  <Fragment key={item.model}>
+                    <tr>
+                      <td>
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-label={`${item.displayName} 各设备`}
+                          onClick={() => setOpenModels((current) => {
+                            const next = new Set(current);
+                            if (next.has(item.model)) next.delete(item.model);
+                            else next.add(item.model);
+                            return next;
+                          })}
+                        >
+                          {open ? '▾' : '▸'}
+                        </button>
+                        <span className="mname" title={item.displayName === item.model ? undefined : `原始模型 ID：${item.model}`}>
+                          {item.displayName}
                         </span>
-                        <i style={{ width: `${maxTokens > 0 ? (item.tokensTotal / maxTokens) * 100 : 0}%` }} />
-                      </span>
-                    </td>
-                    <td className="r">
-                      {item.credits.length > 0 ? (
-                        <div className="model-credit-stack">
-                          {item.credits.map((credit) => (
-                            <div key={credit.providerId} title={`${formatCount(credit.creditEvents)} 条 Credits 事件`}>
-                              <span className="t2">{providerLabel(credit.providerId)}</span>{' '}
-                              <span className="num">{formatCredits(credit.creditsPicos)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : '—'}
-                    </td>
-                    <td className="r num" title={unknownNote ? `部分事件价格未知（${unknownNote}）` : undefined}>
-                      {item.costUsdMicros === 0 && item.costUnknownEvents > 0
-                        ? '未知'
-                        : `${formatUsdMicros(item.costUsdMicros)}${unknownNote ? '†' : ''}`}
-                    </td>
-                    <td className="r num">{formatCount(item.sessionsCount)}</td>
-                    <td className="r num hide-sm">{formatCount(item.eventsCount)}</td>
-                    <td className="r num">{formatShortDateTime(item.lastUsedEpochMs)}</td>
-                  </tr>
+                      </td>
+                      <td>
+                        <span className="t2">
+                          {item.agents.length > 0 ? item.agents.map((agent) => providerLabel(agent)).join(' · ') : '—'}
+                        </span>
+                      </td>
+                      <td
+                        className="r num"
+                        title={item.tokensTotal === 0 && item.tokenUnreportedEvents === 0 && item.credits.length > 0
+                            ? '上游明确上报 Token 为 0；Credits 是独立用量单位'
+                            : undefined}
+                      >
+                        <span className="rowbar">
+                          <span>
+                            {formatReportedTokens(item.tokensTotal, item.tokenUnreportedEvents)}
+                          </span>
+                          <i style={{ width: `${maxTokens > 0 ? (item.tokensTotal / maxTokens) * 100 : 0}%` }} />
+                        </span>
+                      </td>
+                      <td className="r">
+                        {item.credits.length > 0 ? (
+                          <div className="model-credit-stack">
+                            {item.credits.map((credit) => (
+                              <div key={credit.providerId} title={`${formatCount(credit.creditEvents)} 条 Credits 事件`}>
+                                <span className="t2">{providerLabel(credit.providerId)}</span>{' '}
+                                <span className="num">{formatCredits(credit.creditsPicos)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : '—'}
+                      </td>
+                      <td className="r num" title={unknownNote ? `部分事件价格未知（${unknownNote}）` : undefined}>
+                        {item.costUsdMicros === 0 && item.costUnknownEvents > 0
+                          ? '未知'
+                          : `${formatUsdMicros(item.costUsdMicros)}${unknownNote ? '†' : ''}`}
+                      </td>
+                      <td className="r num">{item.sessionsCount === null ? '—' : formatCount(item.sessionsCount)}</td>
+                      <td className="r num hide-sm">{item.eventsCount === null ? '—' : formatCount(item.eventsCount)}</td>
+                      <td className="r num">{item.lastUsedEpochMs === null ? '—' : formatShortDateTime(item.lastUsedEpochMs)}</td>
+                    </tr>
+                    {open ? item.devices.map((device) => (
+                      <tr key={`${item.model}:${device.deviceId}`}>
+                        <td className="t2">{device.deviceName}{device.daily ? ' · 按天' : ''}</td>
+                        <td />
+                        <td className="r num">{formatTokens(device.tokens, true)}</td>
+                        <td />
+                        <td className="r num">{formatUsdMicros(device.costMicros)}</td>
+                        <td className="r num">{device.sessions === null ? '—' : formatCount(device.sessions)}</td>
+                        <td className="r hide-sm" />
+                        <td />
+                      </tr>
+                    )) : null}
+                  </Fragment>
                 );
               })}
-              {items.length === 0 && !loadError ? (
+              {merged.length === 0 && !loadError ? (
                 <tr><td colSpan={8} className="muted sess-empty">该时间范围内没有模型用量。</td></tr>
               ) : null}
             </tbody>

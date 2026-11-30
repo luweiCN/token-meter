@@ -9,7 +9,7 @@ OpenClaw 和 Hermes Agent 由跨平台设备服务采集，来源及记账口径
 - TokenMeter 只读来源文件和来源 SQLite；`~/.token-meter/tokenmeter.sqlite` 是可删除重建的派生库。
 - `tokens_reported` 区分“明确上报 0”和“未提供 Token”。后者在 UI 显示 `—` 或带 `†` 的不完整合计，成本也保持未知。
 - Credits 以整数 `credits_picos`（`1 Credit = 10^12 picos`）保存，跨 Swift/SQLite/Electron 时以整数或十进制文本传递，避免 JavaScript `Number` 精度损失。
-- Credits 是供应商自己的资源单位，不等同 USD；只按 `provider_id` 汇总，禁止跨供应商相加或换算成美元。
+- Credits 是供应商自己的资源单位，用量账本只按 `provider_id` 汇总并保留原单位。额度报告可用同账号已观测的扣减与 API 用量估计剩余积分的 API 等值，估算结果独立于用量账本。[额度报告](superpowers/specs/2026-11-30-provider-window-usage-design.md)
 - 同一请求同时出现“逐请求值”和“会话累计值”时只采用逐请求值。累计值不能再次求和。
 
 ## 支持与验证状态
@@ -27,7 +27,7 @@ OpenClaw 和 Hermes Agent 由跨平台设备服务采集，来源及记账口径
 
 ## Antigravity CLI
 
-TokenMeter 只读 `~/.gemini/antigravity-cli/conversations/<会话 ID>.db` 及其已提交的 WAL。设置了 `GEMINI_CLI_HOME` 时，以该目录代替 `~`。Orca 启动的 `agy` 会话由实际运行 `agy` 的设备采集。每个 `gen_metadata` 条目是一轮生成，按会话内的响应 ID 去重。没有响应 ID 的记录按生成序号区分。步骤元数据提供响应时间，旧格式可提供生成时间。订阅额度刷新和初始化留下的无用量记录会被跳过。CLI 可以在编辑器关闭时采集，聊天正文不写入 TokenMeter。[Tokscale 的会话库解析](https://github.com/junhoyeo/tokscale/blob/b265e836c58f085f50a836525aa60b8d45bd8d57/crates/tokscale-core/src/sessions/antigravity_cli.rs)
+TokenMeter 只读 `~/.gemini/antigravity-cli/conversations/<会话 ID>.db` 与 `~/.gemini/antigravity/conversations/<会话 ID>.db` 及其已提交的 WAL。设置了 `GEMINI_CLI_HOME` 时，以该目录代替 `~`。Orca 启动的 `agy` 会话由实际运行 `agy` 的设备采集。每个 `gen_metadata` 条目是一轮生成，按会话内的响应 ID 去重。没有响应 ID 的记录按生成序号区分。步骤元数据提供响应时间，旧格式可提供生成时间。订阅额度刷新和初始化留下的无用量记录会被跳过。CLI 可以在编辑器关闭时采集，聊天正文不写入 TokenMeter。[Tokscale 的会话库解析](https://github.com/junhoyeo/tokscale/blob/b265e836c58f085f50a836525aa60b8d45bd8d57/crates/tokscale-core/src/sessions/antigravity_cli.rs)
 
 菜单栏的会话数只计当天有用量、用户可见的主会话。TokenMeter 按扫描来源读取该配置目录的 `cache/conversation_metadata.json`，用 `is_internal` 识别内部会话，再用 `conversation_summaries.db` 的父会话和嵌套深度识别子会话。已有账本可以直接使用这两份索引。当天存在无法分类的会话时，菜单隐藏会话数。Token、费用和缓存命中率仍包含所有已采集的生成记录。
 

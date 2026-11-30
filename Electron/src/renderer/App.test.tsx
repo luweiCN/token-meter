@@ -106,6 +106,8 @@ interface TokenMeterApi {
     trend: Mock<() => Promise<{ buckets: string[]; rows: unknown[] }>>;
     projects: Mock<() => Promise<unknown[]>>;
   };
+  models: Window['tokenMeter']['models'];
+  windows: Window['tokenMeter']['windows'];
   projects: {
     list: Mock<() => Promise<unknown[]>>;
     detail: Mock<(projectId: number) => Promise<unknown>>;
@@ -277,6 +279,19 @@ function expectNoEnglishScaffold() {
   }
 }
 
+async function openAgent(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(screen.getByRole('button', { name: 'Coding Agent' }));
+  await user.click(await screen.findByRole('button', { name: `选择 ${name}` }));
+  return screen.getByLabelText(name, { selector: '.qp-detail' });
+}
+
+async function openProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '额度报告' }));
+  await user.click(screen.getByRole('button', { name: '管理供应商' }));
+  await user.click(await screen.findByRole('button', { name: `选择 ${name}` }));
+  return screen.getByLabelText(name, { selector: '.qp-detail' });
+}
+
 function installTokenMeterApi(): TokenMeterApi {
   const api: TokenMeterApi = {
     pairing: {
@@ -301,6 +316,16 @@ function installTokenMeterApi(): TokenMeterApi {
       query: vi.fn(async () => ({ items: [], total: 0 })),
       trend: vi.fn(async () => ({ buckets: [], rows: [] })),
       projects: vi.fn(async () => [])
+    },
+    models: {
+      query: vi.fn(async () => ({ items: [] })),
+      trend: vi.fn(async () => ({ buckets: [], rows: [] })),
+      devices: vi.fn(async () => ({ localDevice: 'local', models: [] }))
+    },
+    windows: {
+      report: vi.fn(async () => ({ localDevice: 'local', accounts: [], groups: [], models: [] })),
+      preferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} })),
+      savePreferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} }))
     },
     projects: {
       list: vi.fn(async () => [
@@ -385,6 +410,9 @@ describe('AppShell renderer routes', () => {
     expect(within(nav).queryByRole('button', { name: '索引状态' })).toBeNull();
     expect((within(nav).getByRole('button', { name: '项目' }) as HTMLButtonElement).disabled).toBe(false);
     expect((within(nav).getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(nav).getAllByRole('button').map((button) => button.textContent)).toEqual(
+      ['总览', '项目', '会话', '模型', '额度报告', '设备', '设置']
+    );
     // 「查询」已移除（用户裁定 2026-07-17：不需要该页）。
     expect(within(nav).queryByRole('button', { name: '查询' })).toBeNull();
     expect(document.querySelectorAll('a:not([href])')).toHaveLength(0);
@@ -512,7 +540,7 @@ describe('AppShell renderer routes', () => {
 
     await user.click(screen.getByRole('button', { name: '设置' }));
     expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeTruthy();
-    expect(screen.getAllByText(/供应商额度接入|Coding Agent 集成/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Coding Agent' })).toBeTruthy();
     expectNoEnglishScaffold();
   });
 
@@ -547,60 +575,63 @@ describe('AppShell renderer routes', () => {
     expect((document.querySelectorAll('.proj-day-bar .chart-bar-y-in')[1] as HTMLElement).style.animationDelay).toBe('8ms');
   });
 
-  it('renders one source card per scan root inside the data section of the settings page', async () => {
+  it('keeps all directories and index errors with their owning agent', async () => {
     const user = userEvent.setup();
+    api.index.status.mockResolvedValue({
+      ...indexStatusResult,
+      roots: [
+        ...indexStatusResult.roots,
+        { ...indexStatusResult.roots[0], id: 3, displayName: 'Codex 归档', rootPathLabel: '~/.codex/archived_sessions' }
+      ]
+    });
     render(<AppShell />);
-
     await user.click(screen.getByRole('button', { name: '设置' }));
+    expect(screen.queryByText('~/.codex/records')).toBeNull();
 
-    // 每源一张卡：名称 + pill、路径、文件/事件数。
-    expect(await screen.findByText('~/.codex/records')).toBeTruthy();
-    expect(screen.getByText('已完成')).toBeTruthy();
-    expect(screen.getByText('38,455')).toBeTruthy();       // Codex 事件数
-    const disabledSource = document.querySelector<HTMLElement>('.src[data-state="off"]');
-    expect(disabledSource && within(disabledSource).getByText('已停用')).toBeTruthy();
-    // 失败文件收进卡片错误行（1 个解析失败 + root 级错误合并展示）。
-    expect(screen.getByText(/1 个文件解析失败/)).toBeTruthy();
-    // 数据区汇总：总事件数 = 两源之和。
-    expect(screen.getByText(/54,902/)).toBeTruthy();
+    const codex = await openAgent(user, 'Codex CLI');
+    expect(await within(codex).findByText('~/.codex/records')).toBeTruthy();
+    expect(within(codex).getByText('~/.codex/archived_sessions')).toBeTruthy();
+    expect(within(codex).getAllByText('38,455 条事件')).toHaveLength(2);
+    expect(within(codex).queryByText('~/.local/share/opencode')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '选择 OpenCode' }));
+    const openCode = screen.getByLabelText('OpenCode', { selector: '.qp-detail' });
+    expect(within(openCode).getByText('已暂停')).toBeTruthy();
+    expect(within(openCode).getByText(/1 个文件解析失败/)).toBeTruthy();
+    expect(within(openCode).queryByText('~/.codex/records')).toBeNull();
     expectNoEnglishScaffold();
   });
 
   it('confirms and rebuilds the session database from the settings data section', async () => {
     const user = userEvent.setup();
-    const refreshedStatus: IndexStatusResult = {
-      ...indexStatusResult,
-      roots: indexStatusResult.roots.map((root) => ({ ...root, lastError: null })),
-      failedFiles: []
-    };
-    // App 侧栏摘要 + 设置页各拉一次，完成后设置页再拉 → 用最后一次返回干净状态。
-    api.index.status.mockResolvedValueOnce(indexStatusResult).mockResolvedValueOnce(indexStatusResult).mockResolvedValue(refreshedStatus);
+    api.index.startFullReindex.mockImplementationOnce(async () => {
+      api.index.status.mockResolvedValue({ ...indexStatusResult, failedFiles: [] });
+    });
     render(<AppShell />);
-
     await user.click(screen.getByRole('button', { name: '设置' }));
-    await screen.findByText(/1 个文件解析失败/);
+    await user.click(screen.getByRole('button', { name: '会话数据库' }));
+    expect(await screen.findByText('54,902 条事件')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '重建数据库…' }));
     const dialog = await screen.findByRole('dialog', { name: '重建会话数据库' });
-    expect(within(dialog).getByText(/保留所有设置和 agent 原始日志/)).toBeTruthy();
+    expect(within(dialog).getByText(/所有设置和 Agent 原始日志会保留/)).toBeTruthy();
+    expect(api.index.startFullReindex).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: '确认重建' }));
+    await waitFor(() => expect(api.index.startFullReindex).toHaveBeenCalledTimes(1));
 
-    await waitFor(() => {
-      expect(api.index.startFullReindex).toHaveBeenCalledTimes(1);
-    });
-    // 重扫后失败清空：错误行消失。
-    await waitFor(() => expect(screen.queryByText(/个文件解析失败/)).toBeNull());
+    const openCode = await openAgent(user, 'OpenCode');
+    expect(await within(openCode).findByText('~/.local/share/opencode')).toBeTruthy();
+    expect(within(openCode).queryByText(/个文件解析失败/)).toBeNull();
   });
 
   it('toggles a coding agent kind through the whitelisted settings API', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-
     await user.click(screen.getByRole('button', { name: '设置' }));
-    const toggle = await screen.findByRole('button', { name: 'OMP' });
+    const agent = await openAgent(user, 'OMP');
+    const toggle = within(agent).getByRole('button', { name: '计入用量统计' });
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
 
     await user.click(toggle);
-
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ enabledAgentKinds: ['claudeCode', 'codex', 'omp'] }, 12);
     });
@@ -609,8 +640,8 @@ describe('AppShell renderer routes', () => {
   it('changes the scan interval through the whitelisted settings API', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-
     await user.click(screen.getByRole('button', { name: '设置' }));
+    await user.click(screen.getByRole('button', { name: '会话数据库' }));
     await user.click(await screen.findByRole('button', { name: '30 秒' }));
 
     await waitFor(() => {
@@ -618,54 +649,57 @@ describe('AppShell renderer routes', () => {
     });
   });
 
-  it('shows a failed settings status when the whitelisted update rejects', async () => {
+  it('shows a failed settings status in the agent details when the whitelisted update rejects', async () => {
     const user = userEvent.setup();
     api.settings.update.mockRejectedValueOnce(new Error('stale version'));
     render(<AppShell />);
-
     await user.click(screen.getByRole('button', { name: '设置' }));
-    await user.click(await screen.findByRole('button', { name: 'OMP' }));
+    const agent = await openAgent(user, 'OMP');
+    await user.click(within(agent).getByRole('button', { name: '计入用量统计' }));
 
-    await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toMatch(/设置保存失败/);
-    });
-    expect(screen.getByRole('status').textContent).toMatch(/stale version/);
+    const status = await within(agent).findByRole('status');
+    expect(status.textContent).toMatch(/设置保存失败/);
+    expect(status.textContent).toMatch(/stale version/);
     expectNoEnglishScaffold();
   });
 
-  it('shows detected CLI versions and flags an enabled agent whose CLI is missing', async () => {
+  it('shows detected CLI versions in agent details and flags a missing enabled CLI in the list', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
-
-    // 检测到的 agent 显示版本 + 路径；开着却没 CLI 的（codex）打「未找到命令行」。
-    expect(await screen.findByText(/2\.1\.207/)).toBeTruthy();
-    expect(screen.getByText(/omp\/16\.4\.8/)).toBeTruthy();
+    expect(screen.queryByText(/2\.1\.207/)).toBeNull();
+    const claude = await openAgent(user, 'Claude Code');
+    expect(await within(claude).findByText(/2\.1\.207/)).toBeTruthy();
     expect(screen.getByText('未找到命令行')).toBeTruthy();
-    expect(api.agents.detect).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: '选择 OMP' }));
+    expect(screen.getByText(/omp\/16\.4\.8/)).toBeTruthy();
 
+    expect(api.agents.detect).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: '重新检测' }));
     await waitFor(() => expect(api.agents.detect).toHaveBeenCalledTimes(2));
     expectNoEnglishScaffold();
   });
 
-  it('toggles a quota provider off via the row switch', async () => {
+  it('manages quota providers inline in Settings and jumps from Quota Report', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await openProvider(user, '智谱 GLM');
+    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
 
-    // fixture 里 zhipu 无 override → 默认启用；点开关 = 停用。
     await user.click(await screen.findByRole('button', { name: '启用 智谱 GLM' }));
-
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ providerEnabled: { zhipu: false } }, 12);
     });
+
+    await user.click(screen.getByRole('button', { name: /菜单栏窗口/ }));
+    expect(screen.getByRole('group', { name: 'Codex 图形窗口' })).toBeTruthy();
   });
 
   it('enables Antigravity quota only after the user opts in', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await openProvider(user, 'AGY');
     const toggle = await screen.findByRole('button', { name: '启用 Antigravity' });
     expect((screen.getByRole('textbox', { name: 'Antigravity 显示名' }) as HTMLInputElement).value).toBe('AGY');
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
@@ -675,47 +709,39 @@ describe('AppShell renderer routes', () => {
 
   it('saves a Command Code API key to the keychain without requiring its CLI', async () => {
     const user = userEvent.setup();
-    api.credentials.state.mockResolvedValue(true);   // 已配置过 → 显示清除按钮
+    api.credentials.state.mockResolvedValue(true);
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    const provider = await openProvider(user, 'Command Code');
 
-    const keyInput = await screen.findByLabelText('Command Code API Key');
-    const providerRow = keyInput.closest('.qprov');
-    if (!(providerRow instanceof HTMLElement)) throw new Error('Command Code provider row missing');
-    expect(keyInput.getAttribute('data-slot')).toBe('input');
-    await user.type(keyInput, 'sk-test-123');
-    await user.click(within(providerRow).getByRole('button', { name: '存入钥匙串' }));
+    const keyInput = within(provider).getByLabelText('Command Code API Key');
+    expect(keyInput.getAttribute('type')).toBe('password');
+    await user.type(keyInput, 'sk-test-123{Enter}');
 
-    await waitFor(() => {
-      expect(api.credentials.set).toHaveBeenCalledWith('command-code', 'sk-test-123');
-    });
+    await within(provider).findByText('API Key 已存入钥匙串');
+    expect(api.credentials.set).toHaveBeenCalledWith('command-code', 'sk-test-123');
 
-    await user.click(within(providerRow).getByRole('button', { name: '清除' }));
-    await waitFor(() => {
-      expect(api.credentials.set).toHaveBeenCalledWith('command-code', '');
-    });
+    await user.click(within(provider).getByRole('button', { name: '清除' }));
+    await within(provider).findByText('API Key 已清除');
+    expect(api.credentials.set).toHaveBeenCalledWith('command-code', '');
     expectNoEnglishScaffold();
   });
 
-  it('toggles a scan root off via the row switch and refreshes the directory list', async () => {
+  it('toggles a scan root off from its agent details and refreshes the directory list', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
+    const agent = await openAgent(user, 'Codex CLI');
 
-    // fixture 里 root 1（Codex）enabled=true：点开关 = 暂停该目录。
-    await user.click(await screen.findByRole('button', { name: 'Codex 目录启用开关' }));
-
-    await waitFor(() => {
-      expect(api.index.setRootEnabled).toHaveBeenCalledWith(1, false);
-    });
-    expect(api.index.status.mock.calls.length).toBeGreaterThan(1);   // 成功后重拉目录列表
+    await user.click(await within(agent).findByRole('button', { name: 'Codex 目录启用开关' }));
+    await waitFor(() => expect(api.index.setRootEnabled).toHaveBeenCalledWith(1, false));
+    expect(api.index.status.mock.calls.length).toBeGreaterThan(2);
     expectNoEnglishScaffold();
   });
 
   it('shows Codex reset auto-use disabled and only writes the setting after a click', async () => {
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await openProvider(user, 'Codex');
     const toggle = await screen.findByRole('button', { name: '重置卡到期前自动使用' });
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(api.settings.update).not.toHaveBeenCalled();
@@ -728,7 +754,7 @@ describe('AppShell renderer routes', () => {
       providerOverrides: [{ providerId: 'codex', enabled: false }] });
     const user = userEvent.setup();
     render(<AppShell />);
-    await user.click(screen.getByRole('button', { name: '设置' }));
+    await openProvider(user, 'Codex');
     expect(await screen.findByText('Codex 已停用，自动使用已暂停')).toBeTruthy();
     expect(api.settings.update).not.toHaveBeenCalled();
   });
@@ -738,6 +764,7 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
+    await user.click(screen.getByRole('button', { name: '主窗口' }));
     await user.click(await screen.findByRole('button', { name: '跟随系统' }));
 
     expect(localStorage.getItem('tm-theme')).toBe('system');
@@ -750,12 +777,13 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
+    await user.click(screen.getByRole('button', { name: '额度通知' }));
     await user.click(await screen.findByRole('button', { name: '额度告警开关' }));
 
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ quotaUsedThresholdPercent: 85 }, 12);
     });
-    expect(api.notifications.requestAuthorization).toHaveBeenCalled();
+    await waitFor(() => expect(api.notifications.requestAuthorization).toHaveBeenCalled());
     expectNoEnglishScaffold();
   });
 
@@ -765,6 +793,7 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
+    await user.click(screen.getByRole('button', { name: '额度通知' }));
     await user.click(await screen.findByRole('button', { name: '额度告警开关' }));
 
     await waitFor(() => {
@@ -786,5 +815,54 @@ describe('AppShell renderer routes', () => {
     });
     expect(screen.getByRole('status').textContent).toMatch(/SQLite unavailable/);
     expectNoEnglishScaffold();
+  });
+
+  it('passes providerId to windows.refresh in Settings, shows refresh errors in-panel, and preserves DeviceAccount saved feedback', async () => {
+    const user = userEvent.setup();
+    let currentAccount = '';
+    const refreshQuota = vi.fn(async (providerId?: string) => {
+      if (providerId === 'codex') throw new Error('上游额度接口超时');
+    });
+    const reportMock = vi.fn(async () => ({
+      localDevice: 'local',
+      models: [],
+      accounts: [],
+      groups: [{
+        provider: 'codex',
+        label: currentAccount || '未指定',
+        devices: [{ id: 'dev-1', name: 'Mac Studio', account: currentAccount }],
+        windows: [{ id: '5h', label: '5 小时', remainingPercent: 75, tokens: 0, costMicros: 0 }],
+        tokens: 0,
+        costMicros: 0
+      }]
+    }));
+    const savePreferencesMock = vi.fn(async (patch: { deviceAccount?: { account: string } }) => {
+      currentAccount = patch.deviceAccount?.account ?? '';
+      return { deviceAccounts: { codex: { 'dev-1': currentAccount } }, creditUsdPerPoint: {} };
+    });
+    api.windows = {
+      ...api.windows,
+      report: reportMock,
+      refresh: refreshQuota,
+      savePreferences: savePreferencesMock
+    };
+
+    render(<AppShell />);
+    await user.click(screen.getByRole('button', { name: '设置' }));
+
+    const devicesCard = await screen.findByRole('region', { name: '设备账号' });
+    const input = within(devicesCard).getByRole('textbox', { name: 'Mac Studio 的登录账号' });
+    await user.type(input, '家里');
+    await user.click(within(devicesCard).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(savePreferencesMock).toHaveBeenCalledWith({
+      deviceAccount: { provider: 'codex', device: 'dev-1', account: '家里' }
+    }));
+    // Saving updated report.groups device.account from '' -> '家里'; "已保存" must NOT be swallowed by remount!
+    expect(await screen.findByText('已保存')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(refreshQuota).toHaveBeenCalledWith('codex'));
+    expect(await screen.findByText(/额度刷新失败：上游额度接口超时/)).toBeTruthy();
   });
 });

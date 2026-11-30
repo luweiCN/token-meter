@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -82,33 +81,8 @@ func accountHash(value []byte) string {
 // Read the same login identity before and after the server query. No raw
 // account, subject, token or credit ID is written to TokenMeter storage.
 func codexIdentity(home string) string {
-	f, err := os.Open(filepath.Join(home, "auth.json"))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	var auth struct {
-		Tokens struct {
-			AccountID string `json:"account_id"`
-			IDToken   string `json:"id_token"`
-		}
-	}
-	if json.NewDecoder(io.LimitReader(f, 2<<20)).Decode(&auth) != nil || auth.Tokens.AccountID == "" {
-		return ""
-	}
-	parts := strings.Split(auth.Tokens.IDToken, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	data, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
-	if err != nil {
-		return ""
-	}
-	var claim struct{ Sub string }
-	if json.Unmarshal(data, &claim) != nil || claim.Sub == "" {
-		return ""
-	}
-	return accountHash([]byte(auth.Tokens.AccountID + "\x00" + claim.Sub))
+	hash, _ := loginFromAuth(filepath.Join(home, "auth.json"))
+	return hash
 }
 
 type codexSession struct {

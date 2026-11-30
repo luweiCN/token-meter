@@ -5,9 +5,9 @@ import { applyThemePref, storedThemePref, watchSystemTheme } from '../theme.js';
 import { ToastHost } from './toast.js';
 import { TrafficLightHover } from './TrafficLightHover.js';
 
-export type RouteName = 'dashboard' | 'projects' | 'sessions' | 'models' | 'devices' | 'settings';
+export type RouteName = 'dashboard' | 'projects' | 'sessions' | 'models' | 'providers' | 'devices' | 'settings';
 
-/// 侧栏导航。索引状态已并入设置页「数据」区，不再单列。
+/// 主窗口的侧栏导航。
 const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
   {
     route: 'dashboard',
@@ -44,6 +44,16 @@ const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
         <path d="M7 1.5 12.5 4.5v5L7 12.5 1.5 9.5v-5L7 1.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
         <path d="M1.5 4.5 7 7.5l5.5-3M7 7.5v5" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      </svg>
+    )
+  },
+  {
+    route: 'providers',
+    label: '额度报告',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <rect x="2.5" y="1.5" width="9" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M5 5h4m-4 3h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
       </svg>
     )
   },

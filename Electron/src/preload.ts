@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PairEvent, PairRequest } from './shared/pairing.js';
-import type { ModelsFilter, SessionsFilter, SettingsPatch } from './renderer/api.js';
+import type { ModelsFilter, SessionsFilter, SettingsPatch, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
 
 
 contextBridge.exposeInMainWorld('tokenMeter', {
@@ -63,7 +63,14 @@ contextBridge.exposeInMainWorld('tokenMeter', {
   },
   models: {
     query: (filter: ModelsFilter) => ipcRenderer.invoke('models:query', filter),
-    trend: (filter: ModelsFilter) => ipcRenderer.invoke('models:trend', filter)
+    trend: (filter: ModelsFilter) => ipcRenderer.invoke('models:trend', filter),
+    devices: (filter: WindowReportFilter) => ipcRenderer.invoke('models:devices', filter)
+  },
+  windows: {
+    report: (filter: WindowReportFilter) => ipcRenderer.invoke('windows:report', filter),
+    refresh: (provider?: string) => ipcRenderer.invoke('windows:refresh', provider),
+    preferences: () => ipcRenderer.invoke('windows:preferences'),
+    savePreferences: (patch: WindowPreferencePatch) => ipcRenderer.invoke('windows:savePreferences', patch)
   },
   projects: {
     list: () => ipcRenderer.invoke('projects:list'),

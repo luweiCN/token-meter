@@ -41,8 +41,8 @@ describe('MenubarPreviewBar', () => {
 
   it('renders one cell per visible provider plus the usage tail for rings', () => {
     const { container } = render(<MenubarPreviewBar mode="dark" state={base} />);
-    // 6 家可见（CC/CX/智谱/Go/Command/Grok，OMP 恒藏）+ 今日尾巴 = 7 个 cell
-    expect(container.querySelectorAll('.mbcell').length).toBe(7);
+    // 7 家可见（CC/CX/AGY/智谱/Go/Command/Grok，OMP 恒藏）+ 今日尾巴 = 8 个 cell
+    expect(container.querySelectorAll('.mbcell').length).toBe(8);
     expect(container.querySelectorAll('svg').length).toBeGreaterThan(0);
     expect(screen.getByText('214.8M')).toBeTruthy();
   });

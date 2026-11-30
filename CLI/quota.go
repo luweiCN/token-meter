@@ -168,15 +168,18 @@ func (s *Store) refreshAccounts(ctx context.Context, only string, force bool) er
 		return err
 	}
 	if !force {
-		return nil
+		return s.observeQuotas()
 	} // the minute scan publishes automatic reads
-	return s.writeSnapshot(func(snap *Snapshot) error {
+	if err := s.writeSnapshot(func(snap *Snapshot) error {
 		quotas, err := s.readQuotas()
 		if err == nil {
 			snap.Quotas = quotas
 		}
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	return s.observeQuotas()
 }
 
 func (s *Store) checkResetCards(ctx context.Context) error {

@@ -65,7 +65,7 @@ final class DesktopAccountTests: XCTestCase {
         let amount = UsageMetric(id: "absolute", label: "absolute", kind: .quota,
                                  usedPercent: nil, remainingPercent: nil, resetText: nil, status: .ok, detail: "剩余 17")
         let groups = [
-            UsageGroup(id: "gemini", title: "Gemini", subtitle: nil,
+            UsageGroup(id: "gemini", title: "Antigravity", subtitle: nil,
                        items: [metric("gemini-5h", remaining, 300), metric("gemini-weekly", 50, 10_080)]),
             UsageGroup(id: "3p", title: "Claude/GPT", subtitle: nil,
                        items: [metric("3p-5h", 40, 300), metric("3p-weekly", 0, 10_080)]),
@@ -87,7 +87,7 @@ final class DesktopAccountTests: XCTestCase {
         let card = QuotaDisplayModel(snapshot: cached)
         XCTAssertEqual(cached.fetchedAt, old)
         XCTAssertEqual(cached.message, message)
-        XCTAssertEqual(card.rings.map(\.label), ["Gemini 5h", "Gemini 7d"])
+        XCTAssertEqual(card.rings.map(\.label), ["Antigravity 5h", "Antigravity 7d"])
         XCTAssertEqual(card.menuBarWindows.map(\.label), ["5h", "7d"])
         XCTAssertEqual(card.summaryText, "5h 100% · 7d 50%")
         XCTAssertEqual(card.bars.map(\.label), ["Claude/GPT 5h", "Claude/GPT 7d", "Gemini Argon WTU 7d"])

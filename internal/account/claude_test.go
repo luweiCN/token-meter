@@ -78,7 +78,7 @@ func TestClaudeUsesAuthenticatedOrganizationAndKeepsIndependentResponses(t *test
 		}
 	}))
 	defer srv.Close()
-	api := claudeAPI{srv.Client(), srv.URL + "/api/oauth/", "9.9.9"}
+	api := claudeAPI{srv.Client(), srv.URL + "/api/oauth/", "9.9.9", t.TempDir()}
 	for _, token := range []string{"both", "no-usage", "no-profile", "no-wallet"} {
 		s, err := api.read(t.Context(), Provider{ID: "claude-code", DisplayName: "Claude Code"}, token)
 		if (err != nil) != (token == "no-usage") {

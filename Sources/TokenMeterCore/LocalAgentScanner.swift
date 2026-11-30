@@ -979,9 +979,43 @@ public final class LocalAgentScanner {
     private func googleCLIFiles(_ root: ScanRoot) throws -> [URL] {
         if root.kind == .geminiChat { return try GeminiCLIUsage.files(under: root.rootURL) }
         guard FileManager.default.fileExists(atPath: root.rootURL.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: root.rootURL, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "db" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
-            .sorted { $0.path < $1.path }
+        let fm = FileManager.default
+        func uuidDatabases(in directory: URL) throws -> [URL] {
+            guard fm.fileExists(atPath: directory.path) else { return [] }
+            return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "db" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+        }
+        var found = try uuidDatabases(in: root.rootURL)
+        if root.rootURL.lastPathComponent != "conversations" {
+            // T3 Code 隔离目录：<root>/<profile>/<app-data-dir>/conversations/<uuid>.db（或 <root>/<profile>/conversations/<uuid>.db）。
+            // 只做有限两层目录探测，不遍历 brain/ 或 log/。
+            let profiles = try fm.contentsOfDirectory(
+                at: root.rootURL,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+            for profile in profiles {
+                guard (try? profile.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let children = (try? fm.contentsOfDirectory(
+                    at: profile,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                for child in children {
+                    guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    if child.lastPathComponent == "conversations" {
+                        found.append(contentsOf: try uuidDatabases(in: child))
+                    } else {
+                        let conv = child.appendingPathComponent("conversations", isDirectory: true)
+                        var isDir: ObjCBool = false
+                        if fm.fileExists(atPath: conv.path, isDirectory: &isDir), isDir.boolValue {
+                            found.append(contentsOf: try uuidDatabases(in: conv))
+                        }
+                    }
+                }
+            }
+        }
+        return found.sorted { $0.path < $1.path }
     }
 
     private func scanGoogleCLIRoot(_ root: ScanRoot, runId: Int64, progress: ScanProgress, reporter: FullRescanProgress?) throws {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestBundledServiceUpgrade(t *testing.T) {
@@ -202,5 +203,23 @@ func TestBundleRestartOfUserOwnedBootJob(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("temporary supervisor still running")
+	}
+}
+
+func TestWindowsTaskXMLUsesUTF16LEWithBOM(t *testing.T) {
+	raw := windowsTaskXML("S-1-5-21-1001", `C:\Users\Admin\.token-meter\node\launcher\token-meter.exe`, []string{"--state", `C:\Users\Admin\.token-meter\node`, "supervise"})
+	if len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xFE || len(raw)%2 != 0 {
+		t.Fatalf("expected UTF-16LE BOM payload, got %d bytes prefix %x", len(raw), raw[:min(4, len(raw))])
+	}
+	words := make([]uint16, (len(raw)-2)/2)
+	for i := range words {
+		words[i] = uint16(raw[2+i*2]) | uint16(raw[3+i*2])<<8
+	}
+	decoded := string(utf16.Decode(words))
+	if !strings.HasPrefix(decoded, `<?xml version="1.0" encoding="UTF-16"?>`) {
+		t.Fatalf("missing UTF-16 XML header: %q", decoded[:min(60, len(decoded))])
+	}
+	if !strings.Contains(decoded, `<UserId>S-1-5-21-1001</UserId>`) || !strings.Contains(decoded, `<Arguments>&#34;--state&#34; &#34;C:\Users\Admin\.token-meter\node&#34; &#34;supervise&#34;</Arguments>`) {
+		t.Fatalf("unexpected task XML body: %s", decoded)
 	}
 }

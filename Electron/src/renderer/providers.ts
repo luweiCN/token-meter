@@ -36,18 +36,30 @@ export function providerColor(id: string): string {
   return byId.get(id)?.color ?? OTHER_PROVIDER.color;
 }
 
-/// 供应商额度接入（OpenDesign 稿 B 区）。keyed = 支持应用内填 API Key（存钥匙串，
-/// 优先于环境变量）；login = 在设置中登录 OpenCode 账户。
-export const QUOTA_PROVIDERS: Array<{ id: string; name: string; shortName?: string; pill: string; how: string; src: string; keyed?: boolean; login?: boolean }> = [
-  { id: 'codex', name: 'Codex', pill: '自动接入', how: '自动读取本机登录凭证', src: '~/.codex/auth.json' },
-  { id: 'claude-code', name: 'Claude Code', pill: '自动接入', how: '自动读取本机登录凭证', src: '钥匙串 · Claude Code-credentials' },
-  { id: 'antigravity', name: 'Antigravity', shortName: 'AGY', pill: 'CLI 接入', how: '自动查询已登录账号的 Gemini 和 Claude/GPT 额度', src: 'Antigravity CLI · /usage' },
-  { id: 'zhipu', name: '智谱 GLM', pill: '环境变量', how: 'API Key · 应用内填写或读取环境变量', src: 'ZHIPU_API_KEY', keyed: true },
-  { id: 'opencode-go', name: 'OpenCode Go', pill: '自动接入', how: '通过 OpenCode 账户登录或 Go API Key 读取额度', src: '~/.config/opencode/opencode-quota/opencode-go.json', login: true },
-  { id: 'command-code', name: 'Command Code', pill: 'API Key', how: 'Studio API Key · 不依赖 Command Code CLI', src: 'COMMAND_CODE_API_KEY · ~/.commandcode/auth.json', keyed: true },
-  { id: 'grok', name: 'Grok Build', pill: '自动接入', how: '自动读取本机登录凭证', src: '~/.grok/auth.json' },
-  { id: 'qoder', name: 'Qoder', pill: '自动接入', how: '通过本机 Qoder CLI 读取 Credits 额度', src: '~/.qoder-cn/bin/qoderclicn' }
+export interface QuotaProvider {
+  id: string;
+  name: string;
+  shortName?: string;
+  how: string;
+  keyed?: boolean;
+  login?: boolean;
+  menuWindows?: readonly string[];
+}
+
+export const QUOTA_PROVIDERS: readonly QuotaProvider[] = [
+  { id: 'codex', name: 'Codex', how: '自动读取本机登录凭证', menuWindows: ['5h', '7d'] },
+  { id: 'claude-code', name: 'Claude Code', how: '自动读取本机登录凭证', menuWindows: ['5h', '7d'] },
+  { id: 'antigravity', name: 'Antigravity', shortName: 'AGY', how: '读取已通过 Antigravity CLI 登录的账号额度', menuWindows: ['5h', '7d'] },
+  { id: 'zhipu', name: '智谱 GLM', how: '可使用应用内 API Key 或环境变量 ZHIPU_API_KEY', keyed: true, menuWindows: ['5h', '7d'] },
+  { id: 'opencode-go', name: 'OpenCode Go', how: '通过 OpenCode 账号或 Go API Key 读取额度', login: true, menuWindows: ['5h', '7d', '30d'] },
+  { id: 'command-code', name: 'Command Code', how: '可使用 Studio API Key 或环境变量 COMMAND_CODE_API_KEY', keyed: true, menuWindows: ['5h', '7d', '30d'] },
+  { id: 'grok', name: 'Grok Build', how: '自动读取本机登录凭证', menuWindows: ['7d'] },
+  { id: 'qoder', name: 'Qoder', how: '通过本机 Qoder CLI 读取 Credits 额度' }
 ];
+
+export function quotaWindowLabel(label: string): string {
+  return label.replace(/^(\d+)h$/, '$1 小时').replace(/^(\d+)d$/, '$1 天');
+}
 
 export function quotaProviderLabel(id: string, displayName?: string): string {
   const provider = QUOTA_PROVIDERS.find(p => p.id === id);

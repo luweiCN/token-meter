@@ -1338,6 +1338,103 @@ final class LocalAgentScannerTests: XCTestCase {
         XCTAssertEqual(AntigravityCLIUsage.modelName(id: "gemini-4-hydrogen-fast", label: "Gemini 4 Hydrogen (High)"), "gemini-4-hydrogen-fast")
     }
 
+    func testAntigravityDesktopRootIsScannedAlongsideCLI() async throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cliDir = home.appendingPathComponent(".gemini/antigravity-cli/conversations", isDirectory: true)
+        let appDir = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        let t3Dir = home.appendingPathComponent(".t3/userdata/providers/antigravity/profile-hash/antigravity-acp/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: cliDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: t3Dir, withIntermediateDirectories: true)
+
+        func writeSessionDB(at url: URL) throws {
+            let source = try SQLiteDatabase(path: url.path)
+            try source.execute("CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)")
+            let step = "0a060880e2cfaa064a035a0161"
+            let generation = "0a1d221008e807106418282850480a501e5a01619a010867656d696e692d78"
+            try source.execute("INSERT INTO steps VALUES(3,15,X'\(step)')")
+            try source.execute("INSERT INTO gen_metadata VALUES(0,X'\(generation)')")
+            try source.close()
+        }
+
+        try writeSessionDB(at: cliDir.appendingPathComponent(UUID().uuidString + ".db"))
+        try writeSessionDB(at: appDir.appendingPathComponent(UUID().uuidString + ".db"))
+        try writeSessionDB(at: t3Dir.appendingPathComponent(UUID().uuidString + ".db"))
+        // Legacy protobuf conversation files in .gemini/antigravity/conversations must be ignored.
+        try Data([0x0a, 0x01]).write(to: appDir.appendingPathComponent(UUID().uuidString + ".pb"))
+
+        let database = try SQLiteDatabase(path: ":memory:")
+        try TokenMeterDatabaseMigrator.migrate(database)
+        try LocalAgentScanner.seedDefaultScanRoots(database: database, homeDirectory: home, environment: [:])
+        let scanner = LocalAgentScanner(database: database)
+        for row in try database.query("SELECT id FROM scan_roots WHERE kind = ? ORDER BY id", [.text(SourceKind.antigravitySQLite.rawValue)]) {
+            try await scanner.scanRoot(id: try XCTUnwrap(row.int("id")))
+        }
+
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM agent_sessions"), 3)
+        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 660)
+    }
+
+    func testAntigravitySameUUIDPartiallyOverlappingRootsDeduplicateWithoutDroppingResponses() async throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cliDir = home.appendingPathComponent(".gemini/antigravity-cli/conversations", isDirectory: true)
+        let appDir = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: cliDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+
+        func writeSessionDB(at url: URL, rows: [(idx: Int, stepHex: String, genHex: String)]) throws {
+            let source = try SQLiteDatabase(path: url.path)
+            try source.execute("CREATE TABLE IF NOT EXISTS gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)")
+            for row in rows {
+                try source.execute("INSERT OR REPLACE INTO steps VALUES(\(row.idx),15,X'\(row.stepHex)')")
+                try source.execute("INSERT OR REPLACE INTO gen_metadata VALUES(\(row.idx),X'\(row.genHex)')")
+            }
+            try source.close()
+        }
+
+        // Same response id "a" (220 tokens: in=100, out=40, cache_read=80) plus unique responses "b" (220) and "c" (220).
+        let sharedStep = "0a060880e2cfaa064a035a0161"
+        let sharedGen = "0a1d221008e807106418282850480a501e5a01619a010867656d696e692d78"
+        let cliOnlyStep = "0a060880e2cfaa064a035a0162"
+        let cliOnlyGen = "0a1d221008e807106418282850480a501e5a01629a010867656d696e692d78"
+        let appOnlyStep = "0a060880e2cfaa064a035a0163"
+        let appOnlyGen = "0a1d221008e807106418282850480a501e5a01639a010867656d696e692d78"
+
+        let sharedUUID = UUID().uuidString + ".db"
+        let cliFile = cliDir.appendingPathComponent(sharedUUID)
+        let appFile = appDir.appendingPathComponent(sharedUUID)
+        try writeSessionDB(at: cliFile, rows: [(0, sharedStep, sharedGen), (1, cliOnlyStep, cliOnlyGen)])
+        try writeSessionDB(at: appFile, rows: [(0, sharedStep, sharedGen), (1, appOnlyStep, appOnlyGen)])
+
+        let database = try SQLiteDatabase(path: ":memory:")
+        try TokenMeterDatabaseMigrator.migrate(database)
+        try LocalAgentScanner.seedDefaultScanRoots(database: database, homeDirectory: home, environment: [:])
+        let scanner = LocalAgentScanner(database: database)
+        let rootIDs = try database.query(
+            "SELECT id FROM scan_roots WHERE kind = ? ORDER BY id",
+            [.text(SourceKind.antigravitySQLite.rawValue)]
+        ).compactMap { $0.int("id") }
+        XCTAssertEqual(rootIDs.count, 3)
+        for id in rootIDs {
+            try await scanner.scanRoot(id: id)
+        }
+
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM agent_sessions"), 1)
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM usage_events"), 3)
+        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 660)
+
+        // Append a new CLI-only response "d" and rescan CLI root; desktop-only "c" must remain intact.
+        let cliExtraStep = "0a060880e2cfaa064a035a0164"
+        let cliExtraGen = "0a1d221008e807106418282850480a501e5a01649a010867656d696e692d78"
+        try writeSessionDB(at: cliFile, rows: [(2, cliExtraStep, cliExtraGen)])
+        try await scanner.scanRoot(id: rootIDs[0])
+
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM usage_events"), 4)
+        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 880)
+    }
+
     func testGeminiScansBothChatFormatsWithCacheReasoningAndRepeatedMessages() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let chats = root.appendingPathComponent("project/chats")
@@ -1373,7 +1470,7 @@ final class LocalAgentScannerTests: XCTestCase {
 
         XCTAssertEqual(roots.map(\.kind), [
             .claudeJSONL, .codexJSONL, .codexJSONL, .opencodeSQLite, .ompJSONL, .reasonixStats, .dshJSONL, .grokJSONL,
-            .qwenJSONL, .qoderJSONL, .workbuddyJSONL, .antigravitySQLite, .geminiChat
+            .qwenJSONL, .qoderJSONL, .workbuddyJSONL, .antigravitySQLite, .antigravitySQLite, .antigravitySQLite, .geminiChat
         ])
         XCTAssertEqual(roots.map { $0.rootURL.path }, [
             "/tmp/token-meter-home/.claude/projects",
@@ -1388,6 +1485,8 @@ final class LocalAgentScannerTests: XCTestCase {
             "/tmp/token-meter-home/.qoder-cn/projects",
             "/tmp/token-meter-home/.workbuddy/projects",
             "/tmp/token-meter-home/.gemini/antigravity-cli/conversations",
+            "/tmp/token-meter-home/.gemini/antigravity/conversations",
+            "/tmp/token-meter-home/.t3/userdata/providers/antigravity",
             "/tmp/token-meter-home/.gemini/tmp"
         ])
         XCTAssertEqual(
@@ -1399,7 +1498,7 @@ final class LocalAgentScannerTests: XCTestCase {
         try TokenMeterDatabaseMigrator.migrate(database)
         try LocalAgentScanner.seedDefaultScanRoots(database: database, homeDirectory: homeDirectory, environment: [:])
 
-        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM scan_roots"), 13)
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM scan_roots"), 15)
         XCTAssertEqual(
             try database.query("SELECT auxiliary_path FROM scan_roots WHERE kind = ?", [.text(SourceKind.qwenJSONL.rawValue)])
                 .first?.string("auxiliary_path"),

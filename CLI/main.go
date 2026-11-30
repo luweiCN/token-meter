@@ -25,6 +25,7 @@ const help = `TokenMeter — device usage and account quotas
 token-meter [--state DIR] [--home DIR] COMMAND
   scan                            Index local usage now
   usage [--via PEER|any] [--host ID|local] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
+  windows [--from TIME] [--to TIME] [--device ID] [--model MODEL] [--provider ID] [--json]
   pair [CODE|INVITATION]          Add a device with a one-time pairing code
   identity                        Print this device's public pairing ID
   config NAME VALUE               name, listen, openclaw, hermes, auto-update
@@ -117,6 +118,8 @@ func (s *Store) command(ctx context.Context, args []string) error {
 		return s.scan()
 	case "usage":
 		return s.usage(ctx, args[1:])
+	case "windows", "_quota-report":
+		return s.windowsCommand(args[1:], args[0] == "_quota-report")
 	case "sync":
 		return s.sync(ctx)
 	case "pair":

@@ -65,12 +65,7 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 		return nil, err
 	}
 	settings, _ := json.Marshal(map[string]any{"statusLine": map[string]any{"type": "command", "command": command, "enabled": true, "stack_with_default": false}})
-	args := []string{"--log-file", logPath, "--settings", string(settings)}
-	if runtime.GOOS == "darwin" {
-		// Also prevents launching the browser through LaunchServices during failed renewal.
-		args = append([]string{"-p", `(version 1)(allow default)(deny lsopen)(deny process-exec (literal "/usr/bin/open"))`, executable}, args...)
-		executable = "/usr/bin/sandbox-exec"
-	}
+	executable, args := agyNonInteractive(executable, "--log-file", logPath, "--settings", string(settings))
 	terminal, err := pty.New()
 	if err != nil {
 		return nil, agyUnavailable
@@ -81,30 +76,7 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 	}
 	proc := terminal.Command(executable, args...)
 	proc.Dir = e.Home
-	env := map[string]string{
-		"HOME": e.Home, "PATH": e.SearchPath(), "TERM": "xterm-256color", agyObservationEnv: output,
-		// The official remote OAuth mode prints a URL and waits for operator input
-		// if credentials expire. Background queries never provide that input.
-		"SSH_CONNECTION": "127.0.0.1 1 127.0.0.1 22", "SSH_CLIENT": "127.0.0.1 1 22",
-		"ANTIGRAVITY_REMOTE_OOB_AUTH": "true", "DISPLAY": "", "WAYLAND_DISPLAY": "",
-	}
-	if runtime.GOOS == "windows" {
-		env["USERPROFILE"] = e.Home
-		env["BROWSER"] = filepath.Join(os.Getenv("SystemRoot"), "System32", "where.exe")
-	} else {
-		env["BROWSER"] = "/bin/false"
-	}
-	// ConPTY accepts the first (case-insensitive) spelling of each environment
-	// key. Replace inherited entries rather than relying on duplicate ordering.
-	for _, v := range os.Environ() {
-		name, _, _ := strings.Cut(v, "=")
-		if _, ok := env[strings.ToUpper(name)]; !ok {
-			proc.Env = append(proc.Env, v)
-		}
-	}
-	for key, val := range env {
-		proc.Env = append(proc.Env, key+"="+val)
-	}
+	proc.Env = agyEnvironment(e, map[string]string{"TERM": "xterm-256color", agyObservationEnv: output})
 	if err = proc.Start(); err != nil {
 		return nil, agyUnavailable
 	}
@@ -163,4 +135,41 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 			}
 		}
 	}
+}
+
+func agyNonInteractive(executable string, args ...string) (string, []string) {
+	if runtime.GOOS == "darwin" {
+		return "/usr/bin/sandbox-exec", append([]string{"-p", `(version 1)(allow default)(deny lsopen)(deny process-exec (literal "/usr/bin/open"))`, executable}, args...)
+	}
+	return executable, args
+}
+
+func agyEnvironment(e Environment, overrides map[string]string) []string {
+	// Remote OAuth avoids opening the browser on expired credentials.
+	env := map[string]string{
+		"HOME": e.Home, "PATH": e.SearchPath(),
+		"SSH_CONNECTION": "127.0.0.1 1 127.0.0.1 22", "SSH_CLIENT": "127.0.0.1 1 22",
+		"ANTIGRAVITY_REMOTE_OOB_AUTH": "true", "DISPLAY": "", "WAYLAND_DISPLAY": "",
+	}
+	if runtime.GOOS == "windows" {
+		env["USERPROFILE"] = e.Home
+		env["BROWSER"] = filepath.Join(os.Getenv("SystemRoot"), "System32", "where.exe")
+	} else {
+		env["BROWSER"] = "/bin/false"
+	}
+	for key, value := range overrides {
+		env[key] = value
+	}
+	// ConPTY accepts the first spelling of each key, case-insensitively.
+	var result []string
+	for _, v := range os.Environ() {
+		name, _, _ := strings.Cut(v, "=")
+		if _, ok := env[strings.ToUpper(name)]; !ok {
+			result = append(result, v)
+		}
+	}
+	for key, val := range env {
+		result = append(result, key+"="+val)
+	}
+	return result
 }

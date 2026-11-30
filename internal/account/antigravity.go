@@ -75,6 +75,30 @@ func agyWritePrivate(path string, value any) error {
 	return os.Rename(file.Name(), path)
 }
 
+// agyIdentity reads a stable login id and a display email from the raw status
+// line. Neither value is part of the quota observation.
+func agyIdentity(data []byte) (hash, email string) {
+	var payload struct {
+		Email     string `json:"email"`
+		AccountID string `json:"account_id"`
+		UserID    string `json:"user_id"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return "", ""
+	}
+	id := payload.AccountID
+	if id == "" {
+		id = payload.UserID
+	}
+	if id != "" {
+		hash = accountHash([]byte("antigravity\x00" + id))
+	}
+	if strings.Contains(payload.Email, "@") && !strings.ContainsAny(payload.Email, " \t\r\n") {
+		email = payload.Email
+	}
+	return hash, email
+}
+
 func agyParse(data []byte, now time.Time) (*agyObservation, error) {
 	var payload struct {
 		Quota      map[string]json.RawMessage `json:"quota"`
@@ -210,7 +234,7 @@ func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) 
 		}
 	}
 	for group, items := range grouped {
-		title := map[string]string{"gemini": "Gemini", "3p": "Claude/GPT", "gemini-argon-wtu": "Gemini Argon WTU"}[group]
+		title := map[string]string{"gemini": "Antigravity", "3p": "Claude/GPT", "gemini-argon-wtu": "Gemini Argon WTU"}[group]
 		if title == "" {
 			title = group
 		}
@@ -287,6 +311,11 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	previous := agyRead(e.Home)
 	snapshot := agySnapshot(p, previous, started, nil)
 	if !e.Force && previous != nil && !previous.ObservedAt.After(started) && started.Sub(previous.ObservedAt) < 5*time.Minute && (len(previous.Buckets) == 0 || len(snapshot.Groups) > 0) {
+		if len(snapshot.Groups) > 0 {
+			if executable, err := e.LookPath("agy"); err == nil {
+				refreshAGYModels(ctx, e, executable)
+			}
+		}
 		return snapshot, nil
 	}
 	if _, err := os.Stat(agyConnectionPath(e.Home)); err != nil {
@@ -319,6 +348,9 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	latest := agyRead(e.Home)
 	if latest != nil && latest.ObservedAt.After(started) {
 		err = nil
+	}
+	if err == nil && latest != nil && len(latest.Buckets) > 0 {
+		refreshAGYModels(ctx, e, executable)
 	}
 	return agySnapshot(p, latest, time.Now(), err), nil
 }

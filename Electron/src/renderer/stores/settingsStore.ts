@@ -18,8 +18,11 @@ const initialSnapshot: SettingsSnapshot = {
   exchangeRateUsdToCny: 6.76
 };
 
+export type SettingsPatchInput = SettingsPatch | ((current: SettingsSnapshot) => SettingsPatch);
+
 let snapshot = initialSnapshot;
 let listeners: Array<() => void> = [];
+let writeQueue: Promise<unknown> = Promise.resolve();
 
 export const settingsStore = {
   async load() {
@@ -38,28 +41,35 @@ export const settingsStore = {
     return this.applyPatch({ enabledAgentKinds: kinds });
   },
 
-  async applyPatch(patch: SettingsPatch): Promise<SettingsApplyRequest> {
-    try {
-      const result = await window.tokenMeter.settings.update(patch, snapshot.version);
+  async applyPatch(patchInput: SettingsPatchInput): Promise<SettingsApplyRequest> {
+    const run = async (): Promise<SettingsApplyRequest> => {
+      const version = snapshot.version;
       try {
-        await this.load();
+        const patch = typeof patchInput === 'function' ? patchInput(snapshot) : patchInput;
+        const result = await window.tokenMeter.settings.update(patch, version);
+        try {
+          await this.load();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '设置重新加载失败';
+          return {
+            requestedVersion: result.requestedVersion,
+            status: 'failed',
+            error: { requestedVersion: result.requestedVersion, message }
+          };
+        }
+        return result;
       } catch (error) {
-        const message = error instanceof Error ? error.message : '设置重新加载失败';
+        const message = error instanceof Error ? error.message : '设置保存失败';
         return {
-          requestedVersion: result.requestedVersion,
+          requestedVersion: version,
           status: 'failed',
-          error: { requestedVersion: result.requestedVersion, message }
+          error: { requestedVersion: version, message }
         };
       }
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '设置保存失败';
-      return {
-        requestedVersion: snapshot.version,
-        status: 'failed',
-        error: { requestedVersion: snapshot.version, message }
-      };
-    }
+    };
+    const task = writeQueue.then(run, run);
+    writeQueue = task.then(() => {}, () => {});
+    return task;
   },
 
   subscribe(listener: () => void) {

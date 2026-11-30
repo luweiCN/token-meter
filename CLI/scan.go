@@ -97,9 +97,10 @@ func (s *Store) discover() ([]source, error) {
 			}
 		}
 	}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		codex := rootDir("CODEX_HOME", filepath.Join(s.home, ".codex"))
 		for _, directory := range []string{"sessions", "archived_sessions"} {
-			err := walk(filepath.Join(s.home, ".codex", directory), func(path string, entry fs.DirEntry) error {
+			err := walk(filepath.Join(codex, directory), func(path string, entry fs.DirEntry) error {
 				if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "rollout-") && filepath.Ext(path) == ".jsonl" {
 					out = append(out, source{path, "codex"})
 				}
@@ -193,6 +194,9 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 	// OpenClaw's billed requests can outlive every transcript containing them.
 	changed := src.kind == "hermes" || src.kind == "codex" || src.kind == "grok" || src.kind == antigravityAgent
 	if changed {
+		if _, e = tx.Exec("DELETE FROM sample_minute WHERE file=?", src.path); e != nil {
+			return e
+		}
 		if _, e = tx.Exec("DELETE FROM samples WHERE file=?", src.path); e != nil {
 			return e
 		}
@@ -207,6 +211,9 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 	if checkpoint && src.kind == "claw" && (strings.HasPrefix(legacy, "v1:") || strings.HasPrefix(legacy, "zstd:v1:")) {
 		scope, _, _ := strings.Cut(name, ".jsonl")
 		repair = &checkpointIDRepair{scope, func(id string) error {
+			if _, err := tx.Exec("DELETE FROM sample_minute WHERE file=? AND id=?", src.path, id); err != nil {
+				return err
+			}
 			res, err := tx.Exec("DELETE FROM samples WHERE file=? AND id=? AND agent='openclaw'", src.path, id)
 			if err != nil {
 				return err
@@ -294,6 +301,11 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 			return err
 		}
 		changed = changed || n != 0
+		noted, err := noteSampleMinute(tx, src.path, x)
+		if err != nil {
+			return err
+		}
+		changed = changed || noted
 		if !wantEvidence {
 			return nil
 		}
@@ -476,6 +488,10 @@ func (s *Store) scan() error {
 		if e != nil {
 			return e
 		}
+		if _, e = tx.Exec("DELETE FROM sample_minute WHERE file=? AND id IN (SELECT id FROM samples WHERE file=? AND agent != 'openclaw')", path, path); e != nil {
+			tx.Rollback()
+			return e
+		}
 		removed, deleteErr := tx.Exec("DELETE FROM samples WHERE file=? AND agent != 'openclaw'", path)
 		e = deleteErr
 		if e == nil {
@@ -571,6 +587,12 @@ func (s *Store) scan() error {
 		snap.Buckets, snap.Quotas, snap.PartialSources = b, quotas, len(failures)
 		return nil
 	}); e != nil {
+		return e
+	}
+	if e = s.observeQuotas(); e != nil {
+		return e
+	}
+	if e = s.projectHistory(); e != nil {
 		return e
 	}
 	if e = s.writeReport(); e != nil {

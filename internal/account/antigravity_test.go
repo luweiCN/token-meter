@@ -36,7 +36,7 @@ func TestAntigravityQuotaBucketsAndGrouping(t *testing.T) {
 	if result.DisplayName != "AGY" || result.Status != "ok" || len(result.Groups) != 4 {
 		t.Fatal(result)
 	}
-	if result.Groups[0].Title != "Gemini" || result.Groups[1].Title != "Claude/GPT" || result.Groups[2].Title != "Gemini Argon WTU" {
+	if result.Groups[0].Title != "Antigravity" || result.Groups[1].Title != "Claude/GPT" || result.Groups[2].Title != "Gemini Argon WTU" {
 		t.Fatal(result.Groups)
 	}
 	small := result.Groups[0].Items[0]

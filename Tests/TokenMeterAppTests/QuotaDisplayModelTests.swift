@@ -51,6 +51,25 @@ final class QuotaDisplayModelTests: XCTestCase {
         }
     }
 
+    func testGrokBillingHidesZeroRowsAndKeepsRealAmountsOnOneLine() {
+        func money(_ id: String, _ label: String, used: String?, total: String? = nil, remaining: String? = nil) -> UsageMetric {
+            UsageMetric(id: id, label: label, kind: id == "prepaid" ? .balance : .quota, usedPercent: nil,
+                        remainingPercent: nil, resetText: nil, status: .ok, detail: nil,
+                        usedAmount: used, remainingAmount: remaining, totalAmount: total, unit: "USD")
+        }
+        let card = QuotaDisplayModel(snapshot: .init(
+            providerId: "grok", displayName: "Grok Build", status: .ok, fetchedAt: Date(),
+            summary: nil, message: nil,
+            groups: [.init(id: "grok-billing", title: "账户资金", subtitle: nil, items: [
+                money("included", "套餐预算", used: "0.00", total: "0.00"),
+                money("ondemand", "按量花费", used: "2.50", total: "150.00"),
+                money("prepaid", "预付余额", used: nil, remaining: "0.00")
+            ])]
+        ))
+        XCTAssertEqual(card.creditDetails.map(\.label), ["按量花费"])
+        XCTAssertEqual(card.creditDetails.map(\.value), ["已用 2.50 USD · 总额 150.00 USD"])
+    }
+
     func testAmountRowsDoNotRepeatAVisibleWalletOrInventUnreportedAmounts() {
         let wallet = UsageMetric(id: "prepaid", label: "账户余额", kind: .balance, usedPercent: nil, remainingPercent: nil,
             resetText: nil, status: .ok, detail: nil, remainingAmount: "12.500", unit: "credits")

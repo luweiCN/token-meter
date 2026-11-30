@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SettingsSnapshot } from '../api.js';
 import { settingsStore } from '../stores/settingsStore.js';
-import { MenubarAppearance, elementLocks, stylePatch } from './MenubarAppearance.js';
+import { MenubarAppearance, elementLocks, previewStateFromSettings, stylePatch } from './MenubarAppearance.js';
 
 function snapshotWith(partial?: Partial<SettingsSnapshot['menubarAppearance']>): SettingsSnapshot {
   return {
@@ -50,22 +50,26 @@ describe('MenubarAppearance', () => {
   async function mount(partial?: Partial<SettingsSnapshot['menubarAppearance']>) {
     (window.tokenMeter.settings.get as ReturnType<typeof vi.fn>).mockResolvedValue(snapshotWith(partial));
     await settingsStore.load();
-    return render(<MenubarAppearance onBack={() => {}} />);
+    return render(<MenubarAppearance />);
   }
 
   it('gallery click applies style patch with side effects', async () => {
-    const spy = vi
-      .spyOn(settingsStore, 'applyPatch')
-      .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
     await mount();
+    const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
 
+    fireEvent.click(screen.getByText('样式', { selector: 'summary' }));
     fireEvent.click(screen.getByRole('button', { name: /纯数字/ }));
-    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ menubarStyle: 'digits', menubarShowGlyph: false }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ menubarStyle: 'digits', menubarShowGlyph: false }),
+      3
+    ));
 
+    await waitFor(() => expect(document.querySelector('fieldset')?.disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: /双层堆叠/ }));
-    expect(spy).toHaveBeenCalledWith(
-      expect.objectContaining({ menubarStyle: 'deck2', menubarShowNumber: true, menubarShowGlyph: false })
-    );
+    await waitFor(() => expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ menubarStyle: 'deck2', menubarShowNumber: true, menubarShowGlyph: false }),
+      3
+    ));
   });
 
   it('locks element switches per style', async () => {
@@ -77,14 +81,13 @@ describe('MenubarAppearance', () => {
   });
 
   it('can enable the peak-hours panel while the menu bar badge is hidden', async () => {
-    const patch = vi.spyOn(settingsStore, 'applyPatch')
-      .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
     await mount({ showPeakBadge: false, showPeakSection: false });
+    const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
 
     const section = screen.getByRole('button', { name: '在菜单栏弹窗中显示峰谷时段' });
     expect(section.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(section);
-    expect(patch).toHaveBeenCalledWith({ menubarShowPeakSection: true });
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ menubarShowPeakSection: true }, 3));
     expect(screen.getByRole('button', { name: '在顶部菜单栏显示峰/谷标识' }).getAttribute('aria-pressed'))
       .toBe('false');
   });
@@ -96,67 +99,46 @@ describe('MenubarAppearance', () => {
     expect(screen.getByText('至少保留一个元素')).toBeTruthy();
   });
 
-  it('provider rows patch visibility and windows', async () => {
-    const spy = vi
-      .spyOn(settingsStore, 'applyPatch')
-      .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
-    await mount();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Codex 菜单栏显示' }));
-    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ providerMenubarVisible: { codex: false } }));
-
-    // Codex 行的图形窗口多选：默认全选（5h+7d），点 5h 取消 → 只剩 7d
-    const codexRow = screen.getByRole('button', { name: 'Codex 菜单栏显示' }).closest('tr');
-    expect(codexRow).not.toBeNull();
-    const seg = codexRow?.querySelectorAll('.seg.mini')[0];
-    const shortButton = Array.from(seg?.querySelectorAll('button') ?? []).find((b) => b.textContent === '5h');
-    expect(shortButton).toBeTruthy();
-    fireEvent.click(shortButton as HTMLButtonElement);
-    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ providerGlyphWindows: { codex: ['7d'] } }));
-  });
-
-  it('includes Grok Build as a single 7d window row', async () => {
-    const spy = vi
-      .spyOn(settingsStore, 'applyPatch')
-      .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
-    await mount();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Grok Build 菜单栏显示' }));
-    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ providerMenubarVisible: { grok: false } }));
-
-    const grokRow = screen.getByRole('button', { name: 'Grok Build 菜单栏显示' }).closest('tr');
-    expect(grokRow).not.toBeNull();
-    const labels = Array.from(grokRow?.querySelectorAll('.seg.mini')[0]?.querySelectorAll('button') ?? [])
-      .map((button) => button.textContent);
-    expect(labels).toEqual(['7d']);
-  });
-
-  it('includes Command Code with 5h, 7d, and 30d windows', async () => {
-    const spy = vi
-      .spyOn(settingsStore, 'applyPatch')
-      .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
-    await mount();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Command Code 菜单栏显示' }));
-    expect(spy).toHaveBeenCalledWith(
-      expect.objectContaining({ providerMenubarVisible: { 'command-code': false } })
-    );
-
-    const row = screen.getByRole('button', { name: 'Command Code 菜单栏显示' }).closest('tr');
-    expect(row).not.toBeNull();
-    const labels = Array.from(row?.querySelectorAll('.seg.mini')[0]?.querySelectorAll('button') ?? [])
-      .map((button) => button.textContent);
-    expect(labels).toEqual(['5h', '7d', '30d']);
-  });
-
   it('window order segment patches menubarWindowOrder', async () => {
     const spy = vi
       .spyOn(settingsStore, 'applyPatch')
       .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
     await mount();
 
-    fireEvent.click(screen.getByRole('button', { name: '5h 在前' }));
+    fireEvent.click(screen.getByRole('button', { name: '5 小时在前' }));
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({ menubarWindowOrder: 'shortFirst' }));
+  });
+
+  it('toggles per-provider visibility and window selections inline beneath the preview', async () => {
+    await mount();
+    const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Codex 菜单栏显示' }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ providerMenubarVisible: { codex: false } }, 3));
+
+    await waitFor(() => expect(document.querySelector('fieldset')?.disabled).toBe(false));
+    const glyphGroup = screen.getByRole('group', { name: 'Codex 图形窗口' });
+    fireEvent.click(glyphGroup.querySelector('button')!);
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ providerGlyphWindows: { codex: ['7d'] } }, 3));
+  });
+
+  it('links Antigravity visibility and windows into the live menubar preview', () => {
+    const snap = snapshotWith();
+    snap.providerOverrides.push({
+      providerId: 'antigravity',
+      enabled: true,
+      showInMenuBar: false,
+      menubarGlyphWindows: ['5h'],
+      menubarNumberWindows: ['7d']
+    });
+    const state = previewStateFromSettings(snap);
+    const agy = state.providers.find((item) => item.id === 'antigravity');
+    expect(agy).toEqual(expect.objectContaining({
+      id: 'antigravity',
+      visible: false,
+      glyphWindows: ['5h'],
+      numberWindows: ['7d']
+    }));
   });
 });
 

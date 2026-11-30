@@ -75,14 +75,14 @@ func grokBillingJSON(data []byte, p Provider) (Snapshot, error) {
 	if percentFromBudget {
 		window := &s.Groups[0].Items[0]
 		window.UsedAmount, window.TotalAmount, window.Unit = grokUSD(used), grokUSD(cap), "USD"
-	} else if used != nil || cap != nil {
+	} else if grokShown(used) || grokShown(cap) {
 		// The published percentage can describe a weekly pool while monthlyLimit describes money.
 		amounts.Items = append(amounts.Items, grokSpend(p.ID+"-included", "套餐预算", used, cap))
 	}
-	if onDemandUsed != nil || onDemandCap != nil {
+	if grokShown(onDemandUsed) || grokShown(onDemandCap) {
 		amounts.Items = append(amounts.Items, grokSpend(p.ID+"-on-demand", "按量花费", onDemandUsed, onDemandCap))
 	}
-	if prepaid != nil {
+	if grokShown(prepaid) {
 		balance := grokUSD(prepaid)
 		amounts.Items = append(amounts.Items, Metric{ID: p.ID + "-prepaid", Label: "预付余额", Kind: "balance", Status: "ok",
 			RemainingAmount: balance, Unit: "USD", Detail: "$" + balance})
@@ -132,13 +132,37 @@ func grokUSD(cents *int64) string {
 	return fmt.Sprintf("%d.%02d", *cents/100, *cents%100)
 }
 
+// proto3 的空 Cent 会解成 0。0 不是一笔可展示的资金。
+func grokShown(cents *int64) bool {
+	return cents != nil && *cents > 0
+}
+
 func grokSpend(id, label string, used, cap *int64) Metric {
-	m := Metric{ID: id, Label: label, Kind: "quota", Status: "ok", UsedAmount: grokUSD(used), TotalAmount: grokUSD(cap), Unit: "USD"}
+	m := Metric{ID: id, Label: label, Kind: "quota", Status: "ok", Unit: "USD"}
+	if grokShown(used) {
+		m.UsedAmount = grokUSD(used)
+	}
+	if grokShown(cap) {
+		m.TotalAmount = grokUSD(cap)
+	}
+	// 2^53 是「没有上限」的哨兵，不能当成一条额度百分比。
+	if grokShown(cap) && *cap < 1<<52 {
+		spent := int64(0)
+		if used != nil && *used > 0 {
+			spent = *used
+		}
+		pct := math.Round(float64(spent)/float64(*cap)*1000) / 10
+		if pct > 100 {
+			pct = 100
+		}
+		left := 100 - pct
+		m.UsedPercent, m.RemainingPercent = &pct, &left
+	}
 	var description []string
-	if used != nil {
+	if m.UsedAmount != "" {
 		description = append(description, "已用 $"+m.UsedAmount)
 	}
-	if cap != nil {
+	if m.TotalAmount != "" {
 		description = append(description, "上限 $"+m.TotalAmount)
 	}
 	m.Detail = strings.Join(description, " · ")

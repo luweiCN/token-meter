@@ -37,12 +37,9 @@
 - **总览**：累计 / 当月 / 本周 / 今日 KPI、实时会话卡（hooks 秒级状态）、用量趋势直方图、全年活跃度热力图
 - **项目**：按工作目录聚合，花费火花线与模型分布
 - **会话**：主会话列表（子代理自动归并），活跃趋势与统计卡跟随筛选，下钻子代理任务明细
-- **模型**：按模型聚合的 token / 成本排行，Top 6 模型用量趋势
-- **设置**：agent 本地数据源开关、供应商额度接入、菜单栏外观实时预览
-
-| 设置 | 菜单栏外观定制 |
-|---|---|
-| ![设置](docs/screenshots/settings.png) | ![菜单栏外观](docs/screenshots/menubar-appearance.png) |
+- **模型**：按模型聚合的 token / 成本排行，可展开看各设备；用量趋势仍是本机
+- **额度报告**按供应商展示剩余比例、当前可用和整窗的 API 等值、Token，以及积分折合用量。Token 方案支持按模型分配预算或填写固定用量，选中后同时试算各窗口和积分。点击「估算依据」可分页核对用量分段，从「管理供应商」配置接入、设备账号与菜单栏窗口。
+- **设置**包含 Coding Agent、会话数据库、菜单栏外观、主窗口和额度通知。每个 Agent 的扫描目录与错误在自己的详情中。
 
 ## 支持的数据源
 
@@ -69,7 +66,7 @@
 |---|---|
 | Claude Code | 钥匙串（本机登录态） |
 | Codex | `~/.codex/auth.json` |
-| Antigravity（AGY） | 在设置中开启后，用已登录的 CLI 自动查询额度。展开可查看 Gemini、Claude/GPT 和模型专属窗口。[使用与额度规则](docs/antigravity-quota.md) |
+| Antigravity（AGY） | 在设置中开启后，用已登录的 CLI 自动查询额度。展开可查看 Antigravity、Claude/GPT 和模型专属窗口。[使用与额度规则](docs/antigravity-quota.md) |
 | 智谱 GLM | 应用内填写（存钥匙串）或 `ZHIPU_API_KEY` |
 | OpenCode Go | 在设置中登录 OpenCode 账户，或使用 Go API Key |
 | Command Code | 应用内填写 Studio API Key（存钥匙串）、`COMMAND_CODE_API_KEY` 或 `~/.commandcode/auth.json`；无需安装 CLI |
@@ -99,7 +96,7 @@ cd token-meter
 ./scripts/install-app.sh
 ```
 
-脚本会完成 release 构建、安装到 `/Applications/TokenMeter.app` 并注册登录自启。首次启动后在 设置 → Coding Agent 集成 里打开你在用的 agent 即可。
+脚本会完成 release 构建、安装到 `/Applications/TokenMeter.app` 并注册登录自启。首次启动后在 「设置 → Coding Agent」中打开正在使用的 Agent 即可。
 
 开发模式（renderer 热更新）：
 
