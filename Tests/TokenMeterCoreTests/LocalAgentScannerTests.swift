@@ -1373,6 +1373,65 @@ final class LocalAgentScannerTests: XCTestCase {
         XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 440)
     }
 
+    func testAntigravitySameUUIDPartiallyOverlappingRootsDeduplicateWithoutDroppingResponses() async throws {
+        let home = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cliDir = home.appendingPathComponent(".gemini/antigravity-cli/conversations", isDirectory: true)
+        let appDir = home.appendingPathComponent(".gemini/antigravity/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: cliDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+
+        func writeSessionDB(at url: URL, rows: [(idx: Int, stepHex: String, genHex: String)]) throws {
+            let source = try SQLiteDatabase(path: url.path)
+            try source.execute("CREATE TABLE IF NOT EXISTS gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB)")
+            for row in rows {
+                try source.execute("INSERT OR REPLACE INTO steps VALUES(\(row.idx),15,X'\(row.stepHex)')")
+                try source.execute("INSERT OR REPLACE INTO gen_metadata VALUES(\(row.idx),X'\(row.genHex)')")
+            }
+            try source.close()
+        }
+
+        // Same response id "a" (220 tokens: in=100, out=40, cache_read=80) plus unique responses "b" (220) and "c" (220).
+        let sharedStep = "0a060880e2cfaa064a035a0161"
+        let sharedGen = "0a1d221008e807106418282850480a501e5a01619a010867656d696e692d78"
+        let cliOnlyStep = "0a060880e2cfaa064a035a0162"
+        let cliOnlyGen = "0a1d221008e807106418282850480a501e5a01629a010867656d696e692d78"
+        let appOnlyStep = "0a060880e2cfaa064a035a0163"
+        let appOnlyGen = "0a1d221008e807106418282850480a501e5a01639a010867656d696e692d78"
+
+        let sharedUUID = UUID().uuidString + ".db"
+        let cliFile = cliDir.appendingPathComponent(sharedUUID)
+        let appFile = appDir.appendingPathComponent(sharedUUID)
+        try writeSessionDB(at: cliFile, rows: [(0, sharedStep, sharedGen), (1, cliOnlyStep, cliOnlyGen)])
+        try writeSessionDB(at: appFile, rows: [(0, sharedStep, sharedGen), (1, appOnlyStep, appOnlyGen)])
+
+        let database = try SQLiteDatabase(path: ":memory:")
+        try TokenMeterDatabaseMigrator.migrate(database)
+        try LocalAgentScanner.seedDefaultScanRoots(database: database, homeDirectory: home, environment: [:])
+        let scanner = LocalAgentScanner(database: database)
+        let rootIDs = try database.query(
+            "SELECT id FROM scan_roots WHERE kind = ? ORDER BY id",
+            [.text(SourceKind.antigravitySQLite.rawValue)]
+        ).compactMap { $0.int("id") }
+        XCTAssertEqual(rootIDs.count, 2)
+        for id in rootIDs {
+            try await scanner.scanRoot(id: id)
+        }
+
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM agent_sessions"), 1)
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM usage_events"), 3)
+        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 660)
+
+        // Append a new CLI-only response "d" and rescan CLI root; desktop-only "c" must remain intact.
+        let cliExtraStep = "0a060880e2cfaa064a035a0164"
+        let cliExtraGen = "0a1d221008e807106418282850480a501e5a01649a010867656d696e692d78"
+        try writeSessionDB(at: cliFile, rows: [(2, cliExtraStep, cliExtraGen)])
+        try await scanner.scanRoot(id: rootIDs[0])
+
+        XCTAssertEqual(try scalarInt(database, "SELECT count(*) AS value FROM usage_events"), 4)
+        XCTAssertEqual(try scalarInt(database, "SELECT coalesce(sum(tokens_total),0) AS value FROM usage_events"), 880)
+    }
+
     func testGeminiScansBothChatFormatsWithCacheReasoningAndRepeatedMessages() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let chats = root.appendingPathComponent("project/chats")

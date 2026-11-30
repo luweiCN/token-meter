@@ -1,6 +1,7 @@
 package windowusage
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -420,5 +421,118 @@ func TestCreditValuationTrimsMidRunRateChange(t *testing.T) {
 	balance := Assign(start.Add(2*time.Hour), readings, usage, usage, nil)[0].Balances[0]
 	if balance.Valuation == nil || *balance.Valuation.StepCostMicros != 3_000_000 || len(balance.Valuation.Samples) != 3 {
 		t.Fatalf("credit valuation did not trim mid-run rate change: %+v", balance.Valuation)
+	}
+}
+
+func TestFiveValidObservationsStopLookbackEvenWithMostlyTokenOnly(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	period := 7 * 24 * time.Hour
+	var readings []Reading
+	var usage []Usage
+	// Older cycle has 8 priced observations @ $10/5%.
+	appendCycleSlices(&readings, &usage, "codex", "7d", start, period, 8, 10_000_000, 10_000)
+
+	// New cycle has 5 independent valid observations: 1 priced ($10/5%) + 4 token-only (unpriced).
+	cur := start.Add(period)
+	reset := cur.Add(period)
+	readings = append(readings, percentReading("codex", "a", "h1", "7d", "7d", cur, 0, 100, reset, period))
+	for i := 1; i <= 5; i++ {
+		at := cur.Add(time.Duration(i) * 10 * time.Minute)
+		used := float64(i * percentStep)
+		readings = append(readings, percentReading("codex", "a", "h1", "7d", "7d", at, used, 100-used, reset, period))
+		u := Usage{Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5", Start: at.Add(-5 * time.Minute), Tokens: 12_000}
+		if i == 1 {
+			u.CostMicros = 12_000_000
+		} else {
+			u.UnknownCost = 1
+		}
+		usage = append(usage, u)
+	}
+	window := openWindow(t, Current(cur.Add(2*time.Hour), readings, usage, usage), "codex", "7d")
+	if window.Valuation == nil || len(window.Valuation.Samples) != 5 {
+		t.Fatalf("5 valid observations must stop lookback and not pull back 8 older slices: %+v", window.Valuation)
+	}
+	for _, sample := range window.Valuation.Samples {
+		if sample.Historical {
+			t.Fatalf("historical sample leaked past 5 independent observations: %+v", window.Valuation.Samples)
+		}
+	}
+}
+
+func TestTrailingRegimeShiftAcceptsValidThresholdWithoutWithinRegime(t *testing.T) {
+	// Prefix [10, 10, 10], trailing [20, 100, 100, 10]: 3/4 >= 2x of 10, cut value 20 >= 2x of 10.
+	start := time.Unix(1_800_000_000, 0).UTC()
+	period := 7 * 24 * time.Hour
+	reset := start.Add(period)
+	costs := []int64{10_000_000, 10_000_000, 10_000_000, 20_000_000, 100_000_000, 100_000_000, 10_000_000}
+
+	// Percentage window test.
+	var readings []Reading
+	var usage []Usage
+	readings = append(readings, percentReading("codex", "a", "h1", "7d", "7d", start, 0, 100, reset, period))
+	for i, cost := range costs {
+		at := start.Add(time.Duration(i+1) * 10 * time.Minute)
+		used := float64((i + 1) * percentStep)
+		readings = append(readings, percentReading("codex", "a", "h1", "7d", "7d", at, used, 100-used, reset, period))
+		usage = append(usage, Usage{
+			Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5",
+			Start: at.Add(-5 * time.Minute), CostMicros: cost, Tokens: cost / 1_000,
+		})
+	}
+	window := openWindow(t, Current(start.Add(3*time.Hour), readings, usage, usage), "codex", "7d")
+	if window.Valuation == nil || len(window.Valuation.Samples) != 4 || *window.Valuation.StepCostMicros != 60_000_000 {
+		t.Fatalf("percentage trailing regime shift rejected valid cut: %+v", window.Valuation)
+	}
+
+	// Credit balance test.
+	var cReadings []Reading
+	var cUsage []Usage
+	cReadings = append(cReadings, Reading{
+		Provider: "qoder", Device: "mac", AccountHash: "login", WindowID: "credits",
+		Label: "积分", At: start, Balance: "1000", BalanceUnit: "Credits",
+	})
+	for i, cost := range costs {
+		at := start.Add(time.Duration(i+1) * 10 * time.Minute)
+		bal := 1000 - (i+1)*10
+		cReadings = append(cReadings, Reading{
+			Provider: "qoder", Device: "mac", AccountHash: "login", WindowID: "credits",
+			Label: "积分", At: at, Balance: strconv.Itoa(bal), BalanceUnit: "Credits",
+		})
+		cUsage = append(cUsage, Usage{
+			Provider: "qoder", Device: "mac", AccountHash: "login",
+			Start: at.Add(-5 * time.Minute), CostMicros: cost, Tokens: cost / 1_000,
+		})
+	}
+	balance := Assign(start.Add(3*time.Hour), cReadings, cUsage, cUsage, nil)[0].Balances[0]
+	if balance.Valuation == nil || len(balance.Valuation.Samples) != 4 || *balance.Valuation.StepCostMicros != 60_000_000 {
+		t.Fatalf("credit trailing regime shift rejected valid cut: %+v", balance.Valuation)
+	}
+}
+
+func TestLookbackCutoffFiltersSamplesOlderThan21DaysInKeptCycle(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	oldSampleStart := now.Add(-26 * 24 * time.Hour)
+	oldSampleEnd := oldSampleStart.Add(10 * time.Minute)
+	recentZeroDelta := now.Add(-2 * time.Hour)
+	curStart := now.Add(-1 * time.Hour)
+	oldReset := now.Add(-1 * time.Hour)
+	curReset := now.Add(29 * 24 * time.Hour)
+
+	// Old cycle has a 26-day-old sample ($10/5%) AND a recent zero-delta reading keeping the segment within 21d.
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "monthly", "月度", oldSampleStart, 0, 100, oldReset, 0),
+		percentReading("codex", "a", "h1", "monthly", "月度", oldSampleEnd, 5, 95, oldReset, 0),
+		percentReading("codex", "a", "h1", "monthly", "月度", recentZeroDelta, 5, 95, oldReset, 0),
+		// Current cycle has 1 fresh sample ($12/5%).
+		percentReading("codex", "a", "h1", "monthly", "月度", curStart, 0, 100, curReset, 0),
+		percentReading("codex", "a", "h1", "monthly", "月度", now.Add(-30*time.Minute), 5, 95, curReset, 0),
+	}
+	usage := []Usage{
+		{Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5", Start: oldSampleStart.Add(5 * time.Minute), CostMicros: 10_000_000, Tokens: 10_000},
+		{Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5", Start: curStart.Add(15 * time.Minute), CostMicros: 12_000_000, Tokens: 12_000},
+	}
+	window := openWindow(t, Current(now, readings, usage, usage), "codex", "monthly")
+	if window.Valuation == nil || len(window.Valuation.Samples) != 1 || *window.Valuation.FullCostMicros != 240_000_000 {
+		t.Fatalf("26-day-old sample leaked into valuation via recent zero-delta reading: %+v", window.Valuation)
 	}
 }

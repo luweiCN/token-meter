@@ -648,6 +648,87 @@ func TestAssignLabelOverridesTheLoginAndKeepsOtherLogins(t *testing.T) {
 	}
 }
 
+func TestAssignDoesNotMergeDistinctOfficialHashesWithSameManualLabel(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5h", now, 10, 90, reset, time.Hour),
+		percentReading("codex", "b", "h2", "5h", "5h", now, 50, 50, reset, time.Hour),
+	}
+	readings[0].Email = "first@example.com"
+	readings[1].Email = "second@example.com"
+	usage := []Usage{
+		{Provider: "codex", Device: "a", Name: "Mac", AccountHash: "h1", Start: bucketTime(now), Tokens: 100},
+		{Provider: "codex", Device: "b", Name: "Linux", AccountHash: "h2", Start: bucketTime(now), Tokens: 200},
+	}
+	labels := map[string]string{"codex\x00a": "工作", "codex\x00b": "工作"}
+	accounts := Assign(now, readings, usage, usage, labels)
+	if len(accounts) != 2 {
+		t.Fatalf("distinct official hashes must stay separate despite matching manual alias: %+v", accounts)
+	}
+	first := findAccount(accounts, func(a Account) bool { return a.Hash == "h1" })
+	second := findAccount(accounts, func(a Account) bool { return a.Hash == "h2" })
+	if first.Tokens != 100 || second.Tokens != 200 {
+		t.Fatalf("unexpected account split: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestLateOldCycleReadingDoesNotOverwriteEarlyResetWindow(t *testing.T) {
+	start := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	duration := 5 * time.Hour
+	oldReset := start.Add(5 * time.Hour)
+	newReset := start.Add(6*time.Hour + 18*time.Minute)
+
+	// Subcase A: Device b appears for the first time with a stale 05:00 reset after device a opened 06:18 reset.
+	readingsA := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5h", start.Add(time.Hour+18*time.Minute), 0, 100, newReset, duration),
+		percentReading("codex", "b", "h1", "5h", "5h", start.Add(time.Hour+20*time.Minute), 40, 60, oldReset, duration),
+	}
+	openA := openWindow(t, Current(start.Add(time.Hour+25*time.Minute), readingsA, nil, nil), "codex", "5h")
+	if openA.OfficialUsed == nil || *openA.OfficialUsed != 0 || !openA.ResetAt.Equal(newReset) {
+		t.Fatalf("late first-seen old-cycle reading overwrote early-reset open window: %+v", openA)
+	}
+
+	// Subcase B: Device b lags one cycle behind (00:00 -> 05:00) while device a already moved to 06:18.
+	olderReset := start
+	readingsB := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5h", start.Add(-10*time.Minute), 80, 20, olderReset, duration),
+		percentReading("codex", "b", "h1", "5h", "5h", start.Add(-9*time.Minute), 82, 18, olderReset, duration),
+		percentReading("codex", "a", "h1", "5h", "5h", start.Add(time.Hour+18*time.Minute), 0, 100, newReset, duration),
+		percentReading("codex", "b", "h1", "5h", "5h", start.Add(time.Hour+20*time.Minute), 40, 60, oldReset, duration),
+	}
+	openB := openWindow(t, Current(start.Add(time.Hour+25*time.Minute), readingsB, nil, nil), "codex", "5h")
+	if openB.OfficialUsed == nil || *openB.OfficialUsed != 0 || !openB.ResetAt.Equal(newReset) {
+		t.Fatalf("lagging device old-cycle reading overwrote early-reset open window: %+v", openB)
+	}
+
+	// Subcase C: Duration mismatch across devices must not merge into the same segment.
+	readingsC := []Reading{
+		percentReading("codex", "a", "h1", "5h", "5h", start.Add(time.Hour), 10, 90, oldReset, 5*time.Hour),
+		percentReading("codex", "b", "h1", "5h", "5h", start.Add(time.Hour+time.Minute), 20, 80, oldReset, 7*24*time.Hour),
+	}
+	windowsC := Project(start.Add(time.Hour+2*time.Minute), readingsC, nil, nil)[0].Windows
+	if len(windowsC) != 2 {
+		t.Fatalf("different window durations merged into one segment: %+v", windowsC)
+	}
+}
+
+func TestAntigravityExactTenPointFloatDropOpensNewWindow(t *testing.T) {
+	start := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	duration := 5 * time.Hour
+	reset := start.Add(duration)
+	usedBefore := (1 - 0.896) * 100
+	usedAfter := (1 - 0.996) * 100
+	readings := []Reading{
+		percentReading("antigravity", "a", "h1", "gemini-5h", "5 小时", start, usedBefore, 89.6, reset, duration),
+		percentReading("antigravity", "a", "h1", "gemini-5h", "5 小时", start.Add(5*time.Minute), usedAfter, 99.6, reset, duration),
+	}
+	windows := Project(start.Add(10*time.Minute), readings, nil, nil)[0].Windows
+	if len(windows) != 2 {
+		t.Fatalf("0.896 -> 0.996 exact 10-point drop failed to open a new window (diff=%.17g): %+v", usedBefore-usedAfter, windows)
+	}
+}
+
 func testSliceWorth(readings []Reading, usage []Usage) (median, mean *int64, n int) {
 	costs := costsInSamples(percentageSamples(readings, usage))
 	if costs.count == 0 {

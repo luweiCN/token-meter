@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS fine_usage(
   device TEXT NOT NULL, start INTEGER NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
   account_hash TEXT NOT NULL DEFAULT '', source TEXT NOT NULL,
   input INTEGER NOT NULL, output INTEGER NOT NULL, hit INTEGER NOT NULL, written INTEGER NOT NULL,
-  cost INTEGER NOT NULL, events INTEGER NOT NULL, daily INTEGER NOT NULL DEFAULT 0,
+  cost INTEGER NOT NULL, unknown_cost INTEGER NOT NULL DEFAULT 0, events INTEGER NOT NULL, daily INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(device, start, agent, model, account_hash, source));
 CREATE TABLE IF NOT EXISTS quota_read(
   provider TEXT NOT NULL, account_hash TEXT NOT NULL DEFAULT '', alias TEXT NOT NULL DEFAULT '',
@@ -42,12 +43,23 @@ CREATE TABLE IF NOT EXISTS quota_read(
   balance TEXT NOT NULL DEFAULT '', balance_unit TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(provider, device, window_id, observed));
 CREATE TABLE IF NOT EXISTS account_identity(
-  provider TEXT NOT NULL, account_hash TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', observed INTEGER NOT NULL,
-  PRIMARY KEY(provider, account_hash, observed));
+  provider TEXT NOT NULL, device TEXT NOT NULL DEFAULT '', account_hash TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', observed INTEGER NOT NULL,
+  PRIMARY KEY(provider, device, account_hash, observed));
 CREATE TABLE IF NOT EXISTS history_log(
   seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL);
 INSERT OR IGNORE INTO settings(k,v) VALUES('history.epoch', strftime('%s','now'));
-PRAGMA user_version=3;`
+PRAGMA user_version=4;`
+
+const historySchemaV4 = `
+ALTER TABLE fine_usage ADD COLUMN unknown_cost INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE account_identity RENAME TO account_identity_v3;
+CREATE TABLE account_identity(
+  provider TEXT NOT NULL, device TEXT NOT NULL DEFAULT '', account_hash TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', observed INTEGER NOT NULL,
+  PRIMARY KEY(provider, device, account_hash, observed));
+INSERT OR IGNORE INTO account_identity(provider, device, account_hash, email, observed)
+  SELECT provider, '', account_hash, email, observed FROM account_identity_v3;
+DROP TABLE account_identity_v3;
+PRAGMA user_version=4;`
 
 type historyBatch struct {
 	Protocol int         `json:"protocol"`
@@ -73,6 +85,7 @@ type historyFine struct {
 	CacheRead   int64  `json:"cacheRead"`
 	CacheWrite  int64  `json:"cacheWrite"`
 	CostMicros  int64  `json:"costMicros"`
+	UnknownCost int64  `json:"unknownCost,omitempty"`
 	Events      int64  `json:"events"`
 	Daily       bool   `json:"daily,omitempty"`
 }
@@ -95,6 +108,7 @@ type historyQuota struct {
 
 type historyIdentity struct {
 	Provider string `json:"provider"`
+	Device   string `json:"device,omitempty"`
 	Hash     string `json:"hash"`
 	Email    string `json:"email,omitempty"`
 	Observed int64  `json:"observed"`
@@ -231,7 +245,7 @@ func (s *Store) recordQuotaSnapshots(snaps []account.Snapshot) error {
 		return err
 	}
 	defer tx.Rollback()
-	hashes, err := loadIdentityTimeline(tx)
+	hashes, err := loadDeviceIdentityTimeline(tx, s.id)
 	if err != nil {
 		return err
 	}
@@ -257,11 +271,14 @@ func (s *Store) recordQuotaSnapshots(snaps []account.Snapshot) error {
 					Provider: snap.ProviderID, AccountHash: hash, Alias: alias, Device: s.id,
 					WindowID: metric.ID, Label: quotaLabel(snap, group, metric), Observed: observed.Unix(),
 				}
-				if metric.UsedPercent != nil || metric.RemainingPercent != nil {
+				hasPercent := metric.UsedPercent != nil || metric.RemainingPercent != nil
+				if hasPercent {
 					row.Used, row.Remaining = metric.UsedPercent, metric.RemainingPercent
-				} else if amount := firstAmount(metric.RemainingAmount, metric.UsedAmount, metric.TotalAmount); amount != "" {
-					row.Balance, row.BalanceUnit = amount, metric.Unit
-				} else {
+				}
+				if balance, unit := metricBalance(metric, hasPercent); balance != "" {
+					row.Balance, row.BalanceUnit = balance, unit
+				}
+				if !hasPercent && row.Balance == "" {
 					continue
 				}
 				if metric.WindowDurationMinutes != nil && *metric.WindowDurationMinutes > 0 {
@@ -298,6 +315,49 @@ func quotaLabel(snap account.Snapshot, group account.Group, metric account.Metri
 	return metric.Label
 }
 
+func metricBalance(metric account.Metric, hasPercent bool) (string, string) {
+	if hasPercent && !windowusage.IsCreditUnit(metric.Unit) {
+		return "", ""
+	}
+	if metric.RemainingAmount != "" {
+		return metric.RemainingAmount, metric.Unit
+	}
+	if hasPercent {
+		if rem := remainingFromTotal(metric.TotalAmount, metric.UsedAmount); rem != "" {
+			return rem, metric.Unit
+		}
+		if amount := firstAmount(metric.TotalAmount, metric.UsedAmount); amount != "" {
+			return amount, metric.Unit
+		}
+		return "", ""
+	}
+	if amount := firstAmount(metric.UsedAmount, metric.TotalAmount); amount != "" {
+		return amount, metric.Unit
+	}
+	return "", ""
+}
+
+func remainingFromTotal(totalStr, usedStr string) string {
+	if totalStr == "" || usedStr == "" {
+		return ""
+	}
+	total, okTotal := new(big.Rat).SetString(strings.ReplaceAll(strings.TrimSpace(totalStr), ",", ""))
+	used, okUsed := new(big.Rat).SetString(strings.ReplaceAll(strings.TrimSpace(usedStr), ",", ""))
+	if !okTotal || !okUsed {
+		return ""
+	}
+	diff := new(big.Rat).Sub(total, used)
+	if diff.Sign() < 0 {
+		diff.SetInt64(0)
+	}
+	if diff.IsInt() {
+		return diff.Num().String()
+	}
+	text := diff.FloatString(9)
+	text = strings.TrimRight(text, "0")
+	return strings.TrimRight(text, ".")
+}
+
 func firstAmount(values ...string) string {
 	for _, value := range values {
 		if value != "" {
@@ -308,10 +368,16 @@ func firstAmount(values ...string) string {
 }
 
 func insertQuota(tx *sql.Tx, row historyQuota) error {
-	res, err := tx.Exec(`INSERT OR IGNORE INTO quota_read(
+	res, err := tx.Exec(`INSERT INTO quota_read(
 		provider, account_hash, alias, device, window_id, label, observed,
 		used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(provider, device, window_id, observed) DO UPDATE SET
+		account_hash=excluded.account_hash, alias=excluded.alias, label=excluded.label,
+		used_percent=excluded.used_percent, remaining_percent=excluded.remaining_percent,
+		reset_at=excluded.reset_at, duration_sec=excluded.duration_sec,
+		balance=excluded.balance, balance_unit=excluded.balance_unit
+		WHERE account_hash!=excluded.account_hash OR balance!=excluded.balance OR balance_unit!=excluded.balance_unit`,
 		row.Provider, row.AccountHash, row.Alias, row.Device, row.WindowID, row.Label, row.Observed,
 		row.Used, row.Remaining, row.ResetAt, row.Duration, row.Balance, row.BalanceUnit)
 	if err != nil {
@@ -353,9 +419,9 @@ func (s *Store) importIdentityFile() error {
 			if provider == "" || record.At.IsZero() || (record.Hash == "" && record.Email == "") {
 				continue
 			}
-			row := historyIdentity{Provider: provider, Hash: record.Hash, Email: record.Email, Observed: record.At.Unix()}
-			res, err := tx.Exec(`INSERT OR IGNORE INTO account_identity(provider, account_hash, email, observed) VALUES(?,?,?,?)`,
-				row.Provider, row.Hash, row.Email, row.Observed)
+			row := historyIdentity{Provider: provider, Device: s.id, Hash: record.Hash, Email: record.Email, Observed: record.At.Unix()}
+			res, err := tx.Exec(`INSERT OR IGNORE INTO account_identity(provider, device, account_hash, email, observed) VALUES(?,?,?,?,?)`,
+				row.Provider, row.Device, row.Hash, row.Email, row.Observed)
 			if err != nil {
 				return err
 			}
@@ -390,6 +456,13 @@ func (s *Store) projectHistory() error {
 		return err
 	}
 	defer tx.Rollback()
+	localTimeline, err := loadDeviceIdentityTimeline(tx, s.id)
+	if err != nil {
+		return err
+	}
+	if err = reconcileLocalQuotaHashes(tx, s.id, localTimeline); err != nil {
+		return err
+	}
 	current, err := localFine(tx, s.id)
 	if err != nil {
 		return err
@@ -412,6 +485,63 @@ func (s *Store) projectHistory() error {
 	return tx.Commit()
 }
 
+func reconcileLocalQuotaHashes(tx *sql.Tx, deviceID string, timeline map[string][]identityPoint) error {
+	rows, err := tx.Query(`SELECT provider, account_hash, alias, device, window_id, label, observed,
+		used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit
+		FROM quota_read WHERE device=?`, deviceID)
+	if err != nil {
+		return err
+	}
+	var updates []historyQuota
+	for rows.Next() {
+		var row historyQuota
+		var used, remaining sql.NullFloat64
+		var reset, duration sql.NullInt64
+		if err = rows.Scan(&row.Provider, &row.AccountHash, &row.Alias, &row.Device, &row.WindowID, &row.Label, &row.Observed,
+			&used, &remaining, &reset, &duration, &row.Balance, &row.BalanceUnit); err != nil {
+			rows.Close()
+			return err
+		}
+		want := hashAt(timeline, row.Provider, row.Observed, 0)
+		if row.AccountHash == want {
+			continue
+		}
+		row.AccountHash = want
+		if used.Valid {
+			v := used.Float64
+			row.Used = &v
+		}
+		if remaining.Valid {
+			v := remaining.Float64
+			row.Remaining = &v
+		}
+		if reset.Valid {
+			v := reset.Int64
+			row.ResetAt = &v
+		}
+		if duration.Valid {
+			v := duration.Int64
+			row.Duration = &v
+		}
+		updates = append(updates, row)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, row := range updates {
+		if _, err = tx.Exec(`UPDATE quota_read SET account_hash=? WHERE provider=? AND device=? AND window_id=? AND observed=?`,
+			row.AccountHash, row.Provider, row.Device, row.WindowID, row.Observed); err != nil {
+			return err
+		}
+		if err = logHistory(tx, "quota", row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type fineKey struct {
 	start              int64
 	agent, model, hash string
@@ -423,7 +553,7 @@ func (row historyFine) key() fineKey {
 }
 
 func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
-	timeline, err := loadIdentityTimeline(s.db)
+	timeline, err := loadDeviceIdentityTimeline(s.db, s.id)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +578,9 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 		queried, err := local.Query(`SELECT (e.observed_epoch_ms/1000/300)*300,
 			coalesce(nullif(s.provider_id,''), s.source_kind), coalesce(e.model_canonical,''),
 			sum(e.tokens_input), sum(e.tokens_output), sum(e.tokens_cache_read),
-			sum(e.tokens_cache_write_5m+e.tokens_cache_write_1h), sum(coalesce(e.cost_usd_micros,0)), count(*)
+			sum(e.tokens_cache_write_5m+e.tokens_cache_write_1h), sum(coalesce(e.cost_usd_micros,0)),
+			sum(CASE WHEN e.cost_usd_micros IS NULL AND (e.tokens_input+e.tokens_output+e.tokens_cache_read+e.tokens_cache_write_5m+e.tokens_cache_write_1h)>0 THEN 1 ELSE 0 END),
+			count(*)
 			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id
 			WHERE coalesce(nullif(s.provider_id,''), s.source_kind) NOT IN ('openclaw','hermes')
 			GROUP BY 1,2,3`)
@@ -463,11 +595,11 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 	}
 	priority := strings.ReplaceAll(samplePriority, "file", "s.file")
 	queried, err := s.db.Query(`WITH ranked AS (
-		SELECT m.minute AS start, s.agent, s.model, s.input, s.output, s.hit, s.written, s.cost, s.events,
+		SELECT m.minute AS start, s.agent, s.model, s.input, s.output, s.hit, s.written, s.cost, s.unknown_cost, s.events,
 			row_number() OVER (PARTITION BY s.id ORDER BY `+priority+`) AS n
 		FROM sample_minute m JOIN samples s ON s.file=m.file AND s.id=m.id
 		WHERE (?=0 OR s.agent IN ('openclaw','hermes')))
-		SELECT start, agent, model, sum(input), sum(output), sum(hit), sum(written), sum(cost), sum(events)
+		SELECT start, agent, model, sum(input), sum(output), sum(hit), sum(written), sum(cost), sum(unknown_cost), sum(events)
 		FROM ranked WHERE n=1 GROUP BY start, agent, model`, boolArg(cliOnlyPaired))
 	if err != nil {
 		return nil, err
@@ -489,7 +621,7 @@ func scanFine(rows *sql.Rows, source string, add func(historyFine)) error {
 	defer rows.Close()
 	for rows.Next() {
 		var row historyFine
-		if err := rows.Scan(&row.Start, &row.Agent, &row.Model, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.Events); err != nil {
+		if err := rows.Scan(&row.Start, &row.Agent, &row.Model, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
 			return err
 		}
 		row.Source = source
@@ -499,7 +631,7 @@ func scanFine(rows *sql.Rows, source string, add func(historyFine)) error {
 }
 
 func localFine(tx *sql.Tx, deviceID string) (map[fineKey]historyFine, error) {
-	rows, err := tx.Query(`SELECT start, agent, model, account_hash, source, input, output, hit, written, cost, events, daily
+	rows, err := tx.Query(`SELECT start, agent, model, account_hash, source, input, output, hit, written, cost, unknown_cost, events, daily
 		FROM fine_usage WHERE device=?`, deviceID)
 	if err != nil {
 		return nil, err
@@ -509,7 +641,7 @@ func localFine(tx *sql.Tx, deviceID string) (map[fineKey]historyFine, error) {
 	for rows.Next() {
 		var row historyFine
 		var daily int
-		if err = rows.Scan(&row.Start, &row.Agent, &row.Model, &row.AccountHash, &row.Source, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.Events, &daily); err != nil {
+		if err = rows.Scan(&row.Start, &row.Agent, &row.Model, &row.AccountHash, &row.Source, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events, &daily); err != nil {
 			return nil, err
 		}
 		row.Device = deviceID
@@ -524,13 +656,13 @@ func upsertFine(tx *sql.Tx, row historyFine) error {
 	if row.Daily {
 		daily = 1
 	}
-	_, err := tx.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,events,daily)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := tx.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(device,start,agent,model,account_hash,source) DO UPDATE SET
 		input=excluded.input, output=excluded.output, hit=excluded.hit, written=excluded.written,
-		cost=excluded.cost, events=excluded.events, daily=excluded.daily`,
+		cost=excluded.cost, unknown_cost=excluded.unknown_cost, events=excluded.events, daily=excluded.daily`,
 		row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source,
-		row.Input, row.Output, row.CacheRead, row.CacheWrite, row.CostMicros, row.Events, daily)
+		row.Input, row.Output, row.CacheRead, row.CacheWrite, row.CostMicros, row.UnknownCost, row.Events, daily)
 	if err != nil {
 		return err
 	}
@@ -556,26 +688,40 @@ func logHistory(tx *sql.Tx, kind string, body any) error {
 }
 
 type identityPoint struct {
-	hash, email string
-	at          int64
+	device, hash, email string
+	at                  int64
+}
+
+func loadDeviceIdentityTimeline(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, deviceID string) (map[string][]identityPoint, error) {
+	rows, err := q.Query(`SELECT provider, device, account_hash, email, observed FROM account_identity WHERE device=? ORDER BY observed`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return scanIdentityTimeline(rows)
 }
 
 func loadIdentityTimeline(q interface {
 	Query(string, ...any) (*sql.Rows, error)
 }) (map[string][]identityPoint, error) {
-	rows, err := q.Query(`SELECT provider, account_hash, email, observed FROM account_identity ORDER BY observed`)
+	rows, err := q.Query(`SELECT provider, device, account_hash, email, observed FROM account_identity ORDER BY observed`)
 	if err != nil {
 		return nil, err
 	}
+	return scanIdentityTimeline(rows)
+}
+
+func scanIdentityTimeline(rows *sql.Rows) (map[string][]identityPoint, error) {
 	defer rows.Close()
 	out := map[string][]identityPoint{}
 	for rows.Next() {
-		var provider, hash, email string
+		var provider, deviceID, hash, email string
 		var at int64
-		if err = rows.Scan(&provider, &hash, &email, &at); err != nil {
+		if err := rows.Scan(&provider, &deviceID, &hash, &email, &at); err != nil {
 			return nil, err
 		}
-		out[provider] = append(out[provider], identityPoint{hash, email, at})
+		out[provider] = append(out[provider], identityPoint{device: deviceID, hash: hash, email: email, at: at})
 	}
 	return out, rows.Err()
 }
@@ -678,7 +824,7 @@ func (s *Store) applyHistory(ctx context.Context, origin string, batch historyBa
 		if op.Seq <= last {
 			continue
 		}
-		if err = applyHistoryOp(tx, op); err != nil {
+		if err = applyHistoryOp(tx, origin, op); err != nil {
 			return err
 		}
 		last = op.Seq
@@ -703,19 +849,21 @@ func settingTx(tx *sql.Tx, key string) (int64, error) {
 	return strconv.ParseInt(value, 10, 64)
 }
 
-func applyHistoryOp(tx *sql.Tx, op historyOp) error {
+func applyHistoryOp(tx *sql.Tx, origin string, op historyOp) error {
 	switch op.Kind {
 	case "fine":
 		var row historyFine
 		if err := json.Unmarshal(op.Body, &row); err != nil {
 			return err
 		}
+		row.Device = origin
 		return upsertFineUnchecked(tx, row)
 	case "fine-delete":
 		var row historyFine
 		if err := json.Unmarshal(op.Body, &row); err != nil {
 			return err
 		}
+		row.Device = origin
 		_, err := tx.Exec(`DELETE FROM fine_usage WHERE device=? AND start=? AND agent=? AND model=? AND account_hash=? AND source=?`,
 			row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source)
 		return err
@@ -724,10 +872,16 @@ func applyHistoryOp(tx *sql.Tx, op historyOp) error {
 		if err := json.Unmarshal(op.Body, &row); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT OR IGNORE INTO quota_read(
+		row.Device = origin
+		_, err := tx.Exec(`INSERT INTO quota_read(
 			provider, account_hash, alias, device, window_id, label, observed,
 			used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(provider, device, window_id, observed) DO UPDATE SET
+			account_hash=excluded.account_hash, alias=excluded.alias, label=excluded.label,
+			used_percent=excluded.used_percent, remaining_percent=excluded.remaining_percent,
+			reset_at=excluded.reset_at, duration_sec=excluded.duration_sec,
+			balance=excluded.balance, balance_unit=excluded.balance_unit`,
 			row.Provider, row.AccountHash, row.Alias, row.Device, row.WindowID, row.Label, row.Observed,
 			row.Used, row.Remaining, row.ResetAt, row.Duration, row.Balance, row.BalanceUnit)
 		return err
@@ -736,8 +890,9 @@ func applyHistoryOp(tx *sql.Tx, op historyOp) error {
 		if err := json.Unmarshal(op.Body, &row); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT OR IGNORE INTO account_identity(provider, account_hash, email, observed) VALUES(?,?,?,?)`,
-			row.Provider, row.Hash, row.Email, row.Observed)
+		row.Device = origin
+		_, err := tx.Exec(`INSERT OR IGNORE INTO account_identity(provider, device, account_hash, email, observed) VALUES(?,?,?,?,?)`,
+			row.Provider, row.Device, row.Hash, row.Email, row.Observed)
 		return err
 	default:
 		return fmt.Errorf("unknown history record %q", op.Kind)
@@ -749,13 +904,13 @@ func upsertFineUnchecked(tx *sql.Tx, row historyFine) error {
 	if row.Daily {
 		daily = 1
 	}
-	_, err := tx.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,events,daily)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := tx.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(device,start,agent,model,account_hash,source) DO UPDATE SET
 		input=excluded.input, output=excluded.output, hit=excluded.hit, written=excluded.written,
-		cost=excluded.cost, events=excluded.events, daily=excluded.daily`,
+		cost=excluded.cost, unknown_cost=excluded.unknown_cost, events=excluded.events, daily=excluded.daily`,
 		row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source,
-		row.Input, row.Output, row.CacheRead, row.CacheWrite, row.CostMicros, row.Events, daily)
+		row.Input, row.Output, row.CacheRead, row.CacheWrite, row.CostMicros, row.UnknownCost, row.Events, daily)
 	return err
 }
 
@@ -900,10 +1055,16 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		return windowReport{}, err
 	}
 	emails := map[string]string{}
+	localEmails := map[string]string{}
 	for provider, points := range timeline {
 		for _, point := range points {
-			if point.email != "" {
+			if point.email == "" {
+				continue
+			}
+			if point.hash != "" {
 				emails[provider+"\x00"+point.hash] = point.email
+			} else if point.device == s.id {
+				localEmails[provider] = point.email
 			}
 		}
 	}
@@ -932,7 +1093,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			Balance: row.Balance, BalanceUnit: row.BalanceUnit,
 		}
 		if row.AccountHash == "" && row.Device == s.id {
-			reading.Email = emails[row.Provider+"\x00"]
+			reading.Email = localEmails[row.Provider]
 		}
 		if used.Valid {
 			reading.Used = used.Float64
@@ -959,23 +1120,25 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		return windowReport{}, err
 	}
 	rows.Close()
-	fineRows, err := s.db.Query(`SELECT device, start, agent, model, account_hash, input, output, hit, written, cost, events FROM fine_usage WHERE daily=0`)
+	fineRows, err := s.db.Query(`SELECT device, start, agent, model, account_hash, input, output, hit, written, cost, unknown_cost, events FROM fine_usage WHERE daily=0`)
 	if err != nil {
 		return windowReport{}, err
 	}
 	defer fineRows.Close()
 	var segment, totals []windowusage.Usage
-	devicesWithFine := map[string]bool{}
+	type fineCoverKey struct{ device, day, agent, model string }
+	fineCovered := map[fineCoverKey]bool{}
 	deviceID := filter.device
 	if deviceID == "local" {
 		deviceID = s.id
 	}
 	for fineRows.Next() {
 		var row historyFine
-		if err = fineRows.Scan(&row.Device, &row.Start, &row.Agent, &row.Model, &row.AccountHash, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.Events); err != nil {
+		if err = fineRows.Scan(&row.Device, &row.Start, &row.Agent, &row.Model, &row.AccountHash, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
 			return windowReport{}, err
 		}
-		devicesWithFine[row.Device] = true
+		fineDay := time.Unix(row.Start, 0).In(time.Local).Format(time.DateOnly)
+		fineCovered[fineCoverKey{row.Device, fineDay, row.Agent, row.Model}] = true
 		provider := windowusage.ProviderForAgent(row.Agent)
 		if provider == "" {
 			provider = row.Agent
@@ -983,7 +1146,8 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		usage := windowusage.Usage{
 			Provider: provider, Device: row.Device, Name: names[row.Device], AccountHash: row.AccountHash,
 			Alias: aliases[row.Device+"\x00"+provider], Agent: row.Agent, Model: row.Model,
-			Start: time.Unix(row.Start, 0).UTC(), Tokens: row.Input + row.Output + row.CacheRead + row.CacheWrite, CostMicros: row.CostMicros,
+			Start: time.Unix(row.Start, 0).UTC(), Tokens: row.Input + row.Output + row.CacheRead + row.CacheWrite,
+			CostMicros: row.CostMicros, UnknownCost: row.UnknownCost,
 			Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
 		}
 		segment = append(segment, usage)
@@ -996,10 +1160,10 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	}
 	note := ""
 	for device, buckets := range dailyByDevice {
-		if devicesWithFine[device] {
-			continue
-		}
 		for _, bucket := range buckets {
+			if fineCovered[fineCoverKey{device, bucket.Day, bucket.Agent, bucket.Model}] {
+				continue
+			}
 			provider := windowusage.ProviderForAgent(bucket.Agent)
 			if provider == "" {
 				provider = bucket.Agent
@@ -1014,7 +1178,8 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			usage := windowusage.Usage{
 				Provider: provider, Device: device, Name: names[device], Alias: aliases[device+"\x00"+provider],
 				Agent: bucket.Agent, Model: bucket.Model, Start: day, Daily: true,
-				Tokens: bucket.tokens(), CostMicros: bucket.CostMicros,
+				Tokens: bucket.tokens(), CostMicros: bucket.CostMicros, UnknownCost: bucket.UnknownCost,
+				Input: bucket.Input, Output: bucket.Output, CacheRead: bucket.CacheRead, CacheWrite: bucket.CacheWrite,
 			}
 			if !usageMatches(usage, filter, deviceID) {
 				continue

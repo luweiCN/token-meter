@@ -23,7 +23,6 @@ var errAntigravityFormat = errors.New("unsupported Antigravity conversation form
 
 func antigravitySources(home string) ([]source, error) {
 	gemini := filepath.Join(rootDir("GEMINI_CLI_HOME", home), ".gemini")
-	seen := map[string]bool{}
 	var sources []source
 	for _, dir := range []string{"antigravity-cli", "antigravity"} {
 		root := filepath.Join(gemini, dir, "conversations")
@@ -36,8 +35,7 @@ func antigravitySources(home string) ([]source, error) {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if entry.Type().IsRegular() && antigravitySessionDB.MatchString(name) && !seen[name] {
-				seen[name] = true
+			if entry.Type().IsRegular() && antigravitySessionDB.MatchString(name) {
 				sources = append(sources, source{filepath.Join(root, name), antigravityAgent})
 			}
 		}

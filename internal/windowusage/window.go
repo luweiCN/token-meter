@@ -13,12 +13,13 @@ const (
 	// ConflictPoints is the used-percent gap between devices of one login that
 	// marks the readings as disagreeing. The newer device's own drop is then
 	// the divisor.
-	ConflictPoints      = 5
-	minSpan             = 1
-	agyRebaseDropPoints = 10
-	agyRebaseRatio      = 0.5
-	earlyResetMinShift  = 10 * time.Minute
-	zeroResetMinShift   = time.Minute
+	ConflictPoints            = 5
+	minSpan                   = 1
+	agyRebaseDropPoints       = 10
+	agyRebaseRatio            = 0.5
+	earlyResetMinShift        = 10 * time.Minute
+	zeroResetMinShift         = time.Minute
+	crossDeviceResetTolerance = time.Minute
 )
 
 // Usage is one device's tokens inside a bucket. Daily rows are account totals
@@ -35,6 +36,7 @@ type Usage struct {
 	Daily       bool
 	Tokens      int64
 	CostMicros  int64
+	UnknownCost int64
 	Input       int64
 	Output      int64
 	CacheRead   int64
@@ -307,7 +309,7 @@ func (g *accountGroup) account(now time.Time) Account {
 			key := reading.WindowID + "\x00" + reading.BalanceUnit
 			balances[key] = append(balances[key], reading)
 		}
-		if !reading.HasPercent {
+		if !reading.HasPercent || isCreditBalance(reading) {
 			continue
 		}
 		if _, ok := byWindow[reading.WindowID]; !ok {
@@ -315,16 +317,30 @@ func (g *accountGroup) account(now time.Time) Account {
 		}
 		byWindow[reading.WindowID] = append(byWindow[reading.WindowID], reading)
 	}
-	sort.Strings(order)
-	for _, id := range order {
-		windows := estimateWindows(now, splitSegments(byWindow[id]), usageForWindow(g.provider, id, g.segment), g.devices)
-		account.Windows = append(account.Windows, windows...)
-	}
 	creditStreams := 0
 	for _, history := range balances {
 		if isCreditBalance(history[0]) {
 			creditStreams++
 		}
+	}
+	ambiguousQoder := g.provider == "qoder" && len(byWindow)+creditStreams > 1
+	sort.Strings(order)
+	for _, id := range order {
+		windows := estimateWindows(now, splitSegments(byWindow[id]), usageForWindow(g.provider, id, g.segment), g.devices)
+		if ambiguousQoder {
+			for i := range windows {
+				windows[i].Valuation = nil
+				windows[i].FullTokens = nil
+				windows[i].FullCostMicros = nil
+				windows[i].RemainTokens = nil
+				windows[i].RemainCostMicros = nil
+				windows[i].WorthMedianMicros = nil
+				windows[i].WorthMeanMicros = nil
+				windows[i].WorthSlices = 0
+				windows[i].WorthSpent = false
+			}
+		}
+		account.Windows = append(account.Windows, windows...)
 	}
 	for _, history := range balances {
 		latest := history[0]
@@ -345,7 +361,7 @@ func (g *accountGroup) account(now time.Time) Account {
 				}
 			}
 			balance.RecentModels = recentModelUsage(now, usage)
-			if creditStreams == 1 {
+			if creditStreams == 1 && !ambiguousQoder {
 				balance.Valuation = creditValuation(latest, history, g.readings, usage)
 			}
 		}
@@ -430,6 +446,7 @@ func estimateWindows(now time.Time, segments [][]Reading, usage []Usage, linked 
 	if current.Duration > 0 {
 		lookback = min(lookback, recentCycles*current.Duration)
 	}
+	cutoff := current.At.UTC().Truncate(time.Second).Add(-lookback)
 	var cycles [][]MeterSample
 	windows := make([]Estimate, 0, len(segments))
 	for i, segment := range segments {
@@ -437,15 +454,20 @@ func estimateWindows(now time.Time, segments [][]Reading, usage []Usage, linked 
 		window, measured := estimateSegment(now, segment, usage, linked, closed)
 		previous := segment[len(segment)-1]
 		sameDuration := current.Duration == previous.Duration || current.Duration == 0 || previous.Duration == 0
-		if i > last-recentCycles && sameDuration && current.At.Sub(previous.At) <= lookback {
-			cycle := make([]MeterSample, len(measured))
-			copy(cycle, measured)
-			if closed {
-				for j := range cycle {
-					cycle[j].Historical = true
+		if i > last-recentCycles && sameDuration && !previous.At.Before(cutoff) {
+			cycle := make([]MeterSample, 0, len(measured))
+			for _, sample := range measured {
+				if sampleAt, err := time.Parse(time.RFC3339, sample.ToAt); err == nil && sampleAt.Before(cutoff) {
+					continue
 				}
+				if closed {
+					sample.Historical = true
+				}
+				cycle = append(cycle, sample)
 			}
-			cycles = append(cycles, cycle)
+			if len(cycle) > 0 {
+				cycles = append(cycles, cycle)
+			}
 		}
 		if !closed {
 			samples := selectWindowSamples(cycles)
@@ -482,6 +504,7 @@ func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked ma
 	}
 	start, end := bucketUnix(first.At), bucketUnix(last.At)
 	var tokens, cost int64
+	hasUnknownCost := false
 	seen := map[string]bool{}
 	for _, row := range usage {
 		sec := row.Start.UTC().Unix()
@@ -490,6 +513,7 @@ func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked ma
 		}
 		tokens += row.Tokens
 		cost += row.CostMicros
+		hasUnknownCost = hasUnknownCost || row.UnknownCost > 0
 		seen[row.Device] = true
 	}
 	minUsed, maxUsed := 0.0, 0.0
@@ -518,14 +542,18 @@ func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked ma
 	}
 	if span >= minSpan {
 		fullTokens := roundRatio(tokens, span)
-		fullCost := roundRatio(cost, span)
 		estimate.FullTokens = &fullTokens
-		estimate.FullCostMicros = &fullCost
 		if !closed {
 			remainTokens := roundRemain(fullTokens, remaining)
-			remainCost := roundRemain(fullCost, remaining)
 			estimate.RemainTokens = &remainTokens
-			estimate.RemainCostMicros = &remainCost
+		}
+		if !hasUnknownCost {
+			fullCost := roundRatio(cost, span)
+			estimate.FullCostMicros = &fullCost
+			if !closed {
+				remainCost := roundRemain(fullCost, remaining)
+				estimate.RemainCostMicros = &remainCost
+			}
 		}
 	}
 	samples := percentageSamples(readings, usage)
@@ -544,35 +572,93 @@ func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked ma
 	return estimate, samples
 }
 
+type seenReading struct {
+	reading Reading
+	segment int
+}
+
+func segmentMatches(seg []Reading, reading Reading) bool {
+	ref := seg[len(seg)-1]
+	if ref.Duration > 0 && reading.Duration > 0 && ref.Duration != reading.Duration {
+		return false
+	}
+	if !ref.ResetAt.IsZero() && !reading.ResetAt.IsZero() {
+		delta := reading.ResetAt.Sub(ref.ResetAt)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta >= crossDeviceResetTolerance {
+			return false
+		}
+	}
+	return true
+}
+
+func insertSegment(segments [][]Reading, seen map[string]seenReading, reading Reading, minIdx int) ([][]Reading, int) {
+	insertAt := len(segments)
+	if !reading.ResetAt.IsZero() {
+		for i := minIdx; i < len(segments); i++ {
+			ref := segments[i][len(segments[i])-1]
+			if !ref.ResetAt.IsZero() && ref.ResetAt.Sub(reading.ResetAt) >= crossDeviceResetTolerance {
+				insertAt = i
+				break
+			}
+		}
+	}
+	segments = append(segments, nil)
+	copy(segments[insertAt+1:], segments[insertAt:])
+	segments[insertAt] = []Reading{reading}
+	for dev, state := range seen {
+		if state.segment >= insertAt {
+			state.segment++
+			seen[dev] = state
+		}
+	}
+	return segments, insertAt
+}
+
 func splitSegments(readings []Reading) [][]Reading {
 	sorted := append([]Reading(nil), readings...)
 	sortReadings(sorted)
-	type seenReading struct {
-		reading Reading
-		segment int
-	}
 	seen := map[string]seenReading{}
 	var segments [][]Reading
 	for _, reading := range sorted {
 		previous, ok := seen[reading.Device]
 		active := len(segments) - 1
-		index := active
+		index := -1
 		switch {
 		case active == -1:
-			segments = append(segments, nil)
+			segments = append(segments, []Reading{reading})
 			index = 0
 		case ok && !startsNewWindow(previous.reading, reading):
 			index = previous.segment
+			segments[index] = append(segments[index], reading)
+		case ok && previous.segment == active:
+			segments = append(segments, []Reading{reading})
+			index = len(segments) - 1
 		case ok:
-			last := segments[active][len(segments[active])-1]
-			// A second device can observe the same reset after the first
-			// device has already opened the new segment.
-			if previous.segment == active || ((resetChanged(last, reading) || resetAdvancedWithDrop(last, reading)) && reading.ResetAt.After(last.ResetAt)) {
-				segments = append(segments, nil)
-				index = len(segments) - 1
+			for i := active; i > previous.segment; i-- {
+				if segmentMatches(segments[i], reading) {
+					index = i
+					segments[index] = append(segments[index], reading)
+					break
+				}
+			}
+			if index < 0 {
+				segments, index = insertSegment(segments, seen, reading, previous.segment+1)
+			}
+		default:
+			for i := active; i >= 0; i-- {
+				if segmentMatches(segments[i], reading) {
+					index = i
+					segments[index] = append(segments[index], reading)
+					break
+				}
+			}
+			if index < 0 {
+				segments, index = insertSegment(segments, seen, reading, 0)
 			}
 		}
-		segments[index] = append(segments[index], reading)
 		seen[reading.Device] = seenReading{reading: reading, segment: index}
 	}
 	return segments
@@ -586,7 +672,8 @@ func startsNewWindow(previous, next Reading) bool {
 	// the same. Small corrections stay within the existing window, while a
 	// large expansion drop (e.g. a mid-window plan upgrade) opens a new window.
 	if next.Provider == "antigravity" && !previous.ResetAt.IsZero() && !next.ResetAt.IsZero() {
-		return previous.Used-next.Used >= agyRebaseDropPoints && next.Used <= previous.Used*agyRebaseRatio
+		const eps = 1e-6
+		return previous.Used-next.Used >= agyRebaseDropPoints-eps && next.Used <= previous.Used*agyRebaseRatio+eps
 	}
 	return next.Used < previous.Used-0.5
 }
@@ -670,11 +757,32 @@ func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage,
 		hash string
 		at   time.Time
 	}{}
+	deviceHashes := map[string]map[string]bool{}
+	labelHashes := map[string]map[string]bool{}
+	rememberLabelHash := func(provider, device, hash string) {
+		if provider == "" || hash == "" || labels == nil {
+			return
+		}
+		label := strings.TrimSpace(labels[provider+"\x00"+device])
+		if label == "" {
+			return
+		}
+		lkey := provider + "\x00" + label
+		if labelHashes[lkey] == nil {
+			labelHashes[lkey] = map[string]bool{}
+		}
+		labelHashes[lkey][hash] = true
+	}
 	rememberLogin := func(provider, device, hash string, at time.Time) {
 		if provider == "" || device == "" || hash == "" {
 			return
 		}
 		key := provider + "\x00" + device
+		if deviceHashes[key] == nil {
+			deviceHashes[key] = map[string]bool{}
+		}
+		deviceHashes[key][hash] = true
+		rememberLabelHash(provider, device, hash)
 		old, ok := latest[key]
 		if ok && !at.After(old.at) {
 			return
@@ -715,20 +823,23 @@ func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage,
 		if labels != nil {
 			label = strings.TrimSpace(labels[provider+"\x00"+device])
 		}
+		effHash := hash
+		if effHash == "" && len(deviceHashes[provider+"\x00"+device]) == 1 {
+			effHash = latest[provider+"\x00"+device].hash
+		}
 		var key, groupHash, alias, email string
 		switch {
+		case effHash != "":
+			if label != "" && len(labelHashes[provider+"\x00"+label]) == 1 {
+				key, alias = provider+"\x00u:"+label, label
+			} else {
+				key, groupHash = provider+"\x00h:"+effHash, effHash
+				email = emails[provider+"\x00"+effHash].email
+			}
 		case label != "":
 			key, alias = provider+"\x00u:"+label, label
 		default:
-			if hash == "" {
-				hash = latest[provider+"\x00"+device].hash
-			}
-			if hash != "" {
-				key, groupHash = provider+"\x00h:"+hash, hash
-				email = emails[provider+"\x00"+hash].email
-			} else {
-				key, alias = provider+"\x00shared", "未指定"
-			}
+			key, alias = provider+"\x00shared", "未指定"
 		}
 		group := groups[key]
 		if group == nil {
@@ -801,11 +912,11 @@ func spentWorth(readings []Reading, usage []Usage) (int64, bool) {
 	if !start.Before(filled.At) {
 		return 0, false
 	}
-	spent := usageBetween(start, filled.At, usage, true).cost
-	if spent < 1 {
+	measured := usageBetween(start, filled.At, usage, true)
+	if measured.unpriced || measured.cost < 1 {
 		return 0, false
 	}
-	return spent, true
+	return measured.cost, true
 }
 
 func accountKey(provider, hash, alias, device string) string {

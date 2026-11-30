@@ -54,7 +54,7 @@ func TestHistoryLeavesPreEpochUsageUnstamped(t *testing.T) {
 	s := testStore(t)
 	minute := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC).Unix()
 	check(t, s.set("history.epoch", "1893456000"))
-	_, err := s.db.Exec(`INSERT INTO account_identity(provider, account_hash, email, observed) VALUES('codex','h1','person@example.com',?)`, minute-60)
+	_, err := s.db.Exec(`INSERT INTO account_identity(provider, device, account_hash, email, observed) VALUES('codex',?,'h1','person@example.com',?)`, s.id, minute-60)
 	check(t, err)
 	insertMinute(t, s, "codex.jsonl", "codex-1", "codex", "gpt", minute, 9)
 	check(t, s.projectHistory())
@@ -332,4 +332,255 @@ func assertQuotaOmitsEmail(t *testing.T, s *Store) {
 		}
 	}
 	check(t, rows.Err())
+}
+
+func TestPeerIdentityDoesNotOverwriteLocalAttributionAndRepairsV3(t *testing.T) {
+	local, peer := testStore(t), testStore(t)
+	check(t, local.set("history.epoch", "1"))
+	check(t, peer.set("history.epoch", "1"))
+
+	t0 := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(10 * time.Minute)
+	t2 := t0.Add(20 * time.Minute)
+	check(t, account.RememberIdentity(local.home, "codex", "local-hash", "local@example.com", t0))
+	check(t, account.RememberIdentity(peer.home, "codex", "peer-hash", "peer@example.com", t1))
+	check(t, local.importIdentityFile())
+	check(t, peer.importIdentityFile())
+
+	// Sync peer's newer login into local.
+	env, err := peer.signedHistory(0, 100)
+	check(t, err)
+	batch, err := verifyHistory(env)
+	check(t, err)
+	check(t, local.applyHistory(context.Background(), peer.id, batch))
+
+	// Local records a new quota reading and local fine usage after peer's login timestamp.
+	used, left := 20.0, 80.0
+	check(t, local.recordQuotaSnapshots([]account.Snapshot{{
+		ProviderID: "codex", DisplayName: "Codex", Status: "ok", FetchedAt: t2.Format(time.RFC3339Nano),
+		Groups: []account.Group{{Items: []account.Metric{{
+			ID: "5h", Label: "5 小时", Kind: "quota", UsedPercent: &used, RemainingPercent: &left,
+		}}}},
+	}}))
+	insertMinute(t, local, "codex.jsonl", "local-1", "codex", "gpt-5", t2.Unix()/300*300, 100)
+	check(t, local.projectHistory())
+
+	var quotaHash, fineHash string
+	check(t, local.db.QueryRow(`SELECT account_hash FROM quota_read WHERE device=? AND window_id='5h'`, local.id).Scan(&quotaHash))
+	check(t, local.db.QueryRow(`SELECT account_hash FROM fine_usage WHERE device=? AND agent='codex'`, local.id).Scan(&fineHash))
+	if quotaHash != "local-hash" || fineHash != "local-hash" {
+		t.Fatalf("peer identity polluted local rows: quotaHash=%q fineHash=%q", quotaHash, fineHash)
+	}
+
+	// Simulate an upgraded v3 database whose local rows were previously polluted with peer-hash.
+	_, err = local.db.Exec(`UPDATE quota_read SET account_hash='peer-hash' WHERE device=?`, local.id)
+	check(t, err)
+	_, err = local.db.Exec(`UPDATE fine_usage SET account_hash='peer-hash' WHERE device=?`, local.id)
+	check(t, err)
+	check(t, local.projectHistory())
+	check(t, local.db.QueryRow(`SELECT account_hash FROM quota_read WHERE device=? AND window_id='5h'`, local.id).Scan(&quotaHash))
+	check(t, local.db.QueryRow(`SELECT account_hash FROM fine_usage WHERE device=? AND agent='codex'`, local.id).Scan(&fineHash))
+	if quotaHash != "local-hash" || fineHash != "local-hash" {
+		t.Fatalf("repair failed: quotaHash=%q fineHash=%q", quotaHash, fineHash)
+	}
+
+	// Verify the repaired quota row replicates and overwrites the stale row on peer.
+	localEnv, err := local.signedHistory(0, 100)
+	check(t, err)
+	localBatch, err := verifyHistory(localEnv)
+	check(t, err)
+	check(t, peer.applyHistory(context.Background(), local.id, localBatch))
+	var peerCopyHash string
+	check(t, peer.db.QueryRow(`SELECT account_hash FROM quota_read WHERE device=? AND window_id='5h'`, local.id).Scan(&peerCopyHash))
+	if peerCopyHash != "local-hash" {
+		t.Fatalf("peer copy quota hash = %q, want local-hash", peerCopyHash)
+	}
+}
+
+func TestFineUsageOnlySuppressesMatchingDailyDayAgentModel(t *testing.T) {
+	s := testStore(t)
+	peer := testStore(t)
+	check(t, peer.publish([]Bucket{
+		{Day: "2026-11-27", Agent: "codex", Model: "gpt-5", Counts: Counts{Input: 500, CostMicros: 2_000_000, Events: 1}},
+		{Day: "2026-11-30", Agent: "hermes", Model: "m1", Counts: Counts{Input: 100, CostMicros: 500_000, Events: 1}},
+	}, nil, 0))
+	var rev int64
+	var rawEnv []byte
+	check(t, peer.db.QueryRow(`SELECT revision, body FROM replicas WHERE id=?`, peer.id).Scan(&rev, &rawEnv))
+	_, err := s.db.Exec(`INSERT INTO replicas(id, revision, body) VALUES(?, ?, ?)`, peer.id, rev, rawEnv)
+	check(t, err)
+
+	fineAt := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local).UTC().Unix() / 300 * 300
+	_, err = s.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
+		VALUES(?,?, 'hermes','m1','','cli',120,0,0,0,600000,0,1,0)`, peer.id, fineAt)
+	check(t, err)
+
+	report, err := s.windowReport(windowFilter{})
+	check(t, err)
+	gotModels := map[string]int64{}
+	for _, m := range report.Models {
+		if m.DeviceID == peer.id {
+			gotModels[m.Model] = m.Tokens
+		}
+	}
+	if gotModels["gpt-5"] != 500 {
+		t.Fatalf("older codex daily snapshot was hidden by unrelated fine row: models=%+v", report.Models)
+	}
+	if gotModels["m1"] != 120 {
+		t.Fatalf("covered daily snapshot was double-counted or dropped: models=%+v", report.Models)
+	}
+}
+
+func TestFiveMinutePartialUnpricedUsageSkipsCostValuationButKeepsTokens(t *testing.T) {
+	s := testStore(t)
+	check(t, s.set("history.epoch", "1"))
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	t0 := now.Add(-20 * time.Minute)
+	t1 := now.Add(-10 * time.Minute)
+	reset := now.Add(4 * time.Hour)
+	mins := 300
+	check(t, account.RememberIdentity(s.home, "codex", "h1", "person@example.com", t0.Add(-time.Minute)))
+	mkSnap := func(at time.Time, used, left float64) account.Snapshot {
+		return account.Snapshot{
+			ProviderID: "codex", DisplayName: "Codex", Status: "ok", FetchedAt: at.Format(time.RFC3339Nano),
+			Groups: []account.Group{{Items: []account.Metric{{
+				ID: "5h", Label: "5 小时", Kind: "quota", UsedPercent: &used, RemainingPercent: &left,
+				ResetAt: reset.Format(time.RFC3339Nano), WindowDurationMinutes: &mins,
+			}}}},
+		}
+	}
+	check(t, s.recordQuotaSnapshots([]account.Snapshot{mkSnap(t0, 0, 100), mkSnap(t1, 5, 95)}))
+
+	// Same 5-min bucket with 100 priced tokens ($1) + 50 unpriced tokens (cost_usd_micros IS NULL) in desktop ledger.
+	bucket := t0.Add(5 * time.Minute).Unix()
+	desktop := filepath.Join(s.home, ".token-meter", "tokenmeter.sqlite")
+	check(t, os.MkdirAll(filepath.Dir(desktop), 0o700))
+	db, err := sql.Open("sqlite", sqlitePath(desktop))
+	check(t, err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE agent_sessions(id INTEGER PRIMARY KEY, provider_id TEXT, source_kind TEXT);
+		CREATE TABLE usage_events(session_id INTEGER, observed_epoch_ms INTEGER, model_canonical TEXT,
+			tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER,
+			tokens_cache_write_5m INTEGER, tokens_cache_write_1h INTEGER, cost_usd_micros INTEGER);
+		INSERT INTO agent_sessions VALUES(1,'codex','codex');
+		INSERT INTO usage_events VALUES(1,?, 'gpt-5', 100,0,0,0,0,1000000);
+		INSERT INTO usage_events VALUES(1,?, 'gpt-5', 50,0,0,0,0,NULL)`, bucket*1000, (bucket+60)*1000)
+	check(t, err)
+
+	check(t, s.projectHistory())
+	report, err := s.windowReport(windowFilter{details: true})
+	check(t, err)
+	var codex *windowAccount
+	for i := range report.Groups {
+		if report.Groups[i].Provider == "codex" {
+			codex = &report.Groups[i]
+		}
+	}
+	if codex == nil || len(codex.Windows) != 1 {
+		t.Fatalf("codex group = %+v", codex)
+	}
+	w := codex.Windows[0]
+	if w.Valuation == nil || w.Valuation.FullCostMicros != nil || w.WorthMedianMicros != nil || w.FullCostMicros != nil {
+		t.Fatalf("partial unpriced bucket produced a cost estimate: %+v val=%+v", w, w.Valuation)
+	}
+	if w.Valuation.FullTokens == nil || *w.Valuation.FullTokens != 3_000 {
+		t.Fatalf("tokens should still be estimated as 3000, got %+v", w.Valuation)
+	}
+}
+
+func TestQoderPreservesCreditsAlongsidePercentAndProtectsMultiStream(t *testing.T) {
+	s := testStore(t)
+	check(t, s.set("history.epoch", "1"))
+	t0 := time.Now().UTC().Truncate(5 * time.Minute).Add(-30 * time.Minute)
+	t1 := t0.Add(15 * time.Minute)
+	uPlan0, rPlan0 := 4.0, 96.0
+	uPlan1, rPlan1 := 10.0, 90.0
+	uAddon0, rAddon0 := 20.0, 80.0
+	uAddon1, rAddon1 := 30.0, 70.0
+	check(t, s.recordQuotaSnapshots([]account.Snapshot{
+		{
+			ProviderID: "qoder", DisplayName: "Qoder", Status: "ok", FetchedAt: t0.Format(time.RFC3339Nano),
+			Groups: []account.Group{{Title: "Qoder", Items: []account.Metric{
+				{ID: "qoder-plan", Label: "套餐", Kind: "quota", UsedPercent: &uPlan0, RemainingPercent: &rPlan0, RemainingAmount: "288", UsedAmount: "12", TotalAmount: "300", Unit: "Credits"},
+				{ID: "qoder-addon", Label: "加购", Kind: "quota", UsedPercent: &uAddon0, RemainingPercent: &rAddon0, RemainingAmount: "80", UsedAmount: "20", TotalAmount: "100", Unit: "Credits"},
+			}}},
+		},
+		{
+			ProviderID: "qoder", DisplayName: "Qoder", Status: "ok", FetchedAt: t1.Format(time.RFC3339Nano),
+			Groups: []account.Group{{Title: "Qoder", Items: []account.Metric{
+				{ID: "qoder-plan", Label: "套餐", Kind: "quota", UsedPercent: &uPlan1, RemainingPercent: &rPlan1, RemainingAmount: "270", UsedAmount: "30", TotalAmount: "300", Unit: "Credits"},
+				{ID: "qoder-addon", Label: "加购", Kind: "quota", UsedPercent: &uAddon1, RemainingPercent: &rAddon1, RemainingAmount: "70", UsedAmount: "30", TotalAmount: "100", Unit: "Credits"},
+			}}},
+		},
+	}))
+	_, err := s.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
+		VALUES(?,?, 'qoder','qoder-model','','cli',5000,0,0,0,5000000,0,1,0)`, s.id, t0.Add(5*time.Minute).Unix())
+	check(t, err)
+
+	report, err := s.windowReport(windowFilter{details: true})
+	check(t, err)
+	var qoder *windowAccount
+	for i := range report.Groups {
+		if report.Groups[i].Provider == "qoder" {
+			qoder = &report.Groups[i]
+		}
+	}
+	if qoder == nil {
+		t.Fatalf("missing qoder group in %+v", report.Groups)
+	}
+	if len(qoder.Windows) != 0 {
+		t.Fatalf("credit-backed qoder pools should not leak into percentage windows: %+v", qoder.Windows)
+	}
+	if len(qoder.Balances) != 2 {
+		t.Fatalf("expected 2 raw Qoder credit balances, got %+v", qoder.Balances)
+	}
+	for _, bal := range qoder.Balances {
+		if !bal.IsCredit || bal.Unit != "Credits" || bal.Valuation != nil {
+			t.Fatalf("multi-stream Qoder balance must preserve raw Credits without valuation: %+v", bal)
+		}
+	}
+}
+
+func TestHistoryV3ToV4MigrationPreservesRowsAndRepairsAttribution(t *testing.T) {
+	s := testStore(t)
+	t0 := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(20 * time.Minute)
+	check(t, account.RememberIdentity(s.home, "codex", "local-hash", "local@example.com", t0))
+
+	// Downgrade schema to exact v3 layout with a polluted local quota row and peer identity row.
+	_, err := s.db.Exec(`
+		DROP TABLE fine_usage;
+		CREATE TABLE fine_usage(
+		  device TEXT NOT NULL, start INTEGER NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
+		  account_hash TEXT NOT NULL DEFAULT '', source TEXT NOT NULL,
+		  input INTEGER NOT NULL, output INTEGER NOT NULL, hit INTEGER NOT NULL, written INTEGER NOT NULL,
+		  cost INTEGER NOT NULL, events INTEGER NOT NULL, daily INTEGER NOT NULL DEFAULT 0,
+		  PRIMARY KEY(device, start, agent, model, account_hash, source));
+		DROP TABLE account_identity;
+		CREATE TABLE account_identity(
+		  provider TEXT NOT NULL, account_hash TEXT NOT NULL, email TEXT NOT NULL DEFAULT '', observed INTEGER NOT NULL,
+		  PRIMARY KEY(provider, account_hash, observed));
+		PRAGMA user_version=3;`)
+	check(t, err)
+	_, err = s.db.Exec(`INSERT INTO account_identity(provider, account_hash, email, observed) VALUES('codex', 'peer-hash', 'peer@example.com', ?)`, t0.Add(5*time.Minute).Unix())
+	check(t, err)
+	_, err = s.db.Exec(`INSERT INTO quota_read(provider, account_hash, alias, device, window_id, label, observed, used_percent, remaining_percent)
+		VALUES('codex', 'peer-hash', '', ?, '5h', '5h', ?, 15, 85)`, s.id, t1.Unix())
+	check(t, err)
+	check(t, s.db.Close())
+
+	reopened, err := openStore(s.dir, s.home)
+	check(t, err)
+	defer reopened.db.Close()
+	var version int
+	check(t, reopened.db.QueryRow(`PRAGMA user_version`).Scan(&version))
+	if version != 4 {
+		t.Fatalf("user_version = %d, want 4", version)
+	}
+	check(t, reopened.projectHistory())
+	var gotHash string
+	check(t, reopened.db.QueryRow(`SELECT account_hash FROM quota_read WHERE device=? AND window_id='5h'`, reopened.id).Scan(&gotHash))
+	if gotHash != "local-hash" {
+		t.Fatalf("v3->v4 migration failed to repair local quota attribution: got %q, want local-hash", gotHash)
+	}
 }

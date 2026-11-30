@@ -97,13 +97,79 @@ func TestAntigravitySourcesIncludeDesktopAndCLIDatabases(t *testing.T) {
 
 	sources, err := antigravitySources(home)
 	check(t, err)
-	if len(sources) != 2 {
-		t.Fatalf("expected 2 deduplicated Antigravity SQLite databases, got %+v", sources)
+	if len(sources) != 3 {
+		t.Fatalf("expected all 3 Antigravity SQLite databases across CLI and desktop roots, got %+v", sources)
 	}
 	if filepath.Base(sources[0].path) != cliID || filepath.Base(filepath.Dir(filepath.Dir(sources[0].path))) != "antigravity-cli" {
 		t.Fatalf("unexpected first Antigravity source: %+v", sources[0])
 	}
-	if filepath.Base(sources[1].path) != appID || filepath.Base(filepath.Dir(filepath.Dir(sources[1].path))) != "antigravity" {
+	if filepath.Base(sources[1].path) != cliID || filepath.Base(filepath.Dir(filepath.Dir(sources[1].path))) != "antigravity" {
 		t.Fatalf("unexpected second Antigravity source: %+v", sources[1])
+	}
+	if filepath.Base(sources[2].path) != appID || filepath.Base(filepath.Dir(filepath.Dir(sources[2].path))) != "antigravity" {
+		t.Fatalf("unexpected third Antigravity source: %+v", sources[2])
+	}
+}
+
+func TestAntigravitySameUUIDMergesPartiallyOverlappingResponses(t *testing.T) {
+	t.Setenv("GEMINI_CLI_HOME", "")
+	s := testStore(t)
+	uuidDB := "6c5ba0bd-6933-43cb-a100-000000000099.db"
+	cliPath := filepath.Join(s.home, ".gemini", "antigravity-cli", "conversations", uuidDB)
+	appPath := filepath.Join(s.home, ".gemini", "antigravity", "conversations", uuidDB)
+	at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.Local)
+
+	writeSession := func(path string, responses []struct {
+		id    string
+		input uint64
+	}) {
+		writeTestFile(t, path, nil)
+		db, err := sql.Open("sqlite", sqlitePath(path))
+		check(t, err)
+		defer db.Close()
+		_, err = db.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);
+			CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, metadata BLOB);`)
+		check(t, err)
+		for i, r := range responses {
+			usage := agyTestMessage(4, agyTestInteger(2, r.input), agyTestMessage(11, []byte(r.id)))
+			generation := agyTestMessage(1, usage, agyTestMessage(19, []byte("gemini-4-neon-tiered-high")),
+				agyTestMessage(21, []byte("Gemini 4 Neon (High)")))
+			stamp := agyTestMessage(1, agyTestInteger(1, uint64(at.Add(time.Duration(i)*time.Minute).Unix())))
+			step := append(stamp, agyTestMessage(9, agyTestMessage(11, []byte(r.id)))...)
+			_, err = db.Exec("INSERT INTO gen_metadata VALUES (?, ?)", i+1, generation)
+			check(t, err)
+			_, err = db.Exec("INSERT INTO steps VALUES (?, 15, ?)", i+1, step)
+			check(t, err)
+		}
+	}
+
+	writeSession(cliPath, []struct {
+		id    string
+		input uint64
+	}{{"resp-shared", 10}, {"resp-cli-only", 20}})
+	writeSession(appPath, []struct {
+		id    string
+		input uint64
+	}{{"resp-shared", 10}, {"resp-desktop-only", 30}})
+
+	sources, err := antigravitySources(s.home)
+	check(t, err)
+	if len(sources) != 2 {
+		t.Fatalf("expected 2 sources for same UUID across both directories, got %+v", sources)
+	}
+	for _, src := range sources {
+		check(t, s.index(src, catalog{}, nil))
+	}
+	buckets, err := bucketRows(s.db, `WITH unique_events AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY `+samplePriority+`) AS n FROM samples)
+		SELECT day,agent,model,sum(input),sum(output),sum(hit),sum(written),sum(cost),sum(unknown_cost),0,sum(events),0 FROM unique_events WHERE n=1 GROUP BY day,agent,model`)
+	check(t, err)
+	if len(buckets) != 1 || buckets[0].Input != 60 || buckets[0].Events != 3 {
+		t.Fatalf("expected 3 deduplicated responses totaling 60 input tokens, got %+v", buckets)
+	}
+	check(t, s.projectHistory())
+	var fineInput, fineEvents int64
+	check(t, s.db.QueryRow(`SELECT sum(input), sum(events) FROM fine_usage WHERE agent=?`, antigravityAgent).Scan(&fineInput, &fineEvents))
+	if fineInput != 60 || fineEvents != 3 {
+		t.Fatalf("fine_usage input=%d events=%d, want 60 / 3", fineInput, fineEvents)
 	}
 }

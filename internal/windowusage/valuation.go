@@ -164,29 +164,42 @@ func shiftedDirection(obs []observation, baseline float64, minObs int) int {
 	return dir
 }
 
-func shouldStopBeforeOlder(kept, older []MeterSample) bool {
-	keptCost := extractObservations(kept, costValue)
-	olderCost := extractObservations(older, costValue)
-	if len(olderCost) > 0 {
-		if len(keptCost) >= cycleGraduateObs {
-			return true
+func countIndependentObservations(samples []MeterSample) int {
+	count := 0
+	for i := 0; i < len(samples); {
+		j := i + 1
+		if samples[i].ToAt != "" {
+			for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
+				j++
+			}
 		}
-		if len(keptCost) > 0 {
-			return shiftedDirection(keptCost, medianObservations(olderCost), crossCycleMinObs) != 0
+		hasMetric := false
+		for k := i; k < j; k++ {
+			if samples[k].CostMicros != nil || samples[k].Tokens != nil {
+				hasMetric = true
+				break
+			}
 		}
-		keptTok := extractObservations(kept, tokenValue)
-		olderTok := extractObservations(older, tokenValue)
-		if len(olderTok) > 0 {
-			return shiftedDirection(keptTok, medianObservations(olderTok), crossCycleMinObs) != 0
+		if hasMetric {
+			count++
 		}
-		return false
+		i = j
 	}
-	keptTok := extractObservations(kept, tokenValue)
-	if len(keptTok) >= cycleGraduateObs {
+	return count
+}
+
+func shouldStopBeforeOlder(kept, older []MeterSample) bool {
+	if countIndependentObservations(kept) >= cycleGraduateObs {
 		return true
 	}
+	keptCost := extractObservations(kept, costValue)
+	olderCost := extractObservations(older, costValue)
+	if len(keptCost) >= crossCycleMinObs && len(olderCost) > 0 {
+		return shiftedDirection(keptCost, medianObservations(olderCost), crossCycleMinObs) != 0
+	}
+	keptTok := extractObservations(kept, tokenValue)
 	olderTok := extractObservations(older, tokenValue)
-	if len(olderTok) > 0 {
+	if len(keptTok) >= crossCycleMinObs && len(olderTok) > 0 {
 		return shiftedDirection(keptTok, medianObservations(olderTok), crossCycleMinObs) != 0
 	}
 	return false
@@ -234,15 +247,19 @@ func trimTrailingRegimeShift(samples []MeterSample) []MeterSample {
 	}
 	bestCut := -1
 	bestDir := 0
+	fallbackCut := -1
 	var regimeMed float64
 	for cut := len(obs) - inCycleMinObs; cut >= 1; cut-- {
 		prefixMed := medianObservations(obs[:cut])
 		dir := shiftedDirection(obs[cut:], prefixMed, inCycleMinObs)
-		if dir == 0 {
+		if dir == 0 || !obsOnSide(obs[cut].value, prefixMed, dir) {
 			continue
 		}
+		if fallbackCut < 0 {
+			fallbackCut = cut
+		}
 		suffixMed := medianObservations(obs[cut:])
-		if obsOnSide(obs[cut].value, prefixMed, dir) && withinRegime(obs[cut].value, suffixMed) {
+		if withinRegime(obs[cut].value, suffixMed) {
 			bestCut = cut
 			bestDir = dir
 			regimeMed = suffixMed
@@ -250,7 +267,10 @@ func trimTrailingRegimeShift(samples []MeterSample) []MeterSample {
 		}
 	}
 	if bestCut < 0 {
-		return samples
+		if fallbackCut < 0 {
+			return samples
+		}
+		return samples[obs[fallbackCut].start:]
 	}
 	for cut := bestCut - 1; cut >= 1; cut-- {
 		prefixMed := medianObservations(obs[:cut])
@@ -454,20 +474,27 @@ func usageBetween(prev, next time.Time, usage []Usage, includeStart bool) measur
 		}
 		found.cost += row.CostMicros
 		found.tokens += row.Tokens
-		found.unpriced = found.unpriced || (row.Tokens > 0 && row.CostMicros <= 0)
+		found.unpriced = found.unpriced || row.UnknownCost > 0 || (row.Tokens > 0 && row.CostMicros <= 0)
 	}
 	return found
 }
 
-func isCreditBalance(reading Reading) bool {
-	switch strings.ToLower(strings.TrimSpace(reading.BalanceUnit)) {
+// IsCreditUnit reports whether a provider amount unit represents consumable
+// credits or points rather than currency or request counts.
+func IsCreditUnit(unit string) bool {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
 	case "credits", "credit", "points", "point", "积分":
 		return true
-	case "":
-		return reading.Provider == "codex" && reading.WindowID == "wallet"
 	default:
 		return false
 	}
+}
+
+func isCreditBalance(reading Reading) bool {
+	if IsCreditUnit(reading.BalanceUnit) {
+		return true
+	}
+	return strings.TrimSpace(reading.BalanceUnit) == "" && reading.Provider == "codex" && reading.WindowID == "wallet"
 }
 
 func creditAmount(raw string) (float64, bool) {

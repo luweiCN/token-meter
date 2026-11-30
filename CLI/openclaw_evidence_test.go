@@ -99,7 +99,7 @@ func TestClawSchemaUpgradePreservesUnrelatedHistory(t *testing.T) {
 	check(t, current.db.QueryRow("SELECT fingerprint FROM indexed_sources WHERE file='unrelated-hermes'").Scan(&fingerprint))
 	var fine int
 	check(t, current.db.QueryRow("SELECT count(*) FROM fine_usage").Scan(&fine))
-	if v != 3 || n != 1 || fingerprint != "v1:keep" || fine != 0 {
+	if v != 4 || n != 1 || fingerprint != "v1:keep" || fine != 0 {
 		t.Fatalf("schema=%d history=%d fingerprint=%q fine=%d", v, n, fingerprint, fine)
 	}
 	if err := current.db.QueryRow("SELECT id FROM local_aggregate").Scan(&n); err != sql.ErrNoRows {

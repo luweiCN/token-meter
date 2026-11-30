@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -53,8 +54,11 @@ func TestCodexLoginHashIsStableAndOmitsRawIdentity(t *testing.T) {
 		t.Fatalf("identity file = %s", text)
 	}
 	info, err := os.Stat(IdentityPath(home))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v %v", info, err)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("stat = %v %v", info, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", info.Mode().Perm())
 	}
 }
 
