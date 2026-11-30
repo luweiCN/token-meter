@@ -106,6 +106,7 @@ type windowFilter struct {
 	subDay         bool
 	device, model  string
 	provider       string
+	details        bool
 }
 
 type windowReport struct {
@@ -139,25 +140,29 @@ type windowDevice struct {
 }
 
 type windowView struct {
-	ID                string   `json:"id"`
-	Label             string   `json:"label"`
-	TimeProgress      *float64 `json:"timeProgress,omitempty"`
-	OfficialUsed      *float64 `json:"officialUsed,omitempty"`
-	ObservedSpan      *float64 `json:"observedSpan,omitempty"`
-	PartialStart      bool     `json:"partialStart,omitempty"`
-	Tokens            int64    `json:"tokens"`
-	CostMicros        int64    `json:"costMicros"`
-	FullTokens        *int64   `json:"fullTokens,omitempty"`
-	FullCostMicros    *int64   `json:"fullCostMicros,omitempty"`
-	RemainTokens      *int64   `json:"remainTokens,omitempty"`
-	RemainCostMicros  *int64   `json:"remainCostMicros,omitempty"`
-	RemainingPercent  *float64 `json:"remainingPercent,omitempty"`
-	Conflict          bool     `json:"conflict,omitempty"`
-	Incomplete        bool     `json:"incomplete,omitempty"`
-	ReadingAt         string   `json:"readingAt,omitempty"`
-	WorthMedianMicros *int64   `json:"worthMedianMicros,omitempty"`
-	WorthMeanMicros   *int64   `json:"worthMeanMicros,omitempty"`
-	WorthSlices       int      `json:"worthSlices,omitempty"`
+	ID                string                 `json:"id"`
+	Label             string                 `json:"label"`
+	TimeProgress      *float64               `json:"timeProgress,omitempty"`
+	OfficialUsed      *float64               `json:"officialUsed,omitempty"`
+	ObservedSpan      *float64               `json:"observedSpan,omitempty"`
+	PartialStart      bool                   `json:"partialStart,omitempty"`
+	Tokens            int64                  `json:"tokens"`
+	CostMicros        int64                  `json:"costMicros"`
+	FullTokens        *int64                 `json:"fullTokens,omitempty"`
+	FullCostMicros    *int64                 `json:"fullCostMicros,omitempty"`
+	RemainTokens      *int64                 `json:"remainTokens,omitempty"`
+	RemainCostMicros  *int64                 `json:"remainCostMicros,omitempty"`
+	RemainingPercent  *float64               `json:"remainingPercent,omitempty"`
+	Conflict          bool                   `json:"conflict,omitempty"`
+	Incomplete        bool                   `json:"incomplete,omitempty"`
+	ReadingAt         string                 `json:"readingAt,omitempty"`
+	WorthMedianMicros *int64                 `json:"worthMedianMicros,omitempty"`
+	WorthMeanMicros   *int64                 `json:"worthMeanMicros,omitempty"`
+	WorthSlices       int                    `json:"worthSlices,omitempty"`
+	WorthSpent        bool                   `json:"worthSpent,omitempty"`
+	ResetAt           string                 `json:"resetAt,omitempty"`
+	Valuation         *windowusage.Valuation `json:"valuation,omitempty"`
+	PlannerModels     []plannerModel         `json:"plannerModels,omitempty"`
 }
 
 type windowPrice struct {
@@ -169,9 +174,13 @@ type windowPrice struct {
 }
 
 type windowAmount struct {
-	Label  string `json:"label"`
-	Amount string `json:"amount"`
-	Unit   string `json:"unit,omitempty"`
+	Label         string                 `json:"label"`
+	Amount        string                 `json:"amount"`
+	Unit          string                 `json:"unit,omitempty"`
+	IsCredit      bool                   `json:"isCredit,omitempty"`
+	ReadingAt     string                 `json:"readingAt,omitempty"`
+	Valuation     *windowusage.Valuation `json:"valuation,omitempty"`
+	PlannerModels []plannerModel         `json:"plannerModels,omitempty"`
 }
 
 type windowModel struct {
@@ -785,7 +794,7 @@ func (s *Store) pullHistory(ctx context.Context, client *http.Client, origin, ba
 	}
 }
 
-func (s *Store) windowsCommand(args []string) error {
+func (s *Store) windowsCommand(args []string, details bool) error {
 	fs := flag.NewFlagSet("windows", flag.ContinueOnError)
 	from := fs.String("from", "", "first instant or day")
 	to := fs.String("to", "", "last instant or day")
@@ -800,11 +809,12 @@ func (s *Store) windowsCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	filter.details = details
 	report, err := s.windowReport(filter)
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if *asJSON || details {
 		return printJSON(report)
 	}
 	for _, account := range report.Accounts {
@@ -1019,14 +1029,25 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	labels := readWindowLabels(s.home)
 	accounts := windowusage.Current(now, readings, segment, totals)
 	grouped := windowusage.Assign(now, readings, segment, totals, labels)
+	priceBook, priceErr := prices(s.home)
+	custom := customRates(s.home)
+	var planner *quotaPlannerCatalog
+	if filter.details {
+		login, _ := account.CodexLogin(s.home)
+		agy, agyLogin := account.AntigravityModels(s.home)
+		planner = &quotaPlannerCatalog{
+			codexLogin: login, codex: account.CodexModels(s.home), prices: priceBook, custom: custom,
+			agy: agy, agyLogin: agyLogin, local: s.id,
+		}
+	}
 	report := windowReport{LocalDevice: s.id, Accounts: []windowAccount{}, Groups: []windowAccount{}, Models: []windowModel{}, Note: note}
 	for _, item := range accounts {
-		if view, ok := windowAccountView(item, readings, names, nil, false, filter.provider); ok {
+		if view, ok := windowAccountView(item, readings, names, nil, false, filter, nil); ok {
 			report.Accounts = append(report.Accounts, view)
 		}
 	}
 	for _, item := range grouped {
-		if view, ok := windowAccountView(item, readings, names, labels, true, filter.provider); ok {
+		if view, ok := windowAccountView(item, readings, names, labels, true, filter, planner); ok {
 			report.Groups = append(report.Groups, view)
 		}
 	}
@@ -1054,15 +1075,14 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		}
 		return report.Models[i].DeviceID+report.Models[i].Model < report.Models[j].DeviceID+report.Models[j].Model
 	})
-	if catalog, err := prices(s.home); err == nil {
-		custom := customRates(s.home)
+	if priceErr == nil {
 		seen := map[string]bool{}
 		for _, model := range report.Models {
 			if model.Model == "" || seen[model.Model] {
 				continue
 			}
 			seen[model.Model] = true
-			rate, ok := catalog.quote(model.Model, custom)
+			rate, ok := priceBook.quote(model.Model, custom)
 			if !ok {
 				continue
 			}
@@ -1075,8 +1095,8 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	return report, nil
 }
 
-func windowAccountView(item windowusage.Account, readings []windowusage.Reading, names, labels map[string]string, grouped bool, provider string) (windowAccount, bool) {
-	if provider != "" && item.Provider != provider {
+func windowAccountView(item windowusage.Account, readings []windowusage.Reading, names, labels map[string]string, grouped bool, filter windowFilter, planner *quotaPlannerCatalog) (windowAccount, bool) {
+	if filter.provider != "" && item.Provider != filter.provider {
 		return windowAccount{}, false
 	}
 	view := windowAccount{
@@ -1108,17 +1128,36 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 		if window.Closed {
 			continue
 		}
-		view.Windows = append(view.Windows, windowView{
+		row := windowView{
 			ID: window.ID, Label: window.Label, TimeProgress: window.TimeProgress, OfficialUsed: window.OfficialUsed,
 			ObservedSpan: window.ObservedSpan, PartialStart: window.PartialStart, Tokens: window.Tokens, CostMicros: window.CostMicros,
 			FullTokens: window.FullTokens, FullCostMicros: window.FullCostMicros, RemainTokens: window.RemainTokens,
 			RemainCostMicros: window.RemainCostMicros, RemainingPercent: window.RemainingPercent, Conflict: window.Conflict,
 			Incomplete: window.Incomplete, ReadingAt: window.ReadingAt.UTC().Format(time.RFC3339),
-			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices,
-		})
+			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices, WorthSpent: window.WorthSpent,
+		}
+		if grouped && filter.details {
+			row.Valuation = window.Valuation
+			if planner != nil {
+				row.PlannerModels = planner.models(item, window)
+			}
+			if !window.ResetAt.IsZero() {
+				row.ResetAt = window.ResetAt.UTC().Format(time.RFC3339)
+			}
+		}
+		view.Windows = append(view.Windows, row)
 	}
 	for _, balance := range item.Balances {
-		view.Balances = append(view.Balances, windowAmount{Label: balance.Label, Amount: balance.Amount, Unit: balance.Unit})
+		row := windowAmount{Label: balance.Label, Amount: balance.Amount, Unit: balance.Unit}
+		if grouped && filter.details {
+			row.IsCredit = balance.IsCredit
+			row.ReadingAt = balance.At.UTC().Format(time.RFC3339)
+			row.Valuation = balance.Valuation
+			if balance.IsCredit && planner != nil {
+				row.PlannerModels = planner.poolModels(item, "", balance.RecentModels)
+			}
+		}
+		view.Balances = append(view.Balances, row)
 	}
 	return view, true
 }

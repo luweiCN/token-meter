@@ -1,6 +1,6 @@
 # Antigravity 订阅额度
 
-先在官方 `agy` 登录，在 TokenMeter 设置中启用 Antigravity。账户额度卡显示 **AGY**，Agent 用量列表显示 **Antigravity CLI**。macOS、Linux 和 Windows 的 TokenMeter CLI 都从官方结构化状态栏读取额度。打开 Mac 菜单时直接显示后台的最近读数。[Google 状态栏协议](https://antigravity.google/docs/cli/statusline/)
+先在官方 `agy` 登录，在 TokenMeter 的「额度报告 → 管理供应商」中启用 AGY。账户额度卡显示 **AGY**，Agent 用量列表显示 **Antigravity CLI**。macOS、Linux 和 Windows 的 TokenMeter CLI 都从官方结构化状态栏读取额度。打开 Mac 菜单时直接显示后台的最近读数。[Google 状态栏协议](https://antigravity.google/docs/cli/statusline/)
 
 ## 刷新
 
@@ -13,6 +13,8 @@
 ## 额度口径
 
 标题的 `5h` 和 `7d` 表示 Antigravity 的 5 小时与每周剩余额度，展开后可查看 Claude/GPT 共用窗口和模型专属窗口。各项窗口并行约束请求，百分比不能相加。官方仅给出剩余数量时，卡片显示该数量。[官方 /usage 说明](https://antigravity.google/docs/cli/commands/usage)
+
+Token 方案使用 `agy models` 提供的已登录账号可选模型，按基础模型合并推理档位。Claude/GPT 与 Gemini 分池试算，没有该池的用量比例和额度样本时可以先保存方案。[官方模型清单说明](https://antigravity.google/docs/models)
 
 Token 用量单独从本地会话索引计算。模型和任务量影响订阅额度消耗，额外 Google AI 积分由 Google 账号的超额设置决定。`agy` 的 `/credits` 可查看上游提供的积分信息。[套餐规则](https://antigravity.google/docs/plans) · [积分查询](https://antigravity.google/docs/cli/commands/credits) · [本地数据源契约](data-source-contracts.md#antigravity-cli)
 

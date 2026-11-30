@@ -217,7 +217,7 @@ func AntigravityHook(home, executable string, enabled bool) error {
 			}
 		}
 		if !enabled {
-			for _, p := range []string{connection, agyReadingPath(home)} {
+			for _, p := range []string{connection, agyReadingPath(home), agyModelsPath(home)} {
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 					return err
 				}

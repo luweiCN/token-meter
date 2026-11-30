@@ -311,6 +311,11 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	previous := agyRead(e.Home)
 	snapshot := agySnapshot(p, previous, started, nil)
 	if !e.Force && previous != nil && !previous.ObservedAt.After(started) && started.Sub(previous.ObservedAt) < 5*time.Minute && (len(previous.Buckets) == 0 || len(snapshot.Groups) > 0) {
+		if len(snapshot.Groups) > 0 {
+			if executable, err := e.LookPath("agy"); err == nil {
+				refreshAGYModels(ctx, e, executable)
+			}
+		}
 		return snapshot, nil
 	}
 	if _, err := os.Stat(agyConnectionPath(e.Home)); err != nil {
@@ -343,6 +348,9 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	latest := agyRead(e.Home)
 	if latest != nil && latest.ObservedAt.After(started) {
 		err = nil
+	}
+	if err == nil && latest != nil && len(latest.Buckets) > 0 {
+		refreshAGYModels(ctx, e, executable)
 	}
 	return agySnapshot(p, latest, time.Now(), err), nil
 }

@@ -1,0 +1,553 @@
+package windowusage
+
+import (
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	percentStep       = 5
+	exhaustedPercent  = 100 - 1e-6
+	regimeRatio       = 2.0
+	regimeMajorityNum = 3
+	regimeMajorityDen = 4
+	crossCycleMinObs  = 2
+	cycleGraduateObs  = 5
+	inCycleMinObs     = 3
+)
+
+// MeterSample holds the usage attributed to one complete movement of a meter.
+// The endpoints use consumed percent for quotas and remaining units for credits.
+type MeterSample struct {
+	From          float64 `json:"from"`
+	To            float64 `json:"to"`
+	FromAt        string  `json:"fromAt,omitempty"`
+	ToAt          string  `json:"toAt,omitempty"`
+	CostMicros    *int64  `json:"costMicros,omitempty"`
+	Tokens        *int64  `json:"tokens,omitempty"`
+	CostExcluded  bool    `json:"costExcluded,omitempty"`
+	TokenExcluded bool    `json:"tokenExcluded,omitempty"`
+	Historical    bool    `json:"historical,omitempty"`
+}
+
+// Valuation holds the typical segment and its projections at the reported
+// remainder and, for a subscription window, at 100 percent.
+type Valuation struct {
+	Step           float64       `json:"step"`
+	StepCostMicros *int64        `json:"stepCostMicros,omitempty"`
+	StepTokens     *int64        `json:"stepTokens,omitempty"`
+	CostMicros     *int64        `json:"costMicros,omitempty"`
+	Tokens         *int64        `json:"tokens,omitempty"`
+	FullCostMicros *int64        `json:"fullCostMicros,omitempty"`
+	FullTokens     *int64        `json:"fullTokens,omitempty"`
+	Samples        []MeterSample `json:"samples"`
+}
+
+type sampleStats struct {
+	median float64
+	mean   float64
+	count  int
+}
+
+func measureSamples(samples []MeterSample, value func(MeterSample) *int64) sampleStats {
+	var amounts []int64
+	var sum float64
+	for _, sample := range samples {
+		if n := value(sample); n != nil {
+			amounts = append(amounts, *n)
+			sum += float64(*n)
+		}
+	}
+	if len(amounts) == 0 {
+		return sampleStats{}
+	}
+	sort.Slice(amounts, func(i, j int) bool { return amounts[i] < amounts[j] })
+	mid := float64(amounts[len(amounts)/2])
+	if len(amounts)%2 == 0 {
+		mid = (mid + float64(amounts[len(amounts)/2-1])) / 2
+	}
+	return sampleStats{median: mid, mean: sum / float64(len(amounts)), count: len(amounts)}
+}
+
+func costsInSamples(samples []MeterSample) sampleStats {
+	return measureSamples(samples, costValue)
+}
+
+func costValue(sample MeterSample) *int64  { return sample.CostMicros }
+func tokenValue(sample MeterSample) *int64 { return sample.Tokens }
+
+type observation struct {
+	start int
+	end   int
+	value float64
+}
+
+// extractObservations collapses consecutive slices completed by the same quota
+// reading timestamp into one independent observation, so a single polling jump
+// across multiple 5-point steps cannot spoof multiple independent confirmations.
+func extractObservations(samples []MeterSample, value func(MeterSample) *int64) []observation {
+	var out []observation
+	for i := 0; i < len(samples); {
+		j := i + 1
+		if samples[i].ToAt != "" {
+			for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
+				j++
+			}
+		}
+		stats := measureSamples(samples[i:j], value)
+		if stats.count > 0 {
+			out = append(out, observation{start: i, end: j, value: stats.median})
+		}
+		i = j
+	}
+	return out
+}
+
+func medianObservations(obs []observation) float64 {
+	if len(obs) == 0 {
+		return 0
+	}
+	values := make([]float64, len(obs))
+	for i, item := range obs {
+		values[i] = item.value
+	}
+	sort.Float64s(values)
+	mid := values[len(values)/2]
+	if len(values)%2 == 0 {
+		mid = (mid + values[len(values)/2-1]) / 2
+	}
+	return mid
+}
+
+func obsOnSide(value, baseline float64, dir int) bool {
+	if dir > 0 {
+		return value >= baseline*regimeRatio
+	}
+	if dir < 0 {
+		return value <= baseline/regimeRatio
+	}
+	return false
+}
+
+// shiftedDirection returns +1 (upward), -1 (downward), or 0 when obs has at
+// least minObs independent observations whose median and >= 75% of observations
+// sit on the same >= 2x / <= 0.5x side of baseline.
+func shiftedDirection(obs []observation, baseline float64, minObs int) int {
+	if len(obs) < minObs || baseline <= 0 {
+		return 0
+	}
+	med := medianObservations(obs)
+	if med <= 0 {
+		return 0
+	}
+	dir := 0
+	switch {
+	case med >= baseline*regimeRatio:
+		dir = 1
+	case med <= baseline/regimeRatio:
+		dir = -1
+	default:
+		return 0
+	}
+	shifted := 0
+	for _, item := range obs {
+		if obsOnSide(item.value, baseline, dir) {
+			shifted++
+		}
+	}
+	if shifted < minObs || shifted*regimeMajorityDen < len(obs)*regimeMajorityNum {
+		return 0
+	}
+	return dir
+}
+
+func shouldStopBeforeOlder(kept, older []MeterSample) bool {
+	keptCost := extractObservations(kept, costValue)
+	olderCost := extractObservations(older, costValue)
+	if len(olderCost) > 0 {
+		if len(keptCost) >= cycleGraduateObs {
+			return true
+		}
+		if len(keptCost) > 0 {
+			return shiftedDirection(keptCost, medianObservations(olderCost), crossCycleMinObs) != 0
+		}
+		keptTok := extractObservations(kept, tokenValue)
+		olderTok := extractObservations(older, tokenValue)
+		if len(olderTok) > 0 {
+			return shiftedDirection(keptTok, medianObservations(olderTok), crossCycleMinObs) != 0
+		}
+		return false
+	}
+	keptTok := extractObservations(kept, tokenValue)
+	if len(keptTok) >= cycleGraduateObs {
+		return true
+	}
+	olderTok := extractObservations(older, tokenValue)
+	if len(olderTok) > 0 {
+		return shiftedDirection(keptTok, medianObservations(olderTok), crossCycleMinObs) != 0
+	}
+	return false
+}
+
+// selectWindowSamples walks eligible cycles from newest to oldest, skipping
+// empty cycles, stopping once newer cycles graduate (>= 5 independent
+// observations) or show a cross-cycle regime shift (>= 2 independent
+// observations shifted >= 2x / <= 0.5x), then trims any mid-cycle trailing shift.
+func selectWindowSamples(cycles [][]MeterSample) []MeterSample {
+	var kept []MeterSample
+	for i := len(cycles) - 1; i >= 0; i-- {
+		cycle := cycles[i]
+		if len(cycle) == 0 {
+			continue
+		}
+		if len(kept) > 0 && shouldStopBeforeOlder(kept, cycle) {
+			break
+		}
+		next := make([]MeterSample, 0, len(cycle)+len(kept))
+		next = append(next, cycle...)
+		next = append(next, kept...)
+		kept = next
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return trimTrailingRegimeShift(kept)
+}
+
+func withinRegime(value, median float64) bool {
+	return median > 0 && value > median/regimeRatio && value < median*regimeRatio
+}
+
+// trimTrailingRegimeShift drops older samples before a sustained mid-cycle
+// quota rate change (>= 3 independent trailing observations shifted >= 2x or
+// <= 0.5x relative to the earlier baseline).
+func trimTrailingRegimeShift(samples []MeterSample) []MeterSample {
+	obs := extractObservations(samples, costValue)
+	if len(obs) == 0 {
+		obs = extractObservations(samples, tokenValue)
+	}
+	if len(obs) <= inCycleMinObs {
+		return samples
+	}
+	bestCut := -1
+	bestDir := 0
+	var regimeMed float64
+	for cut := len(obs) - inCycleMinObs; cut >= 1; cut-- {
+		prefixMed := medianObservations(obs[:cut])
+		dir := shiftedDirection(obs[cut:], prefixMed, inCycleMinObs)
+		if dir == 0 {
+			continue
+		}
+		suffixMed := medianObservations(obs[cut:])
+		if obsOnSide(obs[cut].value, prefixMed, dir) && withinRegime(obs[cut].value, suffixMed) {
+			bestCut = cut
+			bestDir = dir
+			regimeMed = suffixMed
+			break
+		}
+	}
+	if bestCut < 0 {
+		return samples
+	}
+	for cut := bestCut - 1; cut >= 1; cut-- {
+		prefixMed := medianObservations(obs[:cut])
+		if obsOnSide(obs[cut].value, prefixMed, bestDir) &&
+			withinRegime(obs[cut].value, regimeMed) &&
+			shiftedDirection(obs[cut:], prefixMed, inCycleMinObs) == bestDir {
+			bestCut = cut
+			regimeMed = medianObservations(obs[cut:])
+			continue
+		}
+		break
+	}
+	return samples[obs[bestCut].start:]
+}
+
+func typicalSegment(samples []MeterSample, metric func(*MeterSample) (*int64, *bool)) sampleStats {
+	value := func(sample MeterSample) *int64 {
+		amount, excluded := metric(&sample)
+		if *excluded {
+			return nil
+		}
+		return amount
+	}
+	stats := measureSamples(samples, value)
+	if stats.count < 5 {
+		return stats
+	}
+	var deviations []float64
+	for _, sample := range samples {
+		if amount := value(sample); amount != nil {
+			deviations = append(deviations, math.Abs(math.Log(float64(*amount)/stats.median)))
+		}
+	}
+	sort.Float64s(deviations)
+	distance := (deviations[len(deviations)/2] + deviations[(len(deviations)-1)/2]) / 2
+	// Log ratios treat half and double equally. In a variable sample set,
+	// the median absolute deviation widens the cutoff rather than rejecting a tail.
+	cutoff := max(math.Log(2), 4*1.4826*distance)
+	for i := range samples {
+		amount, excluded := metric(&samples[i])
+		if amount != nil && math.Abs(math.Log(float64(*amount)/stats.median)) >= cutoff {
+			*excluded = true
+		}
+	}
+	return measureSamples(samples, value)
+}
+
+func estimateValue(step, remaining float64, samples []MeterSample, percent bool) *Valuation {
+	if len(samples) == 0 {
+		return nil
+	}
+	result := &Valuation{Step: step, Samples: samples}
+	costs := typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
+		return sample.CostMicros, &sample.CostExcluded
+	})
+	if costs.count > 0 {
+		result.StepCostMicros = roundedCount(costs.median)
+		result.CostMicros = roundedCount(costs.median * remaining / step)
+		if percent {
+			result.FullCostMicros = roundedCount(costs.median * 100 / step)
+		}
+	}
+	tokens := typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
+		return sample.Tokens, &sample.TokenExcluded
+	})
+	if tokens.count > 0 {
+		result.StepTokens = roundedCount(tokens.median)
+		result.Tokens = roundedCount(tokens.median * remaining / step)
+		if percent {
+			result.FullTokens = roundedCount(tokens.median * 100 / step)
+		}
+	}
+	return result
+}
+
+func roundedCount(value float64) *int64 {
+	if math.IsNaN(value) || value < 0 || value >= float64(math.MaxInt64) {
+		return nil
+	}
+	rounded := int64(math.Round(value))
+	return &rounded
+}
+
+func pricedValue(value float64) *int64 {
+	if value < 1 {
+		return nil
+	}
+	return roundedCount(value)
+}
+
+func sortReadings(readings []Reading) {
+	sort.SliceStable(readings, func(i, j int) bool {
+		if !readings[i].At.Equal(readings[j].At) {
+			return readings[i].At.Before(readings[j].At)
+		}
+		return readings[i].Device < readings[j].Device
+	})
+}
+
+func percentageSamples(readings []Reading, usage []Usage) []MeterSample {
+	series := make([]Reading, 0, len(readings))
+	for _, reading := range readings {
+		if reading.HasPercent {
+			series = append(series, reading)
+		}
+	}
+	sortReadings(series)
+	return meterSamples(series, usage, percentStep, true)
+}
+
+func movementReadings(readings []Reading, percent bool) []Reading {
+	points := []Reading{readings[0]}
+	baseline := 0
+	for _, next := range readings[1:] {
+		prev := points[len(points)-1]
+		if next.Used <= prev.Used {
+			if percent && next.Device == prev.Device && next.Used < prev.Used-0.5 && startsNewWindow(prev, next) {
+				baseline = len(points)
+				points = append(points, next)
+			}
+			continue
+		}
+		// Usage has one timestamp per five-minute bucket. Combine meter
+		// movements in that bucket before attributing its usage.
+		if len(points)-1 > baseline && bucketUnix(next.At) == bucketUnix(prev.At) {
+			points[len(points)-1] = next
+		} else {
+			points = append(points, next)
+		}
+	}
+	return points
+}
+
+// meterSamples assigns an interval's usage proportionally within that
+// observation interval. An earlier partial segment keeps its own usage when
+// the next reading completes it. Buckets are assigned once.
+func meterSamples(readings []Reading, usage []Usage, step float64, percent bool) []MeterSample {
+	if len(readings) < 2 || step <= 0 {
+		return nil
+	}
+	points := movementReadings(readings, percent)
+	var samples []MeterSample
+	cursor := points[0]
+	includeStart := percent
+	sampleStart := cursor.Used
+	sampleStartAt := cursor.At
+	epsilon := step * 1e-9
+	var progress, cost, tokens float64
+	unpriced := false
+
+	for _, next := range points[1:] {
+		if next.Used < cursor.Used {
+			cursor, sampleStart, sampleStartAt, includeStart = next, next.Used, next.At, true
+			progress, cost, tokens, unpriced = 0, 0, 0, false
+			continue
+		}
+		charges := usageBetween(cursor.At, next.At, usage, includeStart)
+		delta := next.Used - cursor.Used
+		cursor, includeStart = next, false
+		for left := delta; left > epsilon; {
+			take := math.Min(left, step-progress)
+			share := take / delta
+			cost += float64(charges.cost) * share
+			tokens += float64(charges.tokens) * share
+			unpriced = unpriced || charges.unpriced
+			progress += take
+			left -= take
+			if progress < step-epsilon {
+				continue
+			}
+			sample := MeterSample{
+				From: sampleStart, To: sampleStart + step, Tokens: pricedValue(tokens),
+				FromAt: sampleStartAt.UTC().Format(time.RFC3339), ToAt: next.At.UTC().Format(time.RFC3339),
+			}
+			if !unpriced {
+				sample.CostMicros = pricedValue(cost)
+			}
+			if sample.CostMicros != nil || sample.Tokens != nil {
+				samples = append(samples, sample)
+			}
+			sampleStart += step
+			sampleStartAt = next.At
+			progress, cost, tokens, unpriced = 0, 0, 0, false
+		}
+	}
+	return samples
+}
+
+type measuredUsage struct {
+	cost, tokens int64
+	unpriced     bool
+}
+
+func usageBetween(prev, next time.Time, usage []Usage, includeStart bool) measuredUsage {
+	start, end := bucketUnix(prev), bucketUnix(next)
+	var found measuredUsage
+	for _, row := range usage {
+		sec := row.Start.UTC().Unix()
+		if row.Daily || sec < start || sec > end || (!includeStart && sec == start) {
+			continue
+		}
+		found.cost += row.CostMicros
+		found.tokens += row.Tokens
+		found.unpriced = found.unpriced || (row.Tokens > 0 && row.CostMicros <= 0)
+	}
+	return found
+}
+
+func isCreditBalance(reading Reading) bool {
+	switch strings.ToLower(strings.TrimSpace(reading.BalanceUnit)) {
+	case "credits", "credit", "points", "point", "积分":
+		return true
+	case "":
+		return reading.Provider == "codex" && reading.WindowID == "wallet"
+	default:
+		return false
+	}
+}
+
+func creditAmount(raw string) (float64, bool) {
+	amount, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(raw), ",", ""), 64)
+	return amount, err == nil && amount >= 0 && !math.IsInf(amount, 0)
+}
+
+func creditValuation(latest Reading, history, accountReadings []Reading, usage []Usage) *Valuation {
+	amount, ok := creditAmount(latest.Balance)
+	if !ok || amount <= 0 {
+		return nil
+	}
+	paid := map[int64]bool{}
+	gate := latest.Provider == "codex" && latest.WindowID == "wallet"
+	if gate {
+		for _, r := range accountReadings {
+			if r.Device == latest.Device && r.HasPercent && r.Used >= exhaustedPercent &&
+				(r.WindowID == "codex-primary" || r.WindowID == "codex-secondary") {
+				paid[r.At.Unix()] = true
+			}
+		}
+	}
+
+	sortReadings(history)
+	var runs [][]Reading
+	var series []Reading
+	closeRun := func() {
+		if len(series) > 1 {
+			runs = append(runs, series)
+		}
+		series = nil
+	}
+	for _, r := range history {
+		if r.Device != latest.Device {
+			continue
+		}
+		value, valid := creditAmount(r.Balance)
+		if !valid || (gate && !paid[r.At.Unix()]) {
+			closeRun()
+			continue
+		}
+		r.Used = -value
+		if len(series) > 0 && r.Used < series[len(series)-1].Used {
+			closeRun()
+		}
+		series = append(series, r)
+	}
+	closeRun()
+
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		last := run[len(run)-1]
+		step := creditStep(-run[0].Used, last.Used-run[0].Used)
+		samples := meterSamples(run, usage, step, false)
+		for j := range samples {
+			samples[j].From = -samples[j].From
+			samples[j].To = -samples[j].To
+		}
+		samples = trimTrailingRegimeShift(samples)
+		if estimate := estimateValue(step, amount, samples, false); estimate != nil {
+			return estimate
+		}
+	}
+	return nil
+}
+
+// Select a 1/2/5 step near one hundredth of the observed balance, bounded by
+// actual consumption so small but observed changes are still usable.
+func creditStep(balance, consumed float64) float64 {
+	target := math.Min(balance/100, consumed)
+	if target <= 0 || math.IsNaN(target) || math.IsInf(target, 0) {
+		return 0
+	}
+	base := math.Pow(10, math.Floor(math.Log10(target)))
+	switch {
+	case target >= base*5:
+		return base * 5
+	case target >= base*2:
+		return base * 2
+	default:
+		return base
+	}
+}

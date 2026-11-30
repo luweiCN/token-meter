@@ -118,8 +118,8 @@ func (s *Store) command(ctx context.Context, args []string) error {
 		return s.scan()
 	case "usage":
 		return s.usage(ctx, args[1:])
-	case "windows":
-		return s.windowsCommand(args[1:])
+	case "windows", "_quota-report":
+		return s.windowsCommand(args[1:], args[0] == "_quota-report")
 	case "sync":
 		return s.sync(ctx)
 	case "pair":
