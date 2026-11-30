@@ -148,6 +148,13 @@ public enum TokenMeterPaths {
                 rootURL: geminiDirectory.appendingPathComponent("antigravity-cli/conversations", isDirectory: true),
                 displayName: AntigravityCLIUsage.displayName
             ),
+            // Antigravity 2.0 桌面端使用与 CLI 相同的 SQLite 会话结构，目录为 .gemini/antigravity/conversations。
+            // stableSourceKey 含 path，与 antigravity-cli 天然不撞；provider_id 同为 "antigravity-cli"，两根汇总计入同一个 Antigravity。
+            DefaultScanRoot(
+                kind: .antigravitySQLite,
+                rootURL: geminiDirectory.appendingPathComponent("antigravity/conversations", isDirectory: true),
+                displayName: "Antigravity"
+            ),
             DefaultScanRoot(
                 kind: .geminiChat,
                 rootURL: geminiDirectory.appendingPathComponent("tmp", isDirectory: true),

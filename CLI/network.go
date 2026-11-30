@@ -215,7 +215,7 @@ func (s *Store) serve(ctx context.Context) error {
 		return err
 	})
 	workers.Go(func() { s.nativeLoop(ctx) })
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		client := &http.Client{Timeout: 2 * time.Minute}
 		start(time.Hour, "pricing", func() error { return refreshPrices(ctx, client, s.home) })
 	}

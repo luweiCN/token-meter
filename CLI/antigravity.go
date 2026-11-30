@@ -22,18 +22,24 @@ var antigravitySessionDB = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-
 var errAntigravityFormat = errors.New("unsupported Antigravity conversation format")
 
 func antigravitySources(home string) ([]source, error) {
-	root := filepath.Join(rootDir("GEMINI_CLI_HOME", home), ".gemini", "antigravity-cli", "conversations")
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+	gemini := filepath.Join(rootDir("GEMINI_CLI_HOME", home), ".gemini")
+	seen := map[string]bool{}
 	var sources []source
-	for _, entry := range entries {
-		if entry.Type().IsRegular() && antigravitySessionDB.MatchString(entry.Name()) {
-			sources = append(sources, source{filepath.Join(root, entry.Name()), antigravityAgent})
+	for _, dir := range []string{"antigravity-cli", "antigravity"} {
+		root := filepath.Join(gemini, dir, "conversations")
+		entries, err := os.ReadDir(root)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.Type().IsRegular() && antigravitySessionDB.MatchString(name) && !seen[name] {
+				seen[name] = true
+				sources = append(sources, source{filepath.Join(root, name), antigravityAgent})
+			}
 		}
 	}
 	return sources, nil

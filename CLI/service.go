@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 )
 
 func esc(s string) string { var b bytes.Buffer; xml.EscapeText(&b, []byte(s)); return b.String() }
@@ -407,19 +409,12 @@ func (s *Store) configureService(action, bootUser string, assoc *user.User) erro
 		task := "TokenMeter-" + assoc.Uid
 		switch action {
 		case "install":
-			// S4U schedules under the same user at boot without storing a password.
-			// Windows path components cannot contain a double quote.
-			quoted := make([]string, 0, len(args))
-			for _, a := range args {
-				quoted = append(quoted, "\""+strings.TrimRight(a, "\\")+"\"")
-			}
-			body := `<?xml version="1.0" encoding="UTF-8"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers><Principals><Principal id="owner"><UserId>` + esc(assoc.Uid) + `</UserId><LogonType>S4U</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure></Settings><Actions Context="owner"><Exec><Command>` + esc(launcher) + "</Command><Arguments>" + esc(strings.Join(quoted, " ")) + "</Arguments></Exec></Actions></Task>"
 			f, err := os.CreateTemp(s.dir, "task-*.xml")
 			if err != nil {
 				return err
 			}
 			defer os.Remove(f.Name())
-			_, err = f.WriteString(body)
+			_, err = f.Write(windowsTaskXML(assoc.Uid, launcher, args))
 			ce := f.Close()
 			if err != nil {
 				return err
@@ -439,4 +434,24 @@ func (s *Store) configureService(action, bootUser string, assoc *user.User) erro
 		}
 	}
 	return fmt.Errorf("unsupported service action %q on %s", action, runtime.GOOS)
+}
+
+// windowsTaskXML encodes a Task Scheduler definition as UTF-16LE with BOM.
+// schtasks.exe loads /XML files into a UTF-16 BSTR before parsing, so declaring
+// UTF-8 causes MSXML to reject the XML with "unable to switch encoding".
+func windowsTaskXML(userID, launcher string, args []string) []byte {
+	// S4U schedules under the same user at boot without storing a password.
+	// Windows path components cannot contain a double quote.
+	quoted := make([]string, 0, len(args))
+	for _, a := range args {
+		quoted = append(quoted, "\""+strings.TrimRight(a, "\\")+"\"")
+	}
+	body := `<?xml version="1.0" encoding="UTF-16"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers><Principals><Principal id="owner"><UserId>` + esc(userID) + `</UserId><LogonType>S4U</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure></Settings><Actions Context="owner"><Exec><Command>` + esc(launcher) + "</Command><Arguments>" + esc(strings.Join(quoted, " ")) + "</Arguments></Exec></Actions></Task>"
+	words := utf16.Encode([]rune(body))
+	encoded := make([]byte, 2+len(words)*2)
+	encoded[0], encoded[1] = 0xFF, 0xFE
+	for i, w := range words {
+		binary.LittleEndian.PutUint16(encoded[2+i*2:], w)
+	}
+	return encoded
 }

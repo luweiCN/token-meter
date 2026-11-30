@@ -97,9 +97,10 @@ func (s *Store) discover() ([]source, error) {
 			}
 		}
 	}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		codex := rootDir("CODEX_HOME", filepath.Join(s.home, ".codex"))
 		for _, directory := range []string{"sessions", "archived_sessions"} {
-			err := walk(filepath.Join(s.home, ".codex", directory), func(path string, entry fs.DirEntry) error {
+			err := walk(filepath.Join(codex, directory), func(path string, entry fs.DirEntry) error {
 				if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), "rollout-") && filepath.Ext(path) == ".jsonl" {
 					out = append(out, source{path, "codex"})
 				}

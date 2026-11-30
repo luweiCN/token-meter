@@ -25,8 +25,8 @@ func agyTestInteger(tag, value uint64) []byte {
 }
 
 func TestLinuxAntigravityReplicatesCommittedUsage(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("standalone Antigravity uses the Linux collector")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("standalone Antigravity uses the Linux/Windows collector")
 	}
 	t.Setenv("GEMINI_CLI_HOME", "")
 	origin, receiver := testStore(t), testStore(t)
@@ -81,5 +81,29 @@ func TestLinuxAntigravityReplicatesCommittedUsage(t *testing.T) {
 		if usage.Input != 7 || usage.Output != 5 || usage.CacheRead != 11 || usage.CacheWrite != 1 || usage.Events != 1 {
 			t.Fatalf("unexpected Antigravity generation: %+v", usage)
 		}
+	}
+}
+
+func TestAntigravitySourcesIncludeDesktopAndCLIDatabases(t *testing.T) {
+	t.Setenv("GEMINI_CLI_HOME", "")
+	home := t.TempDir()
+	cliID := "6c5ba0bd-6933-43cb-a100-000000000001.db"
+	appID := "6c5ba0bd-6933-43cb-a100-000000000002.db"
+	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity-cli", "conversations", cliID), nil)
+	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", cliID), nil)
+	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", appID), nil)
+	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", "6c5ba0bd-6933-43cb-a100-000000000003.pb"), nil)
+	writeTestFile(t, filepath.Join(home, ".gemini", "antigravity", "conversations", "conversation_summaries.db"), nil)
+
+	sources, err := antigravitySources(home)
+	check(t, err)
+	if len(sources) != 2 {
+		t.Fatalf("expected 2 deduplicated Antigravity SQLite databases, got %+v", sources)
+	}
+	if filepath.Base(sources[0].path) != cliID || filepath.Base(filepath.Dir(filepath.Dir(sources[0].path))) != "antigravity-cli" {
+		t.Fatalf("unexpected first Antigravity source: %+v", sources[0])
+	}
+	if filepath.Base(sources[1].path) != appID || filepath.Base(filepath.Dir(filepath.Dir(sources[1].path))) != "antigravity" {
+		t.Fatalf("unexpected second Antigravity source: %+v", sources[1])
 	}
 }
