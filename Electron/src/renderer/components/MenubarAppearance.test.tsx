@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SettingsSnapshot } from '../api.js';
@@ -50,7 +50,7 @@ describe('MenubarAppearance', () => {
   async function mount(partial?: Partial<SettingsSnapshot['menubarAppearance']>) {
     (window.tokenMeter.settings.get as ReturnType<typeof vi.fn>).mockResolvedValue(snapshotWith(partial));
     await settingsStore.load();
-    return render(<MenubarAppearance onBack={() => {}} />);
+    return render(<MenubarAppearance />);
   }
 
   it('gallery click applies style patch with side effects', async () => {
@@ -59,9 +59,11 @@ describe('MenubarAppearance', () => {
       .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
     await mount();
 
+    fireEvent.click(screen.getByText('样式', { selector: 'summary' }));
     fireEvent.click(screen.getByRole('button', { name: /纯数字/ }));
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({ menubarStyle: 'digits', menubarShowGlyph: false }));
 
+    await waitFor(() => expect(document.querySelector('fieldset')?.disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: /双层堆叠/ }));
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ menubarStyle: 'deck2', menubarShowNumber: true, menubarShowGlyph: false })
@@ -102,8 +104,23 @@ describe('MenubarAppearance', () => {
       .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
     await mount();
 
-    fireEvent.click(screen.getByRole('button', { name: '5h 在前' }));
+    fireEvent.click(screen.getByRole('button', { name: '5 小时在前' }));
     expect(spy).toHaveBeenCalledWith(expect.objectContaining({ menubarWindowOrder: 'shortFirst' }));
+  });
+
+  it('toggles per-provider visibility and window selections inline beneath the preview', async () => {
+    const spy = vi
+      .spyOn(settingsStore, 'applyPatch')
+      .mockResolvedValue({ requestedVersion: 4, status: 'pending' });
+    await mount();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Codex 菜单栏显示' }));
+    expect(spy).toHaveBeenCalledWith({ providerMenubarVisible: { codex: false } });
+
+    await waitFor(() => expect(document.querySelector('fieldset')?.disabled).toBe(false));
+    const glyphGroup = screen.getByRole('group', { name: 'Codex 图形窗口' });
+    fireEvent.click(glyphGroup.querySelector('button')!);
+    expect(spy).toHaveBeenCalledWith({ providerGlyphWindows: { codex: ['7d'] } });
   });
 });
 

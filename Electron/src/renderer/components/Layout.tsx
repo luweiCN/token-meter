@@ -7,7 +7,7 @@ import { TrafficLightHover } from './TrafficLightHover.js';
 
 export type RouteName = 'dashboard' | 'projects' | 'sessions' | 'models' | 'providers' | 'devices' | 'settings';
 
-/// 侧栏导航。索引状态已并入设置页「数据」区，不再单列。
+/// 主窗口的侧栏导航。
 const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
   {
     route: 'dashboard',
@@ -49,13 +49,11 @@ const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
   },
   {
     route: 'providers',
-    label: '供应商',
+    label: '额度报告',
     icon: (
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <rect x="1.5" y="1.5" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
-        <rect x="8" y="1.5" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
-        <rect x="1.5" y="8" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
-        <rect x="8" y="8" width="4.5" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+        <rect x="2.5" y="1.5" width="9" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M5 5h4m-4 3h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
       </svg>
     )
   },

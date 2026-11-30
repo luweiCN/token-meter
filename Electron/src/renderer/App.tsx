@@ -10,7 +10,7 @@ import { Overview } from './routes/Overview.js';
 import { Projects } from './routes/Projects.js';
 import { Providers } from './routes/Providers.js';
 import { Sessions } from './routes/Sessions.js';
-import { Settings } from './routes/Settings.js';
+import { Settings, type SettingsSection } from './routes/Settings.js';
 import { settingsStore } from './stores/settingsStore.js';
 import './styles.css';
 // tailwind.css 在 styles.css 之后:utilities 未分层,与 styles.css 平级按
@@ -32,10 +32,18 @@ function indexStatusErrorMessage(unknownError: unknown) {
 
 export function AppShell() {
   const [route, setRoute] = useState<RouteName>('dashboard');
+  const [settingsNav, setSettingsNav] = useState<{ section: SettingsSection; providerId?: string; key: number }>({
+    section: 'providers',
+    key: 0
+  });
   const [indexStatusState, setIndexStatusState] = useState<IndexStatusState>({ kind: 'loading' });
   const [isScanning, setIsScanning] = useState(false);
   const [pairInvitation, setPairInvitation] = useState<string | null>(null);
   const handledInvitation = useCallback(() => setPairInvitation(null), []);
+  const openProviderSettings = useCallback((providerId?: string) => {
+    setSettingsNav((prev) => ({ section: 'providers', providerId, key: prev.key + 1 }));
+    setRoute('settings');
+  }, []);
   useEffect(() => {
     let mounted = true;
     const pairing = window.tokenMeter.pairing;
@@ -69,7 +77,7 @@ export function AppShell() {
   }, []);
 
   // 概览页（Overview）自持数据与自动刷新；App 只维护索引状态摘要，
-  // 供侧栏底部的「上次扫描」显示（索引状态明细已并入设置页数据区）。
+  // 供侧栏底部的「上次扫描」显示。扫描目录明细在对应 Agent 的设置中。
   const refreshIndexStatus = useCallback(async () => {
     try {
       setIndexStatusState({ kind: 'loaded', status: await window.tokenMeter.index.status() });
@@ -154,8 +162,14 @@ export function AppShell() {
       {route === 'sessions' && <Sessions />}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
       {route === 'models' && <Models />}
-      {route === 'providers' && <Providers />}
-      {route === 'settings' && <Settings />}
+      {route === 'providers' && <Providers onManageProviders={openProviderSettings} />}
+      {route === 'settings' && (
+        <Settings
+          initialSection={settingsNav.section}
+          initialProviderId={settingsNav.providerId}
+          sectionRequestKey={settingsNav.key}
+        />
+      )}
     </Layout>
   );
 }

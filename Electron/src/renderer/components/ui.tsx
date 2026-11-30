@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 
 /// 项目统一基础组件(设计稿 components.html,类名与稿同名)。
 /// 原生 <select>/<input type=time> 的系统控件跟不上设计语言,全部自绘;
@@ -88,7 +88,7 @@ export function Button({
   variant?: ButtonVariant;
   size?: 'sm' | 'md';
   loading?: boolean;
-} & ButtonHTMLAttributes<HTMLButtonElement>) {
+} & ComponentProps<'button'>) {
   const variantClass = {
     primary: ' primary',
     secondary: '',

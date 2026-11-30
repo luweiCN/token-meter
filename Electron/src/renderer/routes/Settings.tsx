@@ -1,48 +1,74 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Bell, Database, Monitor, PanelTop, Plug, Terminal } from 'lucide-react';
+import { Dialog } from 'radix-ui';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import type { AgentBinaryStatus, FailedFileSummary, IndexStatusResult, ScanProgress, ScanRootSummary } from '../api.js';
-import { MenubarAppearance, currentStyleName, previewStateFromSettings } from '../components/MenubarAppearance.js';
-import { MenubarPreviewBar } from '../components/MenubarPreview.js';
-import { showToast } from '../components/toast.js';
-import { formatBytes, formatRelative, parseUtcTimestamp } from '../format.js';
+import type { IndexStatusResult, ScanProgress, WindowAccount, WindowPreferencePatch, WindowReport } from '../api.js';
+import { AgentSettings, ScanSources, unassignedScanRoots } from '../components/AgentSettings.js';
+import { DetailDialog } from '../components/DetailDialog.js';
+import { MenubarAppearance, currentStyleName } from '../components/MenubarAppearance.js';
+import { QuotaProviderManager } from '../components/QuotaProviders.js';
+import { formatCount, formatDuration } from '../format.js';
+import { QUOTA_PROVIDERS } from '../providers.js';
 import { settingsStore, useSettings } from '../stores/settingsStore.js';
-import type { SettingsApplyRequest } from '../stores/settingsStore.js';
+import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { applyThemePref, storedThemePref, type ThemePref } from '../theme.js';
+import './settings.css';
 
-/// 支持 hooks 状态上报的 coding agent（与 Swift 侧 AgentSessionEvent.allowedAgentKinds 同名单）。
-/// aghow 文案避免出现「settings」字样——测试的英文脚手架黑名单做大小写不敏感子串匹配。
-const AGENT_KINDS: Array<{ id: string; label: string; how: string }> = [
-  { id: 'claudeCode', label: 'Claude Code', how: '会话 hooks 写入 ~/.claude' },
-  { id: 'codex', label: 'Codex CLI', how: 'hooks 写入 ~/.codex/hooks.json' },
-  { id: 'omp', label: 'OMP', how: '插件安装到 ~/.omp/agent/extensions' },
-  { id: 'opencode', label: 'OpenCode', how: '暂无集成 · 仅统计开关' },
-  { id: 'reasonix', label: 'Reasonix', how: '自动统计 ~/.reasonix/stats 用量流水' },
-  { id: 'dsh', label: 'DeepSeek Harness', how: '自动统计 ~/.dsh 会话流水' },
-  { id: 'grok', label: 'Grok Build', how: '自动统计 ~/.grok 会话流水' },
-  { id: 'qwenCode', label: '千问 Code', how: '自动统计 ~/.qwen 会话与用量账本' },
-  { id: 'qoder', label: 'Qoder', how: '自动统计 ~/.qoder-cn/projects，区分 CLI 与桌面端' },
-  { id: 'workbuddy', label: 'WorkBuddy', how: '自动统计 ~/.workbuddy/projects 与本地 Credits' },
-  { id: 'antigravityCLI', label: 'Antigravity CLI', how: '读取 agy 本地会话的模型用量' },
-  { id: 'geminiCLI', label: 'Gemini CLI', how: '读取 Gemini CLI 保存的会话用量' }
-];
+export type SettingsSection = 'providers' | 'agents' | 'database' | 'menubar' | 'window' | 'notifications';
 
-const SCAN_INTERVALS: Array<{ seconds: number; label: string }> = [
+const SCAN_INTERVALS = [
   { seconds: 30, label: '30 秒' },
   { seconds: 60, label: '60 秒' },
   { seconds: 120, label: '2 分钟' },
   { seconds: 300, label: '5 分钟' }
 ];
 
+const THEMES: Array<{ value: ThemePref; label: string }> = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' }
+];
 
-export function Settings() {
+const CURRENCIES = [
+  { value: 'usd', label: '美元' },
+  { value: 'cny', label: '人民币' }
+] as const;
+
+interface SettingsNavItem {
+  id: SettingsSection;
+  label: string;
+  summary: string;
+  icon: ReactNode;
+}
+
+export function Settings({
+  initialSection = 'providers',
+  initialProviderId,
+  sectionRequestKey = 0
+}: {
+  initialSection?: SettingsSection;
+  initialProviderId?: string;
+  sectionRequestKey?: number;
+} = {}) {
   const settings = useSettings();
-  const [subview, setSubview] = useState<'main' | 'menubar'>('main');
+  const [section, setSection] = useState<SettingsSection>(initialSection);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [savedTick, setSavedTick] = useState<string | null>(null);
   const [indexStatus, setIndexStatus] = useState<IndexStatusResult | null>(null);
-  const [rebuildDialog, setRebuildDialog] = useState(false);
-  const [rebuildNote, setRebuildNote] = useState<string | null>(null);
-  const [theme, setTheme] = useState<ThemePref>(storedThemePref);
+  const [indexError, setIndexError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ScanProgress | null>(null);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [rebuildError, setRebuildError] = useState<string | null>(null);
+  const [quotaReport, setQuotaReport] = useState<WindowReport | null>(null);
+  const [quotaRefreshing, setQuotaRefreshing] = useState(false);
+  const [theme, setTheme] = useState(storedThemePref);
+  const themeName = THEMES.find((item) => item.value === theme)?.label ?? '跟随系统';
+  const currencyName = CURRENCIES.find((item) => item.value === settings.displayCurrency)?.label ?? '美元';
+
+  useEffect(() => {
+    if (sectionRequestKey > 0) {
+      setSection(initialSection);
+    }
+  }, [initialSection, sectionRequestKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -51,11 +77,10 @@ export function Settings() {
         await settingsStore.load();
         if (!cancelled) setLoadError(null);
       } catch (error) {
-        const message = error instanceof Error ? error.message : '设置加载失败';
-        if (!cancelled) setLoadError(message);
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : '未知错误');
       }
     };
-    load();
+    void load();
     window.addEventListener('focus', load);
     return () => {
       cancelled = true;
@@ -63,446 +88,450 @@ export function Settings() {
     };
   }, []);
 
-  // 目录扫描状态跟随事件驱动刷新：hooks 上报/扫描完成 → invalidate → 重拉，
-  // 「最近扫描」不再是打开页面那一刻的过期快照。
-  useEffect(() => {
-    const refreshStatus = () => {
-      void window.tokenMeter.index.status().then(setIndexStatus).catch(() => {});
-    };
-    refreshStatus();
-    return window.tokenMeter.overview.onInvalidate(refreshStatus);
-  }, []);
-
-  /// 即时保存：成功/失败走全局 toast（页面顶部），卡片级 savetick 作局部反馈。
-  const apply = (patch: Promise<SettingsApplyRequest>, tick: string) => {
-    void patch.then((result) => {
-      if (result.status === 'failed') {
-        showToast('error', `设置保存失败：${result.error?.message ?? '未知设置错误'}`);
-        return;
-      }
-      showToast('ok', '已保存');
-      setSavedTick(tick);
-      window.setTimeout(() => {
-        setSavedTick((current) => (current === tick ? null : current));
-      }, 2000);
-    }).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : '未知设置错误';
-      showToast('error', `设置保存失败：${message}`);
-    });
-  };
-
-  const changeTheme = (next: ThemePref) => {
-    setTheme(next);
-    applyThemePref(next);
-  };
-
-  // D 区额度告警：开关状态 = 阈值 > 0；滑条拖动用 draft 即时显示、松手才保存。
-  const [notifyAuth, setNotifyAuth] = useState<string>('unknown');
-  const [thresholdDraft, setThresholdDraft] = useState<number | null>(null);
-  const alertOn = settings.quotaUsedThresholdPercent > 0;
-  const thresholdShown = thresholdDraft ?? (alertOn ? settings.quotaUsedThresholdPercent : 85);
-
-  useEffect(() => {
-    void window.tokenMeter.notifications.state().then(setNotifyAuth).catch(() => {});
-  }, []);
-
-  const toggleQuotaAlert = () => {
-    if (alertOn) {
-      setThresholdDraft(null);
-      apply(settingsStore.applyPatch({ quotaUsedThresholdPercent: 0 }), 'notify');
-      return;
-    }
-    apply(settingsStore.applyPatch({ quotaUsedThresholdPercent: thresholdShown }), 'notify');
-    // 开启时顺路请求系统授权（未决定时弹系统框；已拒绝时返回 denied，下方提示接管）。
-    void window.tokenMeter.notifications.requestAuthorization().then(setNotifyAuth).catch(() => {});
-  };
-
-  const commitThreshold = () => {
-    if (!alertOn || thresholdDraft === null || thresholdDraft === settings.quotaUsedThresholdPercent) return;
-    apply(settingsStore.applyPatch({ quotaUsedThresholdPercent: thresholdDraft }), 'notify');
-  };
-
-  // A 区 agent CLI 检测：挂载查一次，「重新检测」手动再查。null = 菜单栏应用不可达。
-  const [agentDetect, setAgentDetect] = useState<Map<string, AgentBinaryStatus> | null>(null);
-  const [detecting, setDetecting] = useState(false);
-
-  const runDetect = useCallback(async () => {
-    setDetecting(true);
+  const refreshQuota = useCallback(async () => {
+    const api = window.tokenMeter?.windows?.report;
+    if (!api) return;
+    setQuotaRefreshing(true);
     try {
-      const statuses = await window.tokenMeter.agents.detect();
-      setAgentDetect(statuses === null ? null : new Map(statuses.map((s) => [s.kind, s])));
+      setQuotaReport(await api({}));
     } catch {
-      setAgentDetect(null);
+      // 额度报告读取失败时不阻塞设置页其他功能。
     } finally {
-      setDetecting(false);
+      setQuotaRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    void runDetect();
-  }, [runDetect]);
+    void refreshQuota();
+  }, [refreshQuota]);
 
-  // 会话数据库重建（原「索引状态」页的功能并入此处）：流式进度驱动下方源卡片。
-  const [rebuilding, setRebuilding] = useState(false);
-  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
-  useEffect(() => window.tokenMeter.index.onScanProgress(setScanProgress), []);
+  const saveQuotaPreferences = useCallback(async (patch: WindowPreferencePatch) => {
+    await window.tokenMeter.windows.savePreferences(patch);
+    await refreshQuota();
+  }, [refreshQuota]);
 
-  const startRebuild = () => {
-    setRebuildDialog(false);
-    setRebuildNote(null);
+  const refreshIndex = useCallback(async () => {
+    try {
+      setIndexStatus(await window.tokenMeter.index.status());
+      setIndexError(null);
+    } catch (error) {
+      setIndexError(error instanceof Error ? error.message : '未知错误');
+      throw error;
+    }
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => { void refreshIndex().catch(() => {}); };
+    refresh();
+    return window.tokenMeter.overview.onInvalidate(refresh);
+  }, [refreshIndex]);
+
+  useEffect(() => window.tokenMeter.index.onScanProgress(setProgress), []);
+
+  async function rebuild() {
     setRebuilding(true);
-    setScanProgress(null);
-    void window.tokenMeter.index.startFullReindex()
-      .then(() => window.tokenMeter.index.status().then(setIndexStatus))
-      .catch((error: unknown) => {
-        setRebuildNote(`数据库重建失败：${error instanceof Error ? error.message : '未知错误'}`);
-      })
-      .finally(() => {
-        setRebuilding(false);
-        setScanProgress(null);
-      });
-  };
-
-  const toggleRoot = (root: ScanRootSummary) => {
-    void window.tokenMeter.index.setRootEnabled(root.id, !root.enabled)
-      .then(() => {
-        showToast('ok', root.enabled ? `已暂停「${root.displayName}」目录扫描` : `已恢复「${root.displayName}」目录扫描`);
-        return window.tokenMeter.index.status().then(setIndexStatus);
-      })
-      .catch((error: unknown) => {
-        showToast('error', `目录开关保存失败：${error instanceof Error ? error.message : '未知错误'}`);
-      });
-  };
-
-  if (subview === 'menubar') {
-    return <MenubarAppearance onBack={() => setSubview('main')} />;
+    setRebuildError(null);
+    setProgress(null);
+    try {
+      await window.tokenMeter.index.startFullReindex();
+      await refreshIndex().catch(() => {});
+    } catch (error) {
+      setRebuildError(error instanceof Error ? error.message : '未知错误');
+    } finally {
+      setProgress(null);
+      setRebuilding(false);
+    }
   }
 
+  const interval = SCAN_INTERVALS.find((item) => item.seconds === settings.autoRefreshSeconds)?.label ??
+    formatDuration(settings.autoRefreshSeconds * 1000);
+
+  const enabledProvidersCount = useMemo(() => (
+    QUOTA_PROVIDERS.filter((provider) => {
+      const override = settings.providerOverrides.find((item) => item.providerId === provider.id);
+      return override?.enabled ?? provider.id !== 'antigravity';
+    }).length
+  ), [settings.providerOverrides]);
+
+  const quotaAccounts: WindowAccount[] = useMemo(() => {
+    const source = Array.isArray(quotaReport?.groups) ? quotaReport.groups : quotaReport?.accounts ?? [];
+    return [...source];
+  }, [quotaReport]);
+
+  const navGroups: Array<{ id: string; title: string; items: SettingsNavItem[] }> = [
+    {
+      id: 'settings-data-title',
+      title: '接入与数据',
+      items: [
+        {
+          id: 'providers',
+          label: '额度供应商',
+          summary: `${enabledProvidersCount}/${QUOTA_PROVIDERS.length}`,
+          icon: <Plug size={16} aria-hidden="true" />
+        },
+        {
+          id: 'agents',
+          label: 'Coding Agent',
+          summary: `${settings.enabledAgentKinds.length} 项`,
+          icon: <Terminal size={16} aria-hidden="true" />
+        },
+        {
+          id: 'database',
+          label: '会话数据库',
+          summary: rebuilding ? '重建中' : interval,
+          icon: <Database size={16} aria-hidden="true" />
+        }
+      ]
+    },
+    {
+      id: 'settings-display-title',
+      title: '显示与提醒',
+      items: [
+        {
+          id: 'menubar',
+          label: '菜单栏外观',
+          summary: currentStyleName(settings),
+          icon: <PanelTop size={16} aria-hidden="true" />
+        },
+        {
+          id: 'window',
+          label: '主窗口',
+          summary: `${themeName} · ${currencyName}`,
+          icon: <Monitor size={16} aria-hidden="true" />
+        },
+        {
+          id: 'notifications',
+          label: '额度通知',
+          summary: settings.quotaUsedThresholdPercent > 0 ? `${settings.quotaUsedThresholdPercent}%` : '已关闭',
+          icon: <Bell size={16} aria-hidden="true" />
+        }
+      ]
+    }
+  ];
+
   return (
-    <section className="view">
-      <div className="vhead">
-        <h1>设置</h1>
-      </div>
+    <section className="view settings-view">
+      <header className="vhead"><h1>设置</h1></header>
+      {loadError ? <p className="status-error settings-load-error" role="status">设置加载失败：{loadError}</p> : null}
 
-      {/* A. Coding Agent 集成 */}
-      <div className="card" aria-label="Coding Agent 集成">
-        <div className="chead">
-          <div>
-            <h2>Coding Agent 集成</h2>
-            <div className="desc">开启后读取该 Agent 的本地会话数据并计入统计</div>
-          </div>
-          <span className={savedTick === 'agents' ? 'savetick show' : 'savetick'}>已保存 ✓</span>
-          <button className="btn" type="button" disabled={detecting} onClick={() => void runDetect()}>
-            {detecting ? '检测中…' : '重新检测'}
-          </button>
-        </div>
-        <div>
-          {AGENT_KINDS.map((agent) => {
-            const enabled = settings.enabledAgentKinds.includes(agent.id);
-            const detect = agentDetect?.get(agent.id);
-            const cliMissing = enabled && detect !== undefined && !detect.found;
-            return (
-              <div className="setrow agrow" data-state={cliMissing ? 'fail' : enabled ? 'ok' : 'off'} key={agent.id}>
-                <button
-                  type="button"
-                  className={enabled ? 'sw on' : 'sw'}
-                  aria-pressed={enabled}
-                  aria-label={agent.label}
-                  onClick={() => {
-                    const next = enabled
-                      ? settings.enabledAgentKinds.filter((kind) => kind !== agent.id)
-                      : [...settings.enabledAgentKinds, agent.id];
-                    apply(settingsStore.updateEnabledAgentKinds(next), 'agents');
-                  }}
-                />
-                <div className="agmain grow">
-                  <div className="agtop">
-                    <b>{agent.label}</b>
-                    <span className="pill">{cliMissing ? '未找到命令行' : enabled ? '已集成' : '未集成'}</span>
-                  </div>
-                  <div className="aghow">{agent.how}</div>
-                  {detect?.found ? (
-                    <div className="aghow agver">
-                      {detect.version ?? '版本未知'}
-                      {detect.path ? ` · ${detect.path}` : ''}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        {agentDetect === null ? (
-          <p className="muted" role="note">命令行检测不可用——菜单栏应用未在运行。</p>
-        ) : null}
-      </div>
+      <div className="settings-shell">
+        <nav className="settings-nav" aria-label="设置分类">
+          {navGroups.map((group) => (
+            <div className="settings-nav-group" key={group.id}>
+              <h2 id={group.id}>{group.title}</h2>
+              <ul className="settings-nav-list" aria-labelledby={group.id}>
+                {group.items.map((item) => {
+                  const active = section === item.id;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        className={active ? 'settings-nav-btn active' : 'settings-nav-btn'}
+                        aria-label={item.label}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => setSection(item.id)}
+                      >
+                        <span className="settings-icon">{item.icon}</span>
+                        <span className="settings-nav-label">{item.label}</span>
+                        <span className="settings-nav-meta">{item.summary}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
 
-      <p className="muted">显示名、启停、应用内密钥、Codex 重置卡和菜单栏窗口在侧栏「供应商」。</p>
+        <div className="settings-content">
+          {section === 'providers' ? (
+            <QuotaProviderManager
+              accounts={quotaAccounts}
+              initialProviderId={initialProviderId}
+              refreshing={quotaRefreshing}
+              onRefresh={refreshQuota}
+              onSaveAccount={saveQuotaPreferences}
+              onOpenMenubar={() => setSection('menubar')}
+            />
+          ) : null}
 
-      {/* C + D：刷新 / 通知 */}
-      <div className="card" aria-label="刷新">
-        <div className="chead">
-          <div>
-            <h2>刷新</h2>
-          </div>
-          <span className={savedTick === 'refresh' ? 'savetick show' : 'savetick'}>已保存 ✓</span>
-        </div>
-        <div className="setrow">
-          <span>会话扫描间隔</span>
-          <div className="grow" />
-          <div className="seg" role="group" aria-label="扫描间隔">
-            {SCAN_INTERVALS.map((interval) => (
-              <button
-                key={interval.seconds}
-                type="button"
-                className={settings.autoRefreshSeconds === interval.seconds ? 'on' : ''}
-                aria-pressed={settings.autoRefreshSeconds === interval.seconds}
-                onClick={() => {
-                  apply(settingsStore.applyPatch({ autoRefreshSeconds: interval.seconds }), 'refresh');
-                }}
-              >
-                {interval.label}
-              </button>
-            ))}
-          </div>
+          {section === 'agents' ? (
+            <AgentSettings
+              status={indexStatus}
+              indexError={indexError}
+              progress={progress}
+              refresh={refreshIndex}
+            />
+          ) : null}
+
+          {section === 'database' ? (
+            <DatabaseSettings
+              status={indexStatus}
+              indexError={indexError}
+              refresh={refreshIndex}
+              progress={progress}
+              rebuilding={rebuilding}
+              error={rebuildError}
+              onRebuild={rebuild}
+            />
+          ) : null}
+
+          {section === 'menubar' ? (
+            <div className="settings-panel settings-menubar-panel">
+              <MenubarAppearance />
+            </div>
+          ) : null}
+
+          {section === 'window' ? (
+            <WindowSettings
+              theme={theme}
+              onTheme={(value) => { setTheme(value); applyThemePref(value); }}
+            />
+          ) : null}
+
+          {section === 'notifications' ? <NotificationSettings /> : null}
         </div>
       </div>
+    </section>
+  );
+}
 
-      {/* 金额显示：美元为计价基准，人民币按每日汇率在显示层换算 */}
-      <div className="card" aria-label="金额显示">
-        <div className="chead">
-          <div>
-            <h2>金额显示</h2>
-            <div className="desc">美元为计价基准，人民币按每日汇率换算</div>
-          </div>
-          <span className={savedTick === 'currency' ? 'savetick show' : 'savetick'}>已保存 ✓</span>
+function WindowSettings({ theme, onTheme }: { theme: ThemePref; onTheme: (theme: ThemePref) => void }) {
+  const settings = useSettings();
+  const { save, saving, saveError } = useSettingsSave();
+  return (
+    <div className="settings-stack">
+      <section className="qp-card" aria-label="主窗口外观">
+        <div className="qp-card-head">
+          <h3>主窗口</h3>
         </div>
-        <div className="setrow">
-          <span>显示币种</span>
-          <div className="grow" />
-          <div className="seg" role="group" aria-label="显示币种">
-            {([['usd', '美元'], ['cny', '人民币']] as const).map(([value, label]) => (
+        <div className="detail-row">
+          <div>
+            <span>配色</span>
+            <p className="detail-note">切换主窗口浅色或深色主题，或跟随 macOS 外观。</p>
+          </div>
+          <div className="seg" role="group" aria-label="主窗口配色">
+            {THEMES.map(({ value, label }) => (
               <button
                 key={value}
                 type="button"
-                className={settings.displayCurrency === value ? 'on' : ''}
-                aria-pressed={settings.displayCurrency === value}
-                onClick={() => {
-                  apply(settingsStore.applyPatch({ displayCurrency: value }), 'currency');
-                }}
+                className={theme === value ? 'on' : ''}
+                aria-pressed={theme === value}
+                onClick={() => onTheme(value)}
               >
                 {label}
               </button>
             ))}
           </div>
         </div>
-      </div>
-
-      <div className="card" aria-label="通知">
-        <div className="chead">
+        <div className="detail-row">
           <div>
-            <h2>通知</h2>
+            <span>显示币种</span>
+            <p className="detail-note">人民币金额按每日汇率换算。</p>
           </div>
-          <span className={savedTick === 'notify' ? 'savetick show' : 'savetick'}>已保存 ✓</span>
-        </div>
-        <div className="setrow">
-          <button
-            type="button"
-            className={alertOn ? 'sw on' : 'sw'}
-            aria-pressed={alertOn}
-            aria-label="额度告警开关"
-            onClick={toggleQuotaAlert}
-          />
-          <span>额度用量达阈值时告警</span>
-          <div className="grow" />
-          <div className="threshold">
-            <input
-              type="range"
-              min="50"
-              max="100"
-              step="5"
-              value={thresholdShown}
-              aria-label="告警阈值"
-              disabled={!alertOn}
-              onChange={(e) => setThresholdDraft(Number(e.target.value))}
-              onPointerUp={commitThreshold}
-              onKeyUp={commitThreshold}
-            />
-            <span className="num">{thresholdShown}%</span>
+          <div className="seg" role="group" aria-label="显示币种">
+            {CURRENCIES.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                className={settings.displayCurrency === value ? 'on' : ''}
+                aria-pressed={settings.displayCurrency === value}
+                disabled={saving}
+                onClick={() => void save({ displayCurrency: value })}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
-        {alertOn && notifyAuth === 'denied' ? (
-          <p className="muted" role="note">
-            系统通知权限被拒绝——请在「系统设置 → 通知」里允许 TokenMeter，否则告警发不出来。
-          </p>
-        ) : null}
-      </div>
-
-      {/* E. 数据（含索引状态：每个扫描源一张卡，进度/错误就地展示） */}
-      <div className="card" aria-label="数据">
-        <div className="chead">
-          <div>
-            <h2>数据</h2>
-            {indexStatus ? (
-              <div className="desc">
-                已索引 {indexStatus.roots.reduce((sum, r) => sum + r.eventsCount, 0).toLocaleString()} 条事件
-              </div>
-            ) : null}
-          </div>
-        </div>
-        <div>
-          {(indexStatus?.roots ?? []).map((root) => (
-            <SourceRow
-              root={root}
-              key={root.id}
-              failedFiles={(indexStatus?.failedFiles ?? []).filter((f) => f.scanRootId === root.id)}
-              rebuilding={rebuilding}
-              progress={scanProgress}
-              onToggle={toggleRoot}
-            />
-          ))}
-        </div>
-        <div className="setrow" style={{ marginTop: 4 }}>
-          <span>数据库位置</span>
-          <span className="dircol grow">~/.token-meter/tokenmeter.sqlite</span>
-        </div>
-        <div className="dangerzone">
-          <div>
-            <b>重建会话数据库</b>
-            <div className="dz-desc">清空所有已索引的会话数据并按启用的根目录从头扫描 · 保留设置和 agent 原始日志</div>
-          </div>
-          <button className="btn danger" type="button" disabled={rebuilding} onClick={() => setRebuildDialog(true)}>
-            {rebuilding ? '正在重建…' : '重建数据库…'}
-          </button>
-        </div>
-        {rebuildNote ? <p className="muted" role="status">{rebuildNote}</p> : null}
-      </div>
-
-      {/* 菜单栏外观 — 入口摘要卡（完整配置在下钻页） */}
-      <div
-        className="card mbentry"
-        role="button"
-        tabIndex={0}
-        aria-label="菜单栏外观"
-        onClick={() => setSubview('menubar')}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') setSubview('menubar');
-        }}
-      >
-        <div className="chead" style={{ marginBottom: 10 }}>
-          <div>
-            <h2>菜单栏外观</h2>
-            <div className="desc">配置菜单栏样式、峰/谷标识和弹窗时段显示</div>
-          </div>
-          <span className="mbcur num">{currentStyleName(settings)}</span>
-          <button
-            className="btn"
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setSubview('menubar');
-            }}
-          >
-            配置 →
-          </button>
-        </div>
-        <MenubarPreviewBar mode="dark" state={previewStateFromSettings(settings)} />
-      </div>
-
-      {/* 外观 */}
-      <div className="card" aria-label="外观">
-        <div className="chead">
-          <div>
-            <h2>外观</h2>
-            <div className="desc">主窗口配色（菜单栏面板在其弹窗内单独切换）</div>
-          </div>
-        </div>
-        <div className="seg" role="group" aria-label="外观">
-          <button type="button" className={theme === 'system' ? 'on' : ''} onClick={() => changeTheme('system')}>跟随系统</button>
-          <button type="button" className={theme === 'light' ? 'on' : ''} onClick={() => changeTheme('light')}>浅色</button>
-          <button type="button" className={theme === 'dark' ? 'on' : ''} onClick={() => changeTheme('dark')}>深色</button>
-        </div>
-      </div>
-
-      {loadError ? (
-        <p className="status-error" role="status">设置加载失败：{loadError}</p>
-      ) : null}
-
-      {rebuildDialog ? (
-        <div className="dlg-mask on" role="dialog" aria-modal="true" aria-labelledby="rebuild-database-title">
-          <div className="dlg">
-            <h3 id="rebuild-database-title">重建会话数据库</h3>
-            <p>将清空所有已索引的会话、事件、项目、源文件状态、扫描历史和汇总数据，然后按已启用目录从头扫描。保留所有设置和 agent 原始日志；重建期间统计数据不完整。</p>
-            <div className="dlg-actions">
-              <button className="btn" type="button" onClick={() => setRebuildDialog(false)}>取消</button>
-              <button className="btn danger" type="button" onClick={startRebuild}>确认重建</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
-/// 扫描源一张卡（E 区，原「索引状态」页样式）：启用开关 + 名称/pill +
-/// 路径 + 文件·事件·大小·最近扫描 + 进度条 + 错误行。开关写 scan_roots.enabled，
-/// 关 = 下轮扫描起跳过（历史数据保留）。全量重扫时当前源实时显示百分比。
-function SourceRow({
-  root, failedFiles, rebuilding, progress, onToggle
-}: {
-  root: ScanRootSummary;
-  failedFiles: FailedFileSummary[];
-  rebuilding: boolean;
-  progress: ScanProgress | null;
-  onToggle: (root: ScanRootSummary) => void;
-}) {
-  const scanningThis = rebuilding && progress?.currentRoot === root.displayName;
-  const state = scanningThis ? 'scanning'
-    : !root.enabled ? 'off'
-    : root.lastError || failedFiles.length > 0 ? 'error' : 'ok';
-  const pillText =
-    state === 'scanning' ? '扫描中' : state === 'off' ? '已停用' : state === 'error' ? '有错误' : '已完成';
-  const percent = scanningThis && progress && progress.bytesTotal > 0
-    ? Math.min(100, Math.round((progress.bytesDone / progress.bytesTotal) * 100))
-    : 100;
-  const scannedAt = scanningThis
-    ? '进行中'
-    : root.lastScanFinishedAt
-      ? formatRelative(Date.now() - parseUtcTimestamp(root.lastScanFinishedAt))
-      : '尚未扫描';
-  const errorText = [
-    failedFiles.length > 0 ? `${failedFiles.length} 个文件解析失败：${failedFiles[0].parseError ?? '未知解析错误'}` : null,
-    root.lastError
-  ].filter(Boolean).join('；');
-
-  return (
-    <div className="src src-toggle" data-state={state}>
-      <button
-        type="button"
-        className={root.enabled ? 'sw on' : 'sw'}
-        aria-pressed={root.enabled}
-        aria-label={`${root.displayName} 目录启用开关`}
-        onClick={() => onToggle(root)}
-      />
-      <div>
-        <div className="nm">
-          {root.displayName}
-          <span className="pill">{pillText}</span>
-        </div>
-        <div className="pth">{root.rootPathLabel}</div>
-        <div className="facts">
-          <span>文件 <b>{root.fileCount.toLocaleString()}</b></span>
-          <span>事件 <b>{root.eventsCount.toLocaleString()}</b></span>
-          <span>大小 <b>{formatBytes(root.totalSizeBytes)}</b></span>
-          <span>最近扫描 <b>{scannedAt}</b></span>
-        </div>
-      </div>
-      <div className="right">
-        <span className="num src-pct">{percent}%</span>
-        <div className="prog"><i style={{ width: `${percent}%` }} /></div>
-      </div>
-      {errorText ? <div className="err">{errorText}</div> : null}
+        {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
+      </section>
     </div>
   );
 }
 
+function NotificationSettings() {
+  const settings = useSettings();
+  const { save, saving, saveError } = useSettingsSave();
+  const [auth, setAuth] = useState('unknown');
+  const [draft, setDraft] = useState<number | null>(null);
+  const on = settings.quotaUsedThresholdPercent > 0;
+  const threshold = draft ?? (on ? settings.quotaUsedThresholdPercent : 85);
+
+  useEffect(() => { void window.tokenMeter.notifications.state().then(setAuth).catch(() => {}); }, []);
+
+  async function toggle() {
+    if (await save({ quotaUsedThresholdPercent: on ? 0 : threshold })) {
+      setDraft(null);
+      if (!on) void window.tokenMeter.notifications.requestAuthorization().then(setAuth).catch(() => {});
+    }
+  }
+
+  function commitThreshold() {
+    if (draft !== null && draft !== settings.quotaUsedThresholdPercent) {
+      void save({ quotaUsedThresholdPercent: draft }).then((ok) => { if (ok) setDraft(null); });
+    }
+  }
+
+  return (
+    <div className="settings-stack">
+      <section className="qp-card" aria-label="额度通知">
+        <div className="qp-card-head">
+          <h3>额度通知</h3>
+        </div>
+        <div className="detail-row">
+          <div>
+            <span>额度用量提醒</span>
+            <p className="detail-note">当任一额度窗口已用比例达到设定阈值时发送系统通知。</p>
+          </div>
+          <button
+            type="button"
+            className={on ? 'sw on' : 'sw'}
+            aria-label="额度告警开关"
+            aria-pressed={on}
+            disabled={saving}
+            onClick={() => void toggle()}
+          />
+        </div>
+        {on ? (
+          <div className="detail-row">
+            <span>用量阈值</span>
+            <div className="threshold">
+              <input
+                type="range"
+                min="50"
+                max="100"
+                step="5"
+                aria-label="告警阈值"
+                disabled={saving}
+                value={threshold}
+                onChange={(event) => setDraft(Number(event.target.value))}
+                onPointerUp={commitThreshold}
+                onKeyUp={commitThreshold}
+                onBlur={commitThreshold}
+              />
+              <span className="num">{threshold}%</span>
+            </div>
+          </div>
+        ) : null}
+        {on && auth === 'denied' ? <p className="detail-note" role="note">请在系统设置的「通知」中允许 TokenMeter 发送通知。</p> : null}
+        {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
+      </section>
+    </div>
+  );
+}
+
+function DatabaseSettings({ status, indexError, refresh, progress, rebuilding, error, onRebuild }: {
+  status: IndexStatusResult | null;
+  indexError: string | null;
+  refresh: () => Promise<void>;
+  progress: ScanProgress | null;
+  rebuilding: boolean;
+  error: string | null;
+  onRebuild: () => Promise<void>;
+}) {
+  const settings = useSettings();
+  const { save, saving, saveError } = useSettingsSave();
+  const [confirm, setConfirm] = useState(false);
+  const rebuildButton = useRef<HTMLButtonElement>(null);
+  const eventCount = status?.roots.reduce((sum, root) => sum + root.eventsCount, 0);
+  const other = unassignedScanRoots(status?.roots ?? []);
+  const percent = progress && progress.bytesTotal > 0 ? Math.min(100, Math.round(progress.bytesDone / progress.bytesTotal * 100)) : null;
+
+  return (
+    <div className="settings-stack">
+      <section className="qp-card" aria-label="数据库与扫描">
+        <div className="qp-card-head">
+          <h3>会话数据库</h3>
+        </div>
+        <div className="detail-row">
+          <div>
+            <span>会话扫描间隔</span>
+            <p className="detail-note">定期增量扫描已启用的本地 Agent 会话日志。</p>
+          </div>
+          <div className="seg" role="group" aria-label="扫描间隔">
+            {SCAN_INTERVALS.map(({ seconds, label }) => (
+              <button
+                key={seconds}
+                type="button"
+                className={settings.autoRefreshSeconds === seconds ? 'on' : ''}
+                aria-pressed={settings.autoRefreshSeconds === seconds}
+                disabled={saving}
+                onClick={() => void save({ autoRefreshSeconds: seconds })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="detail-row">
+          <div>
+            <span>本机数据库</span>
+            <p className="detail-note source-path">~/.token-meter/tokenmeter.sqlite</p>
+          </div>
+          {eventCount !== undefined ? <span className="entry-meta num">{formatCount(eventCount)} 条事件</span> : null}
+        </div>
+        {indexError ? <p className="status-error" role="status">索引状态读取失败：{indexError}</p> : null}
+        {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
+      </section>
+
+      {other.length > 0 ? (
+        <section className="qp-card" aria-label="其他扫描目录">
+          <div className="qp-card-head">
+            <h3>其他扫描目录</h3>
+          </div>
+          <ScanSources roots={other} failures={status?.failedFiles ?? []} progress={progress} refresh={refresh} />
+        </section>
+      ) : null}
+
+      <section className="qp-card" aria-label="维护">
+        <div className="qp-card-head">
+          <h3>维护</h3>
+        </div>
+        <div className="detail-row">
+          <div>
+            <span>重建会话索引</span>
+            <p className="detail-note">清空现有索引并重新扫描已启用目录，不影响设置和原始日志。</p>
+          </div>
+          <button
+            type="button"
+            className="btn danger"
+            ref={rebuildButton}
+            disabled={rebuilding}
+            onClick={() => setConfirm(true)}
+          >
+            {rebuilding ? '正在重建…' : '重建数据库…'}
+          </button>
+        </div>
+        {rebuilding ? (
+          <div className="database-progress" role="status">
+            <p className="detail-note">{progress?.currentRoot || '正在准备扫描'}{percent !== null ? ` · ${percent}%` : ''}</p>
+            <progress aria-label="重建进度" max={100} value={percent ?? undefined} />
+          </div>
+        ) : null}
+        {error ? <p className="status-error" role="status">数据库重建失败：{error}</p> : null}
+      </section>
+
+      <Dialog.Root open={confirm} onOpenChange={setConfirm}>
+        {confirm ? (
+          <DetailDialog title="重建会话数据库" preventOutsideClose returnFocus={rebuildButton}>
+            <p className="detail-note">清空现有索引并扫描已启用的目录。所有设置和 Agent 原始日志会保留，重建期间统计可能不完整。</p>
+            <div className="database-actions">
+              <button type="button" className="btn" onClick={() => setConfirm(false)}>取消</button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => {
+                  setConfirm(false);
+                  void onRebuild();
+                }}
+              >
+                确认重建
+              </button>
+            </div>
+          </DetailDialog>
+        ) : null}
+      </Dialog.Root>
+    </div>
+  );
+}

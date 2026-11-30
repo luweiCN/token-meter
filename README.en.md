@@ -39,11 +39,8 @@ Codex reset cards show the remaining days, hours, or minutes. An opt-in setting 
 - **Projects**: aggregated by working directory, spend sparklines and model distribution
 - **Sessions**: main-session list (subagents merged in), trend and stat cards follow filters, drill into subagent tasks
 - **Models**: per-model token / cost ranking, Top-6 model usage trend
-- **Settings**: local agent-source toggles, provider quota access, live menu-bar preview
-
-| Settings | Menu bar customization |
-|---|---|
-| ![Settings](docs/screenshots/settings.png) | ![Menu bar appearance](docs/screenshots/menubar-appearance.png) |
+- **Quota Report** shows each provider's quota remainder, estimated API cost and tokens for the remaining and full windows, and the API-equivalent value of credits. Apply a Token plan to calculate model allocations for each window and credit budget. Open an estimate to page through its measured segments. Open Manage Providers to edit connections, device accounts, and menu bar windows.
+- **Settings** contains entries for Coding Agent, the session database, menu bar appearance, the main window, and quota alerts. Each Agent has its own scan directories and index status.
 
 ## Supported sources
 
@@ -70,9 +67,9 @@ Doubao Work is not integrated because no token/cost ledger could be validated re
 |---|---|
 | Claude Code | Keychain (local login) |
 | Codex | `~/.codex/auth.json` |
-| Antigravity (AGY) | Enable in Settings to refresh quota automatically using the signed-in CLI. Expand the card for Antigravity, Claude/GPT, and model-specific limits. [Setup and quota rules](docs/antigravity-quota.md) |
+| Antigravity (AGY) | Enable under Quota Report → Manage Providers to refresh quota using the signed-in CLI. Expand the card for Antigravity, Claude/GPT, and model-specific limits. [Setup and quota rules](docs/antigravity-quota.md) |
 | Zhipu GLM | In-app key (stored in Keychain) or `ZHIPU_API_KEY` |
-| OpenCode Go | Sign in with your OpenCode account in Settings, or use a Go API key |
+| OpenCode Go | Sign in with your OpenCode account under Quota Report → Manage Providers, or use a Go API key |
 | Grok Build | `~/.grok/auth.json` (`grok login`) |
 | Qoder | Existing Qoder CLI login; Plan, Add-on, and shared organization Credits through the official `get_usage_info` control API |
 
@@ -99,7 +96,7 @@ cd token-meter
 ./scripts/install-app.sh
 ```
 
-The script builds a release binary, installs `/Applications/TokenMeter.app`, and registers login autostart. After first launch, enable the agents you use under Settings → Coding Agent Integration.
+The script builds a release binary, installs `/Applications/TokenMeter.app`, and registers login autostart. After first launch, enable the agents you use under Settings → Coding Agent.
 
 Dev mode (renderer hot reload):
 

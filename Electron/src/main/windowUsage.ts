@@ -38,15 +38,26 @@ export function windowCLIArgs(query: WindowQuery, includeModel: boolean): string
   return args;
 }
 
-export async function queryWindowReport(query: WindowQuery): Promise<WindowReport> {
-  const result = await exec(deviceCLI(), windowCLIArgs(query, true), { timeout: 20_000, maxBuffer: 32 * 1024 * 1024 });
+async function readWindowReport(query: WindowQuery, command: 'windows' | '_quota-report'): Promise<WindowReport> {
+  const args = windowCLIArgs(query, true);
+  args[0] = command;
+  const result = await exec(deviceCLI(), args, { timeout: 20_000, maxBuffer: 32 * 1024 * 1024 });
   return JSON.parse(result.stdout) as WindowReport;
+}
+
+export async function queryWindowReport(query: WindowQuery): Promise<WindowReport> {
+  try {
+    return await readWindowReport(query, '_quota-report');
+  } catch (error) {
+    if (!commandError(error).includes('invalid command; see token-meter --help')) throw error;
+    return readWindowReport(query, 'windows');
+  }
 }
 
 /// 模型页只要其他设备的行。命令行失败时保留错误，调用方退回本机 models.query。
 export async function queryModelDevices(query: WindowQuery): Promise<ModelDevicesResult> {
   try {
-    const report = await queryWindowReport({ fromEpochMs: query.fromEpochMs, toEpochMs: query.toEpochMs });
+    const report = await readWindowReport({ fromEpochMs: query.fromEpochMs, toEpochMs: query.toEpochMs }, 'windows');
     return {
       localDevice: report.localDevice,
       models: report.models.filter((row) => row.deviceId !== report.localDevice),

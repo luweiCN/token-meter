@@ -266,6 +266,38 @@ export interface WindowDevice {
   account?: string;
 }
 
+export interface MeterSample {
+  from: number;
+  to: number;
+  fromAt?: string;
+  toAt?: string;
+  costMicros?: number;
+  tokens?: number;
+  costExcluded?: boolean;
+  tokenExcluded?: boolean;
+  historical?: boolean;
+}
+
+export interface QuotaValuation {
+  step: number;
+  stepCostMicros?: number;
+  stepTokens?: number;
+  costMicros?: number;
+  tokens?: number;
+  fullCostMicros?: number;
+  fullTokens?: number;
+  samples: MeterSample[];
+}
+
+export interface QuotaPlannerModel {
+  id: string;
+  label: string;
+  usdPerMillion?: number;
+  mix?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  mixSource?: 'model' | 'pool';
+  unavailable?: 'usage' | 'price';
+}
+
 export interface WindowView {
   id: string;
   label: string;
@@ -283,15 +315,24 @@ export interface WindowView {
   conflict?: boolean;
   incomplete?: boolean;
   readingAt?: string;
+  resetAt?: string;
+  valuation?: QuotaValuation;
+  plannerModels?: QuotaPlannerModel[];
   worthMedianMicros?: number;
   worthMeanMicros?: number;
   worthSlices?: number;
+  /// 包含额度已经打满。金额是打满前记下的费用，不是 5% 外推。
+  worthSpent?: boolean;
 }
 
 export interface WindowAmount {
   label: string;
   amount: string;
   unit?: string;
+  isCredit?: boolean;
+  readingAt?: string;
+  valuation?: QuotaValuation;
+  plannerModels?: QuotaPlannerModel[];
 }
 
 export interface WindowAccount {

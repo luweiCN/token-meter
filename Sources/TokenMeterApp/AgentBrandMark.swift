@@ -14,25 +14,12 @@ enum AgentBrandIcon: Equatable {
     case openClaw
 
     static func icon(for providerId: String) -> AgentBrandIcon? {
+        guard let asset = AgentBrandAssets.entries[providerId] else { return nil }
+        if let box = asset.viewBox, box.count == 4, let paths = asset.paths {
+            let viewBox = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
+            return .vector(Mark(viewBox: viewBox, paths: paths))
+        }
         switch providerId {
-        case "claude-code":
-            return .vector(Mark(viewBox: CGRect(x: 0, y: 0, width: 256, height: 257), paths: [
-                SVGMarkPath(d: claudeBrandPath, fillLight: 0xD97757, fillDark: 0xD97757, evenOdd: false),
-            ]))
-        case "codex":
-            return .vector(Mark(viewBox: CGRect(x: 100, y: 100, width: 411, height: 411), paths: [
-                SVGMarkPath(d: openAIBrandPath, fillLight: 0x000000, fillDark: 0xFFFFFF, evenOdd: true),
-            ]))
-        case "opencode":
-            return .vector(Mark(viewBox: CGRect(x: 0, y: 0, width: 32, height: 40), paths: [
-                SVGMarkPath(d: openCodeDetailPath, fillLight: 0xCFCECD, fillDark: 0x4B4646, evenOdd: false),
-                SVGMarkPath(d: openCodeFramePath, fillLight: 0x211E1E, fillDark: 0xF1ECEC, evenOdd: false),
-            ]))
-        case "grok":
-            return .vector(Mark(viewBox: CGRect(x: 0, y: 0, width: 24, height: 24), paths: [
-                SVGMarkPath(d: grokBrandPathA, fillLight: 0x0F0F0F, fillDark: 0xF5F5F5, evenOdd: false),
-                SVGMarkPath(d: grokBrandPathB, fillLight: 0x0F0F0F, fillDark: 0xF5F5F5, evenOdd: false),
-            ]))
         case "antigravity-cli":
             return .antigravity
         case "openclaw":
@@ -43,13 +30,18 @@ enum AgentBrandIcon: Equatable {
     }
 
     /// Icons.tsx 里 AntigravityIcon 内嵌的拱形标。
-    static let antigravityPNG = Data(base64Encoded: antigravityBrandPNGBase64) ?? Data()
+    static let antigravityPNG = png(for: "antigravity-cli")
     /// mcp/logos/openclaw.png。原图是白底，而且图形只占画布约六成；
     /// 放进和其他标一样的 14pt 格子会显得小。去掉衬底后裁到图形边缘。
-    static let openClawPNG = Data(base64Encoded: openClawBrandPNGBase64) ?? Data()
+    static let openClawPNG = png(for: "openclaw")
+
+    private static func png(for providerId: String) -> Data {
+        guard let base64 = AgentBrandAssets.entries[providerId]?.pngBase64 else { return Data() }
+        return Data(base64Encoded: base64) ?? Data()
+    }
 }
 
-struct SVGMarkPath: Equatable {
+struct SVGMarkPath: Equatable, Decodable {
     var d: String
     var fillLight: UInt32
     var fillDark: UInt32

@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 import type {
   MenubarAppearance as MenubarAppearanceModel,
   MenubarStyleId,
@@ -7,19 +5,20 @@ import type {
   SettingsPatch,
   SettingsSnapshot
 } from '../api.js';
-import { settingsStore, useSettings } from '../stores/settingsStore.js';
-import type { SettingsApplyRequest } from '../stores/settingsStore.js';
+import { useSettings } from '../stores/settingsStore.js';
+import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { MenubarPreviewBar, PREVIEW_PROVIDERS, type MenubarPreviewState } from './MenubarPreview.js';
-import { showToast } from './toast.js';
+import { ProviderBrandMark } from './ProviderBrandMark.js';
+import { selectedMenuWindows } from './ProviderMenuSettings.js';
+import { QUOTA_PROVIDERS, quotaProviderLabel, quotaWindowLabel } from '../providers.js';
 
-/// 设置下钻页「菜单栏外观」：实时预览 / 样式画廊 / 元素 / 今日用量 / 峰谷标识。
-/// 菜单栏里每家显示哪个窗口，在「供应商」页。
+/// 菜单栏外观、全局显示规则与各供应商的菜单栏窗口选择。
 /// 元素锁定与切换副作用 = spec §3 表（Swift MenuBarQuotaModel.effectiveElements 同表，
 /// 两端注释互指）。所有改动即时保存，Swift 端经 settingsChanged 即时重投影。
 
 const STYLE_GROUPS: Array<{ title: string; items: Array<{ id: MenubarStyleId; name: string }> }> = [
   {
-    title: '基础 · 每家一个 cell',
+    title: '基础',
     items: [
       { id: 'rings', name: '同心双环' },
       { id: 'vbars', name: '双竖条' },
@@ -32,7 +31,7 @@ const STYLE_GROUPS: Array<{ title: string; items: Array<{ id: MenubarStyleId; na
     ]
   },
   {
-    title: '紧凑 · 图形支（聚合 / 按需）',
+    title: '紧凑图形',
     items: [
       { id: 'grid', name: '点阵网格' },
       { id: 'sentinel', name: '哨兵' },
@@ -41,14 +40,14 @@ const STYLE_GROUPS: Array<{ title: string; items: Array<{ id: MenubarStyleId; na
     ]
   },
   {
-    title: '紧凑 · 数字支（数字一个不少）',
+    title: '紧凑数字',
     items: [
       { id: 'tagnum', name: '字标数字' },
       { id: 'deck2', name: '双层堆叠' }
     ]
   },
   {
-    title: '混合系 · 图形 + 数字',
+    title: '图形与数字',
     items: [
       { id: 'ringdeck', name: '环+堆叠' },
       { id: 'barsdeck', name: '竖条+堆叠' }
@@ -64,23 +63,19 @@ export function currentStyleName(snapshot: SettingsSnapshot): string {
   return STYLE_NAMES[snapshot.menubarAppearance.style] ?? snapshot.menubarAppearance.style;
 }
 
-/// 菜单栏行清单：真实 providerId ↔ 预览 demo id（PREVIEW_PROVIDERS）。
-/// windows = 该家菜单栏可选的窗口标签（首=短窗、末=长窗；三窗家多一个「全部」档）。
-/// 与 providers.ts 的 QUOTA_PROVIDERS 同名单（额度接入卡用那份，不复用避免循环 import）。
-export const MENUBAR_PROVIDERS: Array<{ id: string; name: string; demoId: string; short: string; windows?: string[] }> = [
-  { id: 'claude-code', name: 'Claude Code', demoId: 'claude', short: 'CC' },
-  { id: 'codex', name: 'Codex', demoId: 'codex', short: 'CX' },
-  { id: 'zhipu', name: '智谱 GLM', demoId: 'zhipu', short: '智谱' },
-  { id: 'opencode-go', name: 'OpenCode Go', demoId: 'opencodeGo', short: 'Go', windows: ['5h', '7d', '30d'] },
-  { id: 'command-code', name: 'Command Code', demoId: 'commandCode', short: 'Command', windows: ['5h', '7d', '30d'] },
-  { id: 'grok', name: 'Grok Build', demoId: 'grok', short: 'Grok', windows: ['7d'] }
-];
+const PREVIEW_PROVIDER_IDS: Record<string, string> = {
+  claude: 'claude-code',
+  codex: 'codex',
+  zhipu: 'zhipu',
+  opencodeGo: 'opencode-go',
+  commandCode: 'command-code',
+  grok: 'grok'
+};
 
 /// settings → 预览状态：真实 override 映射到 demo 家；OMP 无真实映射，恒显示（演示密度）。
 export function previewStateFromSettings(snapshot: SettingsSnapshot): MenubarPreviewState {
-  const byDemoId = new Map(MENUBAR_PROVIDERS.map((p) => [p.demoId, p.id]));
-  const pinned = MENUBAR_PROVIDERS.find((provider) => provider.id === snapshot.menubarAppearance.pinnedBalanceProviderId);
-  const pinnedOverride = pinned && snapshot.providerOverrides.find((provider) => provider.providerId === pinned.id);
+  const pinned = Object.entries(PREVIEW_PROVIDER_IDS).find(([, id]) => id === snapshot.menubarAppearance.pinnedBalanceProviderId);
+  const pinnedOverride = pinned && snapshot.providerOverrides.find((provider) => provider.providerId === pinned[1]);
   return {
     style: snapshot.menubarAppearance.style,
     showName: snapshot.menubarAppearance.showName,
@@ -91,9 +86,9 @@ export function previewStateFromSettings(snapshot: SettingsSnapshot): MenubarPre
     showPeakBadge: snapshot.menubarAppearance.showPeakBadge,
     peakBadgeStyle: snapshot.menubarAppearance.peakBadgeStyle,
     pinnedBalance: pinned && pinnedOverride?.enabled !== false
-      ? { demoId: pinned.demoId, name: pinnedOverride?.displayName || pinned.name } : undefined,
+      ? { demoId: pinned[0], name: quotaProviderLabel(pinned[1], pinnedOverride?.displayName) } : undefined,
     providers: PREVIEW_PROVIDERS.map((demo) => {
-      const realId = byDemoId.get(demo.id);
+      const realId = PREVIEW_PROVIDER_IDS[demo.id];
       const override = realId === undefined
         ? undefined
         : snapshot.providerOverrides.find((o) => o.providerId === realId);
@@ -310,222 +305,163 @@ function StyleThumb({ style }: { style: MenubarStyleId }) {
   }
 }
 
-export function MenubarAppearance({ onBack }: { onBack: () => void }) {
+export function MenubarAppearance() {
   const settings = useSettings();
   const appearance = settings.menubarAppearance;
-  const [savedTick, setSavedTick] = useState(false);
-
-  const apply = (patch: SettingsPatch) => {
-    void settingsStore.applyPatch(patch).then((result: SettingsApplyRequest) => {
-      if (result.status === 'failed') {
-        showToast('error', `设置保存失败：${result.error?.message ?? '未知设置错误'}`);
-        return;
-      }
-      setSavedTick(true);
-      window.setTimeout(() => setSavedTick(false), 2000);
-    }).catch((error: unknown) => {
-      showToast('error', `设置保存失败：${error instanceof Error ? error.message : '未知设置错误'}`);
-    });
-  };
+  const { save, saving, saveError } = useSettingsSave();
+  const apply = (patch: SettingsPatch) => { void save(patch); };
 
   const locks = elementLocks(appearance.style);
   const effective = effectiveElements(appearance);
   const onCount = Number(effective.name) + Number(effective.glyph) + Number(effective.pct);
 
-  const keepMsg = (() => {
-    if (onCount === 1) return '至少保留一个元素';
-    if (appearance.style === 'tagnum' || appearance.style === 'deck2') return '数字支：数字为本体，名称可关为裸数字位序';
-    if (appearance.style === 'ringdeck' || appearance.style === 'barsdeck') return '混合系：图形与数字均为本体，名称可关';
-    if (appearance.style === 'grid' || appearance.style === 'strip' || appearance.style === 'sentinel') return '紧凑样式：名称开关 = logo 前缀';
-    return '';
-  })();
+  const elementRow = (key: 'name' | 'glyph' | 'pct', label: string, patchKey: keyof SettingsPatch) => (
+    <div className="detail-row">
+      <span>{label}</span>
+      <button type="button" className={effective[key] ? 'sw on' : 'sw'} aria-label={label} aria-pressed={effective[key]}
+        disabled={locks[key] || (effective[key] && onCount === 1)}
+        onClick={() => apply({ [patchKey]: !effective[key] } as SettingsPatch)} />
+    </div>
+  );
 
-  const elementRow = (key: 'name' | 'glyph' | 'pct', label: string, patchKey: keyof SettingsPatch) => {
-    const on = effective[key];
-    const locked = locks[key] === true;
-    const disabled = locked || (on && onCount === 1);
-    return (
-      <div className="setrow">
-        <button
-          type="button"
-          className={on ? 'sw on' : 'sw'}
-          aria-pressed={on}
-          aria-label={label}
-          disabled={disabled}
-          onClick={() => apply({ [patchKey]: !on } as SettingsPatch)}
-        />
-        <span>{label}</span>
-      </div>
-    );
-  };
-
-  const previewState = previewStateFromSettings(settings);
+  const preview = previewStateFromSettings(settings);
 
   return (
-    <section className="view">
-      <div className="vhead">
-        <button className="backbtn" type="button" onClick={onBack}>← 设置</button>
-        <h1>菜单栏外观</h1>
-        <span className={savedTick ? 'savetick show' : 'savetick'}>已保存 ✓</span>
-      </div>
-
-      <div className="card" aria-label="实时预览">
-        <div className="chead">
-          <div>
-            <h2>实时预览</h2>
-            <div className="desc">深色 / 浅色菜单栏双底 · 演示口径数据 · 随下方全部设置即时联动</div>
-          </div>
-        </div>
+    <fieldset className="detail-fields menubar-settings" disabled={saving}>
+      <section className="detail-section menubar-preview-section" aria-label="菜单栏预览">
         <div className="mbprev">
-          <MenubarPreviewBar mode="dark" state={previewState} />
-          <MenubarPreviewBar mode="light" state={previewState} />
+          <MenubarPreviewBar mode="dark" state={preview} />
+          <MenubarPreviewBar mode="light" state={preview} />
         </div>
-      </div>
-
-      <div className="card" aria-label="样式">
-        <div className="chead">
-          <div>
-            <h2>样式</h2>
-            <div className="desc">16 种可切换样式 · 按族分组，宽度与信息量取舍见样式族设计稿</div>
-          </div>
-        </div>
+      </section>
+      {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
+      <details className="detail-disclosure menubar-style">
+        <summary>样式 <span className="entry-meta">{currentStyleName(settings)}</span></summary>
         <div className="mbgal">
           {STYLE_GROUPS.map((group) => (
-            <StyleGroup
-              key={group.title}
-              group={group}
-              activeStyle={appearance.style}
-              onPick={(style) => apply(stylePatch(style, { showName: appearance.showName, showNumber: appearance.showNumber }))}
-            />
+            <StyleGroup key={group.title} group={group} activeStyle={appearance.style}
+              onPick={(style) => apply(stylePatch(style, { showName: appearance.showName, showNumber: appearance.showNumber }))} />
           ))}
         </div>
-      </div>
+      </details>
 
-      <div className="detail-grid">
-        <div className="card" aria-label="元素">
-          <div className="chead">
-            <div>
-              <h2>元素</h2>
-              <div className="desc">至少保留一个 · 部分样式会锁定本体元素</div>
-            </div>
-          </div>
-          {elementRow('name', '品牌短名', 'menubarShowName')}
-          {elementRow('glyph', '图形', 'menubarShowGlyph')}
-          {elementRow('pct', '剩余百分比数字', 'menubarShowNumber')}
-          {keepMsg !== '' ? <div className="mbkeep">{keepMsg}</div> : null}
-          <div className="setrow" style={{ marginTop: 6 }}>
-            <span>双窗口顺序</span>
-            <div className="grow" />
-            <div className="seg" role="group" aria-label="双窗口顺序">
-              <button
-                type="button"
-                className={appearance.windowOrder === 'longFirst' ? 'on' : ''}
-                aria-pressed={appearance.windowOrder === 'longFirst'}
-                onClick={() => apply({ menubarWindowOrder: 'longFirst' })}
-              >
-                7d 在前
+      <section className="detail-section" aria-label="菜单栏内容">
+        <h3>显示内容</h3>
+        {elementRow('name', '品牌短名', 'menubarShowName')}
+        {elementRow('glyph', '图形', 'menubarShowGlyph')}
+        {elementRow('pct', '剩余百分比数字', 'menubarShowNumber')}
+        {onCount === 1 ? <p className="detail-note">至少保留一个元素</p> : null}
+        <div className="detail-row">
+          <span>窗口顺序</span>
+          <div className="seg" role="group" aria-label="双窗口顺序">
+            {([['longFirst', '7d'], ['shortFirst', '5h']] as const).map(([value, label]) => (
+              <button key={value} type="button" className={appearance.windowOrder === value ? 'on' : ''}
+                aria-pressed={appearance.windowOrder === value} onClick={() => apply({ menubarWindowOrder: value })}>
+                {quotaWindowLabel(label)}在前
               </button>
-              <button
-                type="button"
-                className={appearance.windowOrder === 'shortFirst' ? 'on' : ''}
-                aria-pressed={appearance.windowOrder === 'shortFirst'}
-                onClick={() => apply({ menubarWindowOrder: 'shortFirst' })}
-              >
-                5h 在前
-              </button>
-            </div>
+            ))}
           </div>
         </div>
-
-        <div className="card" aria-label="今日用量">
-          <div className="chead">
-            <div>
-              <h2>今日用量</h2>
-              <div className="desc">组件级尾巴 cell · 排在本组最右</div>
-            </div>
-          </div>
-          <div className="setrow">
-            <span>显示内容</span>
-            <div className="grow" />
-            <div className="seg" role="group" aria-label="今日用量">
-              <button
-                type="button"
-                className={appearance.usage === 'off' ? 'on' : ''}
-                aria-pressed={appearance.usage === 'off'}
-                onClick={() => apply({ menubarUsage: 'off' })}
-              >
-                关闭
-              </button>
-              <button
-                type="button"
-                className={appearance.usage === 'tok' ? 'on' : ''}
-                aria-pressed={appearance.usage === 'tok'}
-                onClick={() => apply({ menubarUsage: 'tok' })}
-              >
-                Token
-              </button>
-              <button
-                type="button"
-                className={appearance.usage === 'cost' ? 'on' : ''}
-                aria-pressed={appearance.usage === 'cost'}
-                onClick={() => apply({ menubarUsage: 'cost' })}
-              >
-                花费
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="card" aria-label="峰谷标识">
-        <div className="chead">
-          <div>
-            <h2>峰/谷标识</h2>
-            <div className="desc">显示 DeepSeek 等模型的当前计费时段。高峰为黄色，低谷为绿色。</div>
-          </div>
-        </div>
-        <div className="setrow">
-          <button
-            type="button"
-            className={appearance.showPeakBadge ? 'sw on' : 'sw'}
-            aria-pressed={appearance.showPeakBadge}
-            aria-labelledby="peak-badge-label"
-            onClick={() => apply({ menubarShowPeakBadge: !appearance.showPeakBadge })}
-          />
-          <span id="peak-badge-label">在顶部菜单栏显示峰/谷标识</span>
-          <div className="grow" />
-          <div className="seg" role="group" aria-label="峰谷标识样式">
-            {([
-              ['dotWord', '点 + 字'],
-              ['dot', '仅圆点'],
-              ['word', '仅文字'],
-              ['pill', '胶囊']
-            ] as Array<[PeakBadgeStyle, string]>).map(([styleId, label]) => (
-              <button
-                key={styleId}
-                type="button"
-                className={appearance.peakBadgeStyle === styleId ? 'on' : ''}
-                aria-pressed={appearance.peakBadgeStyle === styleId}
-                disabled={!appearance.showPeakBadge}
-                onClick={() => apply({ menubarPeakBadgeStyle: styleId })}
-              >
+        <div className="detail-row">
+          <span>今日用量</span>
+          <div className="seg" role="group" aria-label="今日用量">
+            {([['off', '关闭'], ['tok', 'Token'], ['cost', '花费']] as const).map(([value, label]) => (
+              <button key={value} type="button" className={appearance.usage === value ? 'on' : ''}
+                aria-pressed={appearance.usage === value} onClick={() => apply({ menubarUsage: value })}>
                 {label}
               </button>
             ))}
           </div>
         </div>
-        <div className="setrow">
-          <button
-            type="button"
-            className={appearance.showPeakSection ? 'sw on' : 'sw'}
-            aria-pressed={appearance.showPeakSection}
-            aria-labelledby="peak-section-label"
-            onClick={() => apply({ menubarShowPeakSection: !appearance.showPeakSection })}
-          />
-          <span id="peak-section-label">在菜单栏弹窗中显示峰谷时段</span>
+      </section>
+
+      <section className="detail-section" aria-label="各供应商菜单栏窗口">
+        <h3>各供应商显示与窗口</h3>
+        <p className="detail-note">控制每家供应商在顶部菜单栏的显示开关及图形、数字窗口，修改后上方预览实时更新。</p>
+        <div className="mb-providers">
+          {QUOTA_PROVIDERS.filter((provider) => provider.menuWindows).map((provider) => {
+            const override = settings.providerOverrides.find((item) => item.providerId === provider.id);
+            const displayName = quotaProviderLabel(provider.id, override?.displayName);
+            const providerEnabled = override?.enabled ?? provider.id !== 'antigravity';
+            const visible = override?.showInMenuBar ?? true;
+            const disabled = menuWindowDisabled(appearance);
+            const all = provider.menuWindows!;
+            const glyph = selectedMenuWindows(all, override?.menubarGlyphWindows, override?.menubarGlyphWindow);
+            const number = selectedMenuWindows(all, override?.menubarNumberWindows, override?.menubarNumberWindow);
+            return (
+              <div className="mb-provider-row" key={provider.id}>
+                <div className="mb-provider-head">
+                  <span className="mb-provider-id">
+                    <span className="mb-provider-mark"><ProviderBrandMark providerId={provider.id} /></span>
+                    <span className="mb-provider-name">{displayName}</span>
+                    {!providerEnabled ? <span className="qp-badge">已停用</span> : null}
+                  </span>
+                  <button
+                    type="button"
+                    className={visible ? 'sw on' : 'sw'}
+                    aria-pressed={visible}
+                    aria-label={`${provider.name} 菜单栏显示`}
+                    onClick={() => apply({ providerMenubarVisible: { [provider.id]: !visible } })}
+                  />
+                </div>
+                {visible && all.length > 1 ? (
+                  <div className="mb-provider-windows">
+                    <MenubarWindowPicker
+                      label="图形"
+                      groupLabel={`${provider.name} 图形窗口`}
+                      windows={all}
+                      selected={glyph}
+                      disabled={disabled.glyph}
+                      onChange={(labels) => apply({ providerGlyphWindows: { [provider.id]: labels } })}
+                    />
+                    <MenubarWindowPicker
+                      label="数字"
+                      groupLabel={`${provider.name} 数字窗口`}
+                      windows={all}
+                      selected={number}
+                      disabled={disabled.number}
+                      onChange={(labels) => apply({ providerNumberWindows: { [provider.id]: labels } })}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
-      </div>
-    </section>
+      </section>
+
+      <section className="detail-section" aria-label="峰谷时段">
+        <h3>计费时段</h3>
+        <div className="detail-row">
+          <span>在顶部菜单栏显示峰/谷标识</span>
+          <button type="button" className={appearance.showPeakBadge ? 'sw on' : 'sw'} aria-label="在顶部菜单栏显示峰/谷标识"
+            aria-pressed={appearance.showPeakBadge} onClick={() => apply({ menubarShowPeakBadge: !appearance.showPeakBadge })} />
+        </div>
+        {appearance.showPeakBadge ? (
+          <div className="detail-row">
+            <span>标识样式</span>
+            <div className="seg" role="group" aria-label="峰谷标识样式">
+              {([
+                ['dotWord', '点 + 字'],
+                ['dot', '仅圆点'],
+                ['word', '仅文字'],
+                ['pill', '胶囊']
+              ] as Array<[PeakBadgeStyle, string]>).map(([value, label]) => (
+                <button key={value} type="button" className={appearance.peakBadgeStyle === value ? 'on' : ''}
+                  aria-pressed={appearance.peakBadgeStyle === value} onClick={() => apply({ menubarPeakBadgeStyle: value })}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        <div className="detail-row">
+          <span>在菜单栏弹窗中显示峰谷时段</span>
+          <button type="button" className={appearance.showPeakSection ? 'sw on' : 'sw'} aria-label="在菜单栏弹窗中显示峰谷时段"
+            aria-pressed={appearance.showPeakSection} onClick={() => apply({ menubarShowPeakSection: !appearance.showPeakSection })} />
+        </div>
+      </section>
+    </fieldset>
   );
 }
 
@@ -554,5 +490,48 @@ function StyleGroup({
         </button>
       ))}
     </>
+  );
+}
+
+function MenubarWindowPicker({
+  label,
+  groupLabel,
+  windows,
+  selected,
+  disabled,
+  onChange
+}: {
+  label: string;
+  groupLabel: string;
+  windows: readonly string[];
+  selected: readonly string[];
+  disabled: boolean;
+  onChange: (value: string[]) => void;
+}) {
+  return (
+    <div className="mb-window-picker">
+      <span className="mb-window-label">{label}</span>
+      {disabled ? (
+        <span className="entry-meta">当前样式未显示</span>
+      ) : (
+        <div className="seg" role="group" aria-label={groupLabel}>
+          {windows.map((item) => {
+            const on = selected.includes(item);
+            return (
+              <button
+                key={item}
+                type="button"
+                className={on ? 'on' : ''}
+                aria-pressed={on}
+                disabled={on && selected.length === 1}
+                onClick={() => onChange(on ? selected.filter((existing) => existing !== item) : [...selected, item])}
+              >
+                {quotaWindowLabel(item)}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
