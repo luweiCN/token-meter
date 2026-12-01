@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,41 @@ func RememberIdentity(home, provider, hash, email string, at time.Time) error {
 	return writeIdentity(path, doc)
 }
 
+// MigrateIdentityHash rewrites local login timeline entries matching oldHash to
+// newHash while preserving their earliest timestamps and deduplicating adjacent
+// identical records. It reports whether the file changed.
+func MigrateIdentityHash(home, provider, oldHash, newHash string) (bool, error) {
+	if home == "" || provider == "" || oldHash == "" || newHash == "" || oldHash == newHash {
+		return false, nil
+	}
+	path := IdentityPath(home)
+	var doc identityFile
+	if err := readIdentity(path, &doc); err != nil {
+		return false, err
+	}
+	list := doc.Providers[provider]
+	if len(list) == 0 {
+		return false, nil
+	}
+	changed := false
+	compacted := make([]identityRecord, 0, len(list))
+	for _, rec := range list {
+		if rec.Hash == oldHash {
+			rec.Hash = newHash
+			changed = true
+		}
+		if n := len(compacted); n > 0 && compacted[n-1].Hash == rec.Hash && compacted[n-1].Email == rec.Email {
+			continue
+		}
+		compacted = append(compacted, rec)
+	}
+	if !changed {
+		return false, nil
+	}
+	doc.Providers[provider] = compacted
+	return true, writeIdentity(path, doc)
+}
+
 func readIdentity(path string, doc *identityFile) error {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
@@ -95,10 +131,16 @@ func writeIdentity(path string, doc identityFile) error {
 	return os.Rename(name, path)
 }
 
-func loginFromAuth(path string) (hash, email string) {
+type codexLoginInfo struct {
+	hash       string
+	legacyHash string
+	email      string
+}
+
+func loginInfoFromAuth(path string) codexLoginInfo {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", ""
+		return codexLoginInfo{}
 	}
 	defer f.Close()
 	var auth struct {
@@ -107,34 +149,59 @@ func loginFromAuth(path string) (hash, email string) {
 			IDToken   string `json:"id_token"`
 		}
 	}
-	if json.NewDecoder(io.LimitReader(f, 2<<20)).Decode(&auth) != nil || auth.Tokens.AccountID == "" {
-		return "", ""
+	if json.NewDecoder(io.LimitReader(f, 2<<20)).Decode(&auth) != nil {
+		return codexLoginInfo{}
 	}
 	parts := strings.Split(auth.Tokens.IDToken, ".")
 	if len(parts) < 2 {
-		return "", ""
+		return codexLoginInfo{}
 	}
 	data, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
 	if err != nil {
-		return "", ""
+		return codexLoginInfo{}
 	}
 	var claim struct {
-		Sub   string
-		Email string
+		Sub   string `json:"sub"`
+		Email string `json:"email"`
+		Auth  struct {
+			ChatGPTAccountID string `json:"chatgpt_account_id"`
+			ChatGPTUserID    string `json:"chatgpt_user_id"`
+			UserID           string `json:"user_id"`
+		} `json:"https://api.openai.com/auth"`
 	}
-	if json.Unmarshal(data, &claim) != nil || claim.Sub == "" {
-		return "", ""
+	if json.Unmarshal(data, &claim) != nil {
+		return codexLoginInfo{}
+	}
+	accountID := cmp.Or(auth.Tokens.AccountID, claim.Auth.ChatGPTAccountID)
+	subject := cmp.Or(claim.Auth.ChatGPTUserID, claim.Auth.UserID, claim.Sub)
+	if accountID == "" || subject == "" {
+		return codexLoginInfo{}
+	}
+	var info codexLoginInfo
+	info.hash = accountHash([]byte(accountID + "\x00" + subject))
+	if auth.Tokens.AccountID != "" && claim.Sub != "" {
+		if legacy := accountHash([]byte(auth.Tokens.AccountID + "\x00" + claim.Sub)); legacy != info.hash {
+			info.legacyHash = legacy
+		}
 	}
 	if strings.Contains(claim.Email, "@") && !strings.ContainsAny(claim.Email, " \t\r\n") {
-		email = claim.Email
+		info.email = claim.Email
 	}
-	return accountHash([]byte(auth.Tokens.AccountID + "\x00" + claim.Sub)), email
+	return info
 }
 
 // CodexLogin reads the Codex login hash and, when the token carries one, the
 // display email. The raw account id and subject are not returned.
 func CodexLogin(home string) (hash, email string) {
-	return loginFromAuth(filepath.Join(codexAuthHome(home), "auth.json"))
+	info := loginInfoFromAuth(filepath.Join(codexAuthHome(home), "auth.json"))
+	return info.hash, info.email
+}
+
+// CodexIdentity returns the canonical Codex login hash, any legacy sub-based
+// hash that preceded chatgpt_user_id canonicalization, and the display email.
+func CodexIdentity(home string) (hash, legacyHash, email string) {
+	info := loginInfoFromAuth(filepath.Join(codexAuthHome(home), "auth.json"))
+	return info.hash, info.legacyHash, info.email
 }
 
 func codexAuthHome(home string) string {

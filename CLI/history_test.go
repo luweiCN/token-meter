@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -582,5 +584,106 @@ func TestHistoryV3ToV4MigrationPreservesRowsAndRepairsAttribution(t *testing.T) 
 	check(t, reopened.db.QueryRow(`SELECT account_hash FROM quota_read WHERE device=? AND window_id='5h'`, reopened.id).Scan(&gotHash))
 	if gotHash != "local-hash" {
 		t.Fatalf("v3->v4 migration failed to repair local quota attribution: got %q, want local-hash", gotHash)
+	}
+}
+
+func TestCodexLegacyIdentityMigrationUnifiesCrossDeviceReports(t *testing.T) {
+	writeAuth := func(home, accountID, sub, userID, email string) {
+		t.Helper()
+		header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+		raw, err := json.Marshal(map[string]any{
+			"sub":   sub,
+			"email": email,
+			"https://api.openai.com/auth": map[string]string{
+				"chatgpt_account_id": accountID,
+				"chatgpt_user_id":    userID,
+			},
+		})
+		check(t, err)
+		body, err := json.Marshal(map[string]any{"tokens": map[string]string{
+			"account_id": accountID,
+			"id_token":   header + "." + base64.RawURLEncoding.EncodeToString(raw) + ".sig",
+		}})
+		check(t, err)
+		path := filepath.Join(home, ".codex", "auth.json")
+		check(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		check(t, os.WriteFile(path, body, 0o600))
+	}
+
+	auth0Node := testStore(t)
+	googleNode := testStore(t)
+	writeAuth(auth0Node.home, "acct-shared", "auth0|user-a", "user-shared", "shared@example.com")
+	writeAuth(googleNode.home, "acct-shared", "google-oauth2|user-b", "user-shared", "shared@example.com")
+
+	canonical, legacyAuth0, email := account.CodexIdentity(auth0Node.home)
+	canonical2, legacyGoogle, _ := account.CodexIdentity(googleNode.home)
+	if canonical == "" || canonical != canonical2 || legacyAuth0 == "" || legacyGoogle == "" || legacyAuth0 == legacyGoogle {
+		t.Fatalf("unexpected identities: (%q,%q) vs (%q,%q)", canonical, legacyAuth0, canonical2, legacyGoogle)
+	}
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	t0 := now.Add(-2 * time.Hour)
+	t1 := now.Add(-30 * time.Minute)
+	reset := now.Add(3 * time.Hour)
+	dayStr := t1.In(time.Local).Format(time.DateOnly)
+	bucket := t1.Unix() / 300 * 300
+
+	seedLegacy := func(s *Store, name, legacy string, tokens int64) {
+		t.Helper()
+		check(t, s.set("name", name))
+		check(t, s.set("history.epoch", strconv.FormatInt(t0.Add(-time.Hour).Unix(), 10)))
+		check(t, account.RememberIdentity(s.home, "codex", legacy, email, t0))
+		_, err := s.db.Exec(`INSERT INTO account_identity(provider, device, account_hash, email, observed) VALUES('codex', ?, ?, ?, ?)`,
+			s.id, legacy, email, t0.Unix())
+		check(t, err)
+		_, err = s.db.Exec(`INSERT INTO quota_read(provider, account_hash, alias, device, window_id, label, observed, used_percent, remaining_percent, reset_at, duration_sec)
+			VALUES('codex', ?, '', ?, 'codex-secondary', '7 天', ?, 40, 60, ?, 604800)`,
+			legacy, s.id, t1.Unix(), reset.Unix())
+		check(t, err)
+		_, err = s.db.Exec(`INSERT INTO samples(file, id, day, agent, model, input, output, hit, written, cost, unknown_cost, events)
+			VALUES('f1', 's1', ?, 'codex', 'gpt-5', ?, 0, 0, 0, 1000000, 0, 1)`, dayStr, tokens)
+		check(t, err)
+		_, err = s.db.Exec(`INSERT INTO sample_minute(file, id, minute) VALUES('f1', 's1', ?)`, bucket)
+		check(t, err)
+		_, err = s.db.Exec(`INSERT INTO fine_usage(device, start, agent, model, account_hash, source, input, output, hit, written, cost, unknown_cost, events, daily)
+			VALUES(?, ?, 'codex', 'gpt-5', ?, 'cli', ?, 0, 0, 0, 1000000, 0, 1, 0)`, s.id, bucket, legacy, tokens)
+		check(t, err)
+	}
+
+	seedLegacy(auth0Node, "MacStudio", legacyAuth0, 1000)
+	seedLegacy(googleNode, "dev-forge", legacyGoogle, 2000)
+
+	// Simulate pre-upgrade cross-device state where auth0Node already held googleNode's legacy rows.
+	_, err := auth0Node.db.Exec(`INSERT INTO quota_read(provider, account_hash, alias, device, window_id, label, observed, used_percent, remaining_percent, reset_at, duration_sec)
+		VALUES('codex', ?, '', ?, 'codex-secondary', '7 天', ?, 40, 60, ?, 604800)`,
+		legacyGoogle, googleNode.id, t1.Unix(), reset.Unix())
+	check(t, err)
+	_, err = auth0Node.db.Exec(`INSERT INTO fine_usage(device, start, agent, model, account_hash, source, input, output, hit, written, cost, unknown_cost, events, daily)
+		VALUES(?, ?, 'codex', 'gpt-5', ?, 'cli', 2000, 0, 0, 0, 1000000, 0, 1, 0)`, googleNode.id, bucket, legacyGoogle)
+	check(t, err)
+
+	// Upgrade runs projectHistory on both nodes and syncs googleNode's log into auth0Node.
+	check(t, auth0Node.projectHistory())
+	check(t, googleNode.projectHistory())
+	batch, err := googleNode.historyBatch(0, historyPage)
+	check(t, err)
+	check(t, auth0Node.applyHistory(context.Background(), googleNode.id, batch))
+
+	var staleLocalIdent, staleQuotas, staleFines int
+	check(t, auth0Node.db.QueryRow(`SELECT count(*) FROM account_identity WHERE provider='codex' AND device=? AND account_hash=?`, auth0Node.id, legacyAuth0).Scan(&staleLocalIdent))
+	check(t, auth0Node.db.QueryRow(`SELECT count(*) FROM quota_read WHERE provider='codex' AND account_hash IN (?,?)`, legacyAuth0, legacyGoogle).Scan(&staleQuotas))
+	check(t, auth0Node.db.QueryRow(`SELECT count(*) FROM fine_usage WHERE agent='codex' AND account_hash IN (?,?)`, legacyAuth0, legacyGoogle).Scan(&staleFines))
+	if staleLocalIdent != 0 || staleQuotas != 0 || staleFines != 0 {
+		t.Fatalf("legacy rows survived migration: ident=%d quota=%d fine=%d", staleLocalIdent, staleQuotas, staleFines)
+	}
+
+	report, err := auth0Node.windowReport(windowFilter{provider: "codex", details: true})
+	check(t, err)
+	if len(report.Groups) != 1 {
+		t.Fatalf("expected 1 unified codex group, got %d: %+v", len(report.Groups), report.Groups)
+	}
+	group := report.Groups[0]
+	if group.Hash != canonical || group.Label != email || len(group.Devices) != 2 || group.Tokens != 3000 {
+		t.Fatalf("unexpected unified group: %+v", group)
 	}
 }

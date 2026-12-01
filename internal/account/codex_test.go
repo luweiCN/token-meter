@@ -400,3 +400,33 @@ func TestCodexResetRespectsDesktopSettings(t *testing.T) {
 	}
 	check("paused")
 }
+
+func TestMigrateCodexResetRedemptionsMovesLegacyRows(t *testing.T) {
+	db := resetFixtureDB(t)
+	if _, err := db.Exec(`INSERT INTO codex_reset_redemptions VALUES
+		('legacy-acct', 'card-1', 'key-1', 'succeeded', 'q1', 'owner-1', 0, 100),
+		('legacy-acct', 'card-2', 'key-old', 'pending', 'q2', 'owner-old', 0, 100),
+		('canonical-acct', 'card-2', 'key-new', 'succeeded', 'q2', 'owner-new', 0, 200)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateCodexResetRedemptions(t.Context(), db, "legacy-acct", "canonical-acct"); err != nil {
+		t.Fatal(err)
+	}
+	var legacyCount int
+	if err := db.QueryRow(`SELECT count(*) FROM codex_reset_redemptions WHERE account_hash='legacy-acct'`).Scan(&legacyCount); err != nil {
+		t.Fatal(err)
+	}
+	if legacyCount != 0 {
+		t.Fatalf("legacy rows remaining = %d, want 0", legacyCount)
+	}
+	var state1, state2, key2 string
+	if err := db.QueryRow(`SELECT state FROM codex_reset_redemptions WHERE account_hash='canonical-acct' AND credit_hash='card-1'`).Scan(&state1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT state, idempotency_key FROM codex_reset_redemptions WHERE account_hash='canonical-acct' AND credit_hash='card-2'`).Scan(&state2, &key2); err != nil {
+		t.Fatal(err)
+	}
+	if state1 != "succeeded" || state2 != "succeeded" || key2 != "key-new" {
+		t.Fatalf("migrated rows: card-1=%q card-2=(%q,%q)", state1, state2, key2)
+	}
+}

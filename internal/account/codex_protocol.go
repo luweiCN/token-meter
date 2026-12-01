@@ -81,8 +81,7 @@ func accountHash(value []byte) string {
 // Read the same login identity before and after the server query. No raw
 // account, subject, token or credit ID is written to TokenMeter storage.
 func codexIdentity(home string) string {
-	hash, _ := loginFromAuth(filepath.Join(home, "auth.json"))
-	return hash
+	return loginInfoFromAuth(filepath.Join(home, "auth.json")).hash
 }
 
 type codexSession struct {

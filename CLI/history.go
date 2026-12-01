@@ -222,6 +222,10 @@ func noteSampleMinute(tx *sql.Tx, file string, sample sample) (bool, error) {
 }
 
 func (s *Store) observeQuotas() error {
+	needsReconcile, err := s.migrateLegacyCodexIdentity()
+	if err != nil {
+		return err
+	}
 	hash, email := account.CodexLogin(s.home)
 	if err := account.RememberIdentity(s.home, "codex", hash, email, time.Now()); err != nil {
 		return err
@@ -233,7 +237,13 @@ func (s *Store) observeQuotas() error {
 	if err != nil {
 		return err
 	}
-	return s.recordQuotaSnapshots(snaps)
+	if err := s.recordQuotaSnapshots(snaps); err != nil {
+		return err
+	}
+	if needsReconcile {
+		return s.projectHistory()
+	}
+	return nil
 }
 
 func (s *Store) recordQuotaSnapshots(snaps []account.Snapshot) error {
@@ -390,7 +400,86 @@ func insertQuota(tx *sql.Tx, row historyQuota) error {
 	return logHistory(tx, "quota", row)
 }
 
+func (s *Store) migrateLegacyCodexIdentity() (bool, error) {
+	hash, legacy, _ := account.CodexIdentity(s.home)
+	if hash == "" || legacy == "" || hash == legacy {
+		return false, nil
+	}
+	fileChanged, err := account.MigrateIdentityHash(s.home, "codex", legacy, hash)
+	if err != nil {
+		return false, err
+	}
+	var legacyIdentCount, staleQuotaCount, staleFineCount int
+	if err = s.db.QueryRow(`SELECT count(*) FROM account_identity WHERE provider='codex' AND device=? AND account_hash=?`, s.id, legacy).Scan(&legacyIdentCount); err != nil {
+		return fileChanged, err
+	}
+	if err = s.db.QueryRow(`SELECT count(*) FROM quota_read WHERE provider='codex' AND device=? AND account_hash=?`, s.id, legacy).Scan(&staleQuotaCount); err != nil {
+		return fileChanged, err
+	}
+	if err = s.db.QueryRow(`SELECT count(*) FROM fine_usage WHERE device=? AND agent='codex' AND account_hash=?`, s.id, legacy).Scan(&staleFineCount); err != nil {
+		return fileChanged, err
+	}
+	dbChanged := false
+	if legacyIdentCount > 0 {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fileChanged, err
+		}
+		defer tx.Rollback()
+		rows, err := tx.Query(`SELECT email, observed FROM account_identity WHERE provider='codex' AND device=? AND account_hash=? ORDER BY observed`, s.id, legacy)
+		if err != nil {
+			return fileChanged, err
+		}
+		type legacyPoint struct {
+			email    string
+			observed int64
+		}
+		var points []legacyPoint
+		for rows.Next() {
+			var p legacyPoint
+			if err = rows.Scan(&p.email, &p.observed); err != nil {
+				rows.Close()
+				return fileChanged, err
+			}
+			points = append(points, p)
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return fileChanged, err
+		}
+		rows.Close()
+		for _, p := range points {
+			row := historyIdentity{Provider: "codex", Device: s.id, Hash: hash, Email: p.email, Observed: p.observed}
+			res, err := tx.Exec(`INSERT OR IGNORE INTO account_identity(provider, device, account_hash, email, observed) VALUES(?,?,?,?,?)`,
+				row.Provider, row.Device, row.Hash, row.Email, row.Observed)
+			if err != nil {
+				return fileChanged, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fileChanged, err
+			}
+			if n > 0 {
+				if err = logHistory(tx, "identity", row); err != nil {
+					return fileChanged, err
+				}
+			}
+		}
+		if _, err = tx.Exec(`DELETE FROM account_identity WHERE provider='codex' AND device=? AND account_hash=?`, s.id, legacy); err != nil {
+			return fileChanged, err
+		}
+		if err = tx.Commit(); err != nil {
+			return fileChanged, err
+		}
+		dbChanged = true
+	}
+	return fileChanged || dbChanged || staleQuotaCount > 0 || staleFineCount > 0, nil
+}
+
 func (s *Store) importIdentityFile() error {
+	if _, err := s.migrateLegacyCodexIdentity(); err != nil {
+		return err
+	}
 	var doc struct {
 		Providers map[string][]struct {
 			Hash  string
