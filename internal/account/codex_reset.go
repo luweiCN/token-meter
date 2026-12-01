@@ -260,5 +260,35 @@ func CheckCodexReset(ctx context.Context, home string, permitted ...func() bool)
 	if err != nil {
 		return resetResult("unavailable"), err
 	}
+	if info := loginInfoFromAuth(filepath.Join(c.home, "auth.json")); info.hash != "" && info.legacyHash != "" && info.legacyHash != info.hash {
+		if err := migrateCodexResetRedemptions(ctx, db, info.legacyHash, info.hash); err != nil {
+			return resetResult("unavailable"), err
+		}
+	}
 	return runCodexReset(ctx, db, c, allowed, time.Now)
+}
+
+func migrateCodexResetRedemptions(ctx context.Context, db *sql.DB, oldHash, newHash string) error {
+	if oldHash == "" || newHash == "" || oldHash == newHash {
+		return nil
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM codex_reset_redemptions WHERE account_hash=?", oldHash).Scan(&count); err != nil || count == 0 {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO codex_reset_redemptions(
+		account_hash, credit_hash, idempotency_key, state, quota_hash, owner, lease_until, updated_at)
+		SELECT ?, credit_hash, idempotency_key, state, quota_hash, owner, lease_until, updated_at
+		FROM codex_reset_redemptions WHERE account_hash=?`, newHash, oldHash); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM codex_reset_redemptions WHERE account_hash=?", oldHash); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
