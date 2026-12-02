@@ -315,6 +315,19 @@ function PlanEditor({ scopes, plan, suggestedName, onChange, onDone }: {
   );
 }
 
+function ModelCacheHit({ model }: { model: QuotaPlannerModel }) {
+  const mix = model.mix;
+  if (!mix) return null;
+  const totalInput = mix.input + mix.cacheRead + mix.cacheWrite;
+  const hitRate = totalInput > 0 ? percentLabel.format(mix.cacheRead / totalInput * 100) + '%' : '暂无输入数据';
+  const pool = model.mixSource === 'pool';
+  return (
+    <span className="token-estimator-cache-hit" title={pool ? '近 21 天同额度池用量' : '近 21 天该模型用量'}>
+      缓存命中率 {hitRate}{pool ? '（同池）' : ''}
+    </span>
+  );
+}
+
 function ModelMix({ model }: { model: QuotaPlannerModel }) {
   const mix = model.mix;
   if (!mix) return null;
@@ -325,8 +338,10 @@ function ModelMix({ model }: { model: QuotaPlannerModel }) {
   ] as const;
   return (
     <span className="token-estimator-mix">
-      {model.mixSource === 'pool' ? '同池用量' : '近 21 天'} · {percents.filter(([, count]) => count > 0).map(([label, count]) =>
-        label + ' ' + percentLabel.format(count / total * 100) + '%').join(' · ')}
+      近 21 天 · <ModelCacheHit model={model} /> · <span title="各项占全部 Token 的比例">
+        {percents.filter(([, count]) => count > 0).map(([label, count]) =>
+          label + ' ' + percentLabel.format(count / total * 100) + '%').join(' · ')}
+      </span>
       {model.usdPerMillion !== undefined ? <> · 每百万 <QuotaMoney micros={Math.round(model.usdPerMillion * TOKEN_MILLION)} /></> : null}
     </span>
   );
@@ -342,17 +357,18 @@ export function PlanSummary({ entries, scope, credits }: {
   const shortage = difference !== undefined && difference < 0;
   return (
     <div className="quota-plan-summary" role="group" aria-label={credits ? '积分方案' : '整窗方案'}>
-      <header>方案用量</header>
+      <header>方案预估</header>
       {estimate.error ? <p>{estimate.error}</p> : (
         <>
           {scope.budgetMicros === undefined ? <p>{credits ? '等待积分折合金额' : '等待整窗估算'}</p> : null}
           <ul>
             {estimate.allocations.map((item) => (
               <li key={item.modelId}>
-                <span>{item.label}</span>
+                <span>{item.model?.label ?? item.modelId}</span>
                 {item.tokens !== undefined && (item.mode === 'share' || !item.issue) ? (
                   <strong>{item.mode === 'tokens' ? '目标 ' : ''}{formatTokens(item.tokens)} Token</strong>
                 ) : null}
+                {item.model && !item.issue ? <ModelCacheHit model={item.model} /> : null}
                 {item.issue ? <span className="token-estimator-pending">{item.issue}</span> : null}
               </li>
             ))}

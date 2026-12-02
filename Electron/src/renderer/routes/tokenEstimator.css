@@ -176,6 +176,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.token-estimator-cache-hit {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .token-estimator-allocation {
   display: flex;
   align-items: baseline;

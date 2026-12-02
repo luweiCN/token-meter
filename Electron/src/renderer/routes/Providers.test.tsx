@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { WindowAccount, WindowReport, WindowView } from '../api.js';
+import type { QuotaPlannerModel, WindowAccount, WindowReport, WindowView } from '../api.js';
 import { setMoneyDisplay } from '../format.js';
 import { Providers } from './Providers.js';
 
@@ -228,10 +228,13 @@ it('values credits in their native units, omits zero assets, and keeps account m
 
 it('switches plans for every window and credits and assigns the actual remainder after fixed targets', async () => {
   const user = userEvent.setup();
-  const plannerModels = [
-    { id: 'sol', label: 'GPT-6.2-Sol', usdPerMillion: 0.05 },
-    { id: 'astra', label: 'GPT-6.2-Astra', usdPerMillion: 0.025 },
-    { id: 'gpt-6.1', label: 'GPT-6.1', usdPerMillion: 0.5 },
+  const plannerModels: QuotaPlannerModel[] = [
+    { id: 'sol', label: 'GPT-6.2-Sol', usdPerMillion: 0.05, mixSource: 'model',
+      mix: { input: 10, output: 25, cacheRead: 80, cacheWrite: 10 } },
+    { id: 'astra', label: 'GPT-6.2-Astra', usdPerMillion: 0.025, mixSource: 'pool',
+      mix: { input: 40, output: 110, cacheRead: 80, cacheWrite: 40 } },
+    { id: 'gpt-6.1', label: 'GPT-6.1', usdPerMillion: 0.5, mixSource: 'model',
+      mix: { input: 0, output: 25, cacheRead: 0, cacheWrite: 0 } },
   ];
   const oldKey = JSON.stringify(['login:login', 'codex-primary']);
   const legacy = JSON.stringify({ [oldKey]: { activeId: 'prior-plan', plans: [{
@@ -253,10 +256,13 @@ it('switches plans for every window and credits and assigns the actual remainder
   }] })]);
 
   const codex = await screen.findByRole('article', { name: 'Codex' });
+  expect(within(codex).getAllByText('方案预估')).toHaveLength(3);
   expect(within(codex).getAllByText('目标 3.00B Token')).toHaveLength(3);
+  expect(within(codex).getAllByText('缓存命中率 80%')).toHaveLength(3);
   expect(localStorage.getItem('tm-token-plans:codex')).toBe(legacy);
   await user.click(within(codex).getByRole('button', { name: '编辑当前 Token 方案' }));
   expect(screen.getByRole('textbox', { name: 'Token 数量（百万）' })).toHaveProperty('value', '3000');
+  expect(within(screen.getByRole('dialog')).getByText('缓存命中率 80%')).toBeTruthy();
   await user.keyboard('{Escape}');
 
   const trigger = within(codex).getByRole('button', { name: '添加 Token 方案' });
@@ -276,6 +282,7 @@ it('switches plans for every window and credits and assigns the actual remainder
   const week = within(screen.getByRole('region', { name: '7 天' }));
   expect(week.getByText('100.00B Token')).toBeTruthy();
   expect(week.getByText('200.00B Token')).toBeTruthy();
+  expect(week.getByText('缓存命中率 50%（同池）')).toBeTruthy();
   expect(screen.queryByText('7.00B')).toBeNull();
 
   await user.click(trigger);
@@ -298,6 +305,7 @@ it('switches plans for every window and credits and assigns the actual remainder
   await user.click(dialog.getByRole('button', { name: '保存并应用' }));
   expect(screen.getByText('固定用量')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: '7 天' })).getByText('12.00B Token')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '7 天' })).getByText('缓存命中率 暂无输入数据')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: '5 小时' })).getByText('2.00B Token')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: '积分' })).getByText(/超出预算/)).toBeTruthy();
 

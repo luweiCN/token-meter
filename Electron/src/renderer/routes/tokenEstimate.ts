@@ -25,7 +25,7 @@ export interface TokenEstimatorScope {
 
 interface Allocation {
   modelId: string;
-  label: string;
+  model?: QuotaPlannerModel;
   mode: TokenPlanEntry['mode'];
   tokens?: number;
   costMicros?: number;
@@ -144,7 +144,7 @@ export function estimateTokenPlan(entries: readonly TokenPlanEntry[], scope: Tok
     const model = models.get(entry.modelId);
     const issue = model ? modelEstimateIssue(model) : '暂未获取该模型';
     const rate = issue ? undefined : model?.usdPerMillion;
-    const allocation: Allocation = { modelId: entry.modelId, label: model?.label ?? entry.modelId, mode: entry.mode, issue };
+    const allocation: Allocation = { modelId: entry.modelId, model, mode: entry.mode, issue };
     rows.push({ allocation, value, rate });
     if (entry.mode === 'tokens') {
       allocation.tokens = value;
