@@ -118,7 +118,7 @@ struct QuotaSummary: View {
         let window = quota.summaryWindow(at: date)
         let amount = window.map(quotaAmount) ?? quota.balance.map { QuotaBalanceLine.formattedBalance($0, quota: quota) } ?? "未知"
         let ink = window.map { quotaTone($0, at: date).ink } ?? (quota.balance == nil ? MeterColors.muted : MeterColors.cost)
-        let period = window.map(quota.shortWindow) ?? (quota.balance == nil ? "余量" : quota.isCreditBalance ? "积分余额" : "账户余额")
+        let period = window.map(quota.displayName(for:)) ?? (quota.balance == nil ? "余量" : quota.isCreditBalance ? "积分余额" : "账户余额")
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 AgentBrandMark(providerId: quota.provider, size: 18)

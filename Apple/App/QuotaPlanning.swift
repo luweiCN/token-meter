@@ -92,21 +92,6 @@ struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-private enum AntigravityPlanPool: String, CaseIterable, Hashable {
-    case gemini
-    case thirdParty = "3p"
-
-    init?(window: String?) {
-        switch window {
-        case "gemini-5h", "gemini-weekly": self = .gemini
-        case "3p-5h", "3p-weekly": self = .thirdParty
-        default: return nil
-        }
-    }
-
-    var title: String { self == .gemini ? "Gemini" : "Claude / GPT" }
-}
-
 struct QuotaPlanTarget: Codable, Hashable, Identifiable, Sendable {
     let provider: String
     let account: String
@@ -114,7 +99,7 @@ struct QuotaPlanTarget: Codable, Hashable, Identifiable, Sendable {
     let title: String
     var id: [String] { [provider, account, window ?? ""] }
     var isProviderOnly: Bool { account.isEmpty }
-    fileprivate var pool: AntigravityPlanPool? { provider == "antigravity" ? .init(window: window) : nil }
+    fileprivate var pool: AntigravityQuotaPool? { provider == "antigravity" ? .init(window: window) : nil }
     fileprivate var windowTitle: String { pool == nil ? title : window?.hasSuffix("-weekly") == true ? "7d" : "5h" }
 }
 
@@ -124,7 +109,7 @@ private struct QuotaPlanAccount: Identifiable {
     let aliases: [String]
     let targets: [QuotaPlanTarget]
 
-    func reference(for pool: AntigravityPlanPool?, saved: QuotaPlanTarget? = nil) -> QuotaPlanTarget? {
+    func reference(for pool: AntigravityQuotaPool?, saved: QuotaPlanTarget? = nil) -> QuotaPlanTarget? {
         targets.first { target in
             target.pool == pool && (saved == nil || (target.window == nil) == (saved?.window == nil))
         }
@@ -305,7 +290,7 @@ struct QuotaPlanningPage: View {
                         }
                     } else if choice.isAntigravity {
                         VStack(alignment: .leading, spacing: 16) {
-                            ForEach(AntigravityPlanPool.allCases, id: \.self) { pool in
+                            ForEach(AntigravityQuotaPool.allCases, id: \.self) { pool in
                                 if pool != .gemini { MeterDivider() }
                                 let target = request.configurations.first { $0.target.pool == pool }?.target
                                 HStack {
@@ -472,13 +457,13 @@ private struct QuotaPlanDraft: Identifiable {
         }
     }
 
-    let pool: AntigravityPlanPool?
+    let pool: AntigravityQuotaPool?
     let target: QuotaPlanTarget?
     var lines: [Line]
     var id: String { pool?.rawValue ?? "" }
 
     static func groups(for account: QuotaPlanAccount, isAntigravity: Bool, saved: [LocalQuotaPlan.Configuration]) -> [Self] {
-        let pools: [AntigravityPlanPool?] = isAntigravity ? AntigravityPlanPool.allCases.map(Optional.some) : [nil]
+        let pools: [AntigravityQuotaPool?] = isAntigravity ? AntigravityQuotaPool.allCases.map(Optional.some) : [nil]
         return pools.map { pool in
             let config = saved.first { $0.target.pool == pool }
             let target = account.reference(for: pool, saved: config?.target)

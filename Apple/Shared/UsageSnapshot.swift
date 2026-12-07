@@ -135,18 +135,6 @@ struct UsageReport: Codable, Sendable {
             }
         }.sorted { $0.reset < $1.reset }
     }
-
-    func tightestWindow(on date: Date, account: String? = nil, percentOnly: Bool = false)
-        -> (quota: Quota, window: Quota.Window)? {
-        let candidates = account.map { [quotaAccount(matching: $0)].compactMap { $0 } } ?? quotaAccounts
-        let windows = candidates.flatMap { quota in
-            (quota.windows ?? []).map { (quota: quota, window: $0) }
-        }.filter { $0.window.remainingPercent != nil || (!percentOnly && $0.window.remainingAmount != nil) }
-        let current = windows.filter { !$0.window.hasReset(at: date) }
-        return (current.isEmpty ? windows : current).min {
-            ($0.window.remainingPercent ?? .infinity) < ($1.window.remainingPercent ?? .infinity)
-        }
-    }
 }
 
 struct QuotaWindowBasis: Codable, Sendable {
