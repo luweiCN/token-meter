@@ -86,23 +86,6 @@
   bottom: calc(100% + 5px);
 }
 
-.pair-invite {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.pair-invite svg {
-  flex-shrink: 0;
-  border-radius: 5px;
-}
-
-.pair-details {
-  flex: 1;
-  min-width: 200px;
-}
-
 .pair-code {
   display: block;
   color: var(--fg);
@@ -124,7 +107,7 @@
   margin-top: 12px;
 }
 
-.pair-details .pair-actions {
+.pair-invite .pair-actions {
   justify-content: flex-start;
 }
 

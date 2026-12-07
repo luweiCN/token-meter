@@ -19,21 +19,12 @@ const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
     )
   },
   {
-    route: 'projects',
-    label: '项目',
+    route: 'providers',
+    label: '额度',
     icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <path d="M1.5 4.5v6a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V5.8a1.5 1.5 0 0 0-1.5-1.5H7L5.6 2.6a1 1 0 0 0-.7-.3H3A1.5 1.5 0 0 0 1.5 3.8v.7Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      </svg>
-    )
-  },
-  {
-    route: 'sessions',
-    label: '会话',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <rect x="1.5" y="2" width="11" height="3" rx="1" stroke="currentColor" strokeWidth="1.4" />
-        <rect x="1.5" y="9" width="11" height="3" rx="1" stroke="currentColor" strokeWidth="1.4" />
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <rect x="2.5" y="1.5" width="9" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M5 5h4m-4 3h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
       </svg>
     )
   },
@@ -48,18 +39,18 @@ const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
     )
   },
   {
-    route: 'providers',
-    label: '额度报告',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <rect x="2.5" y="1.5" width="9" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-        <path d="M5 5h4m-4 3h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    )
-  },
-  {
     route: 'devices', label: '设备',
     icon: <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="1" y="2" width="12" height="8" rx="1.5" stroke="currentColor"/><path d="M7 10v2m-3 0h6" stroke="currentColor"/></svg>
+  },
+  {
+    route: 'sessions',
+    label: '会话和项目',
+    icon: (
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <rect x="1.5" y="2" width="11" height="3" rx="1" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="1.5" y="9" width="11" height="3" rx="1" stroke="currentColor" strokeWidth="1.4" />
+      </svg>
+    )
   },
   {
     route: 'settings',
@@ -107,18 +98,16 @@ export function Layout({
           <b>TokenMeter</b>
         </div>
         <nav className="nav" aria-label="主导航">
-          {NAV.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              className={route === item.route ? 'on' : ''}
-              aria-current={route === item.route ? 'page' : undefined}
-              onClick={() => onRoute(item.route)}
-            >
-              {item.icon}
-              {item.label}
-            </button>
-          ))}
+          {NAV.map((item) => {
+            const current = route === item.route || (route === 'projects' && item.route === 'sessions');
+            return (
+              <button key={item.route} type="button" className={current ? 'on' : ''}
+                aria-current={current ? 'page' : undefined} onClick={() => { if (!current) onRoute(item.route); }}>
+                {item.icon}
+                {item.label}
+              </button>
+            );
+          })}
         </nav>
         <div className="side-foot">
           <span className="scan">

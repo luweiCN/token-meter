@@ -7,8 +7,12 @@ import { Button } from '../components/ui.js';
 import { useAutoRefresh } from '../hooks/useAutoRefresh.js';
 import { QUOTA_PROVIDERS, quotaProviderLabel } from '../providers.js';
 import { useSettings } from '../stores/settingsStore.js';
-import { hasReportableQuota, ProviderQuotaCard } from './ProviderQuotaCard.js';
+import { hasReportableQuota, ProviderQuotaCard, quotaProviderCard } from './ProviderQuotaCard.js';
+import { AddTokenPlan } from './TokenEstimator.js';
+import { readSavedTokenPlans, updateTokenPlans, type ProviderTokenPlans, type TokenPlanChange } from './tokenPlanStore.js';
 import './providers.css';
+
+const emptyPlans: ProviderTokenPlans = { plans: [], activeId: null };
 
 export function Providers({ onManageProviders }: { onManageProviders?: (providerId?: string) => void } = {}) {
   const settings = useSettings();
@@ -16,6 +20,7 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
+  const [savedPlans, setSavedPlans] = useState(readSavedTokenPlans);
   const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
@@ -37,6 +42,21 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
   }, [refresh]);
 
   const { accounts, providers } = useMemo(() => groupAccounts(report), [report]);
+  const quotas = [...providers].map(([id, entries]) => quotaProviderCard(id,
+    quotaProviderLabel(id, settings.providerOverrides.find((item) => item.providerId === id)?.displayName),
+    entries, report?.providerPlans?.find((plan) => plan.provider === id)));
+  const eligible = quotas.filter((quota) => quota.scopes.some((scope) => scope.models.length > 0));
+  const hasVisibleQuotas = quotas.some((quota) => quota.primary.length > 0 || savedPlans.get(quota.id)?.plans.length);
+
+  function changePlans(provider: string, change: TokenPlanChange): boolean {
+    try {
+      const next = updateTokenPlans(provider, change);
+      setSavedPlans((previous) => new Map(previous).set(provider, next));
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   async function handleRefresh(providerId?: string) {
     if (refreshing) return;
@@ -66,9 +86,10 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
   return (
     <section className="view quota-report" aria-labelledby="quota-report-title">
       <header className="vhead quota-head">
-        <h1 id="quota-report-title">额度报告</h1>
+        <h1 id="quota-report-title">额度</h1>
         <div className="quota-head-actions">
-          <Button className="quota-action-btn" loading={refreshing} title="刷新额度报告" onClick={() => void handleRefresh()}>
+          <AddTokenPlan providers={eligible} saved={savedPlans} onChange={changePlans} />
+          <Button className="quota-action-btn" loading={refreshing} title="刷新额度" onClick={() => void handleRefresh()}>
             <RefreshCw size={14} aria-hidden="true" />刷新
           </Button>
           {onManageProviders ? (
@@ -92,33 +113,35 @@ export function Providers({ onManageProviders }: { onManageProviders?: (provider
       <div>
         {error ? (
           <div className="quota-state" role="status">
-            <span className="status-error">额度报告加载失败（{error}）</span>
+            <span className="status-error">额度加载失败（{error}）</span>
             <Button onClick={() => void handleRefresh()}>重试</Button>
           </div>
         ) : null}
         {report?.note ? <p className="quota-notice" role="note">{report.note}</p> : null}
         {report === null ? (
           !error ? <p className="quota-state" role="status">正在读取额度窗口…</p> : null
-        ) : providers.size === 0 ? (
+        ) : !hasVisibleQuotas ? (
           <div className="quota-state">
             <div>
               <strong>暂无额度记录</strong>
-              <p>接入供应商后，报告会读取其套餐和积分。</p>
+              <p>接入供应商后会读取其套餐和积分。</p>
             </div>
             <Button onClick={() => (onManageProviders ? onManageProviders() : setManageOpen(true))}>配置供应商</Button>
           </div>
-        ) : (
+        ) : null}
+        {quotas.length > 0 ? (
           <div className="quota-providers">
-            {[...providers].map(([id, entries]) => (
+            {quotas.map((quota) => (
               <ProviderQuotaCard
-                key={id}
-                provider={id}
-                name={quotaProviderLabel(id, settings.providerOverrides.find((item) => item.providerId === id)?.displayName)}
-                accounts={entries}
+                key={quota.id}
+                quota={quota}
+                saved={savedPlans.get(quota.id) ?? emptyPlans}
+                onChange={(change) => changePlans(quota.id, change)}
+                reload={load}
               />
             ))}
           </div>
-        )}
+        ) : null}
       </div>
     </section>
   );
@@ -136,6 +159,9 @@ function groupAccounts(report: WindowReport | null) {
     const group = providers.get(account.provider);
     if (group) group.push(account);
     else providers.set(account.provider, [account]);
+  }
+  for (const plan of report?.providerPlans ?? []) {
+    if (!providers.has(plan.provider)) providers.set(plan.provider, []);
   }
   return { accounts, providers };
 }

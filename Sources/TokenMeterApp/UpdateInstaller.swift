@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import Security
 import TokenMeterCore
 import UserNotifications
 
@@ -13,6 +14,7 @@ enum UpdateInstaller {
         case checksumMismatch
         case extractionFailed
         case versionMismatch(expected: String, found: String)
+        case signingIdentityMismatch
         case swapFailed(String)
 
         var errorDescription: String? {
@@ -21,6 +23,7 @@ enum UpdateInstaller {
             case .checksumMismatch: return "校验失败：下载文件的 SHA-256 与发布记录不符"
             case .extractionFailed: return "解压失败：更新包不完整"
             case let .versionMismatch(expected, found): return "版本不符：更新包是 \(found)，期望 \(expected)"
+            case .signingIdentityMismatch: return "更新包与已安装版本的签名身份不一致，请用原签名身份构建更新"
             case let .swapFailed(what): return "替换应用失败：\(what)"
             }
         }
@@ -47,6 +50,31 @@ enum UpdateInstaller {
         }
         guard found == expected else {
             throw InstallError.versionMismatch(expected: expected, found: found)
+        }
+    }
+
+    static func verifySigningIdentity(installed: URL, replacement: URL) throws {
+        var original: SecStaticCode?
+        let status = SecStaticCodeCreateWithPath(installed as CFURL, [], &original)
+        if status == errSecCSUnsigned || status == errSecCSBadObjectFormat { return }
+        guard status == errSecSuccess, let original else { throw InstallError.signingIdentityMismatch }
+
+        var info: CFDictionary?
+        let infoStatus = SecCodeCopySigningInformation(original, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &info)
+        if infoStatus == errSecCSUnsigned { return }
+        guard infoStatus == errSecSuccess, let info else { throw InstallError.signingIdentityMismatch }
+        let certificates = (info as NSDictionary)[kSecCodeInfoCertificates] as? [SecCertificate]
+        guard let certificates, !certificates.isEmpty else { return }
+
+        var requirement: SecRequirement?
+        var candidate: SecStaticCode?
+        let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures | kSecCSStrictValidate))
+        guard SecCodeCopyDesignatedRequirement(original, [], &requirement) == errSecSuccess,
+              let requirement,
+              SecStaticCodeCreateWithPath(replacement as CFURL, [], &candidate) == errSecSuccess,
+              let candidate,
+              SecStaticCodeCheckValidity(candidate, flags, requirement) == errSecSuccess else {
+            throw InstallError.signingIdentityMismatch
         }
     }
 
@@ -100,6 +128,12 @@ enum UpdateInstaller {
             throw InstallError.extractionFailed
         }
         try verifyExtractedVersion(appURL: newApp, expectedTag: release.tagName)
+        try verifySigningIdentity(installed: installURL, replacement: newApp)
+        let cli = "Contents/MacOS/token-meter"
+        let installedCLI = installURL.appendingPathComponent(cli)
+        if FileManager.default.fileExists(atPath: installedCLI.path) {
+            try verifySigningIdentity(installed: installedCLI, replacement: newApp.appendingPathComponent(cli))
+        }
 
         // 4. 原子替换自身：旧版先挪到工作目录（同卷 move 快），新版进位；
         //    进位失败则把旧版挪回来——任何时刻磁盘上都有一份可启动的 app。

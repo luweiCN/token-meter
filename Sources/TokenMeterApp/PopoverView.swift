@@ -155,10 +155,7 @@ enum MenuBarNumberFormat {
     }
 
     static func credits(_ picos: Int64) -> String {
-        let value = Double(picos) / 1_000_000_000_000
-        let digits = value >= 100 ? 2 : (value >= 1 ? 4 : 8)
-        return String(format: "%.*f Credits", digits, value)
-            .replacingOccurrences(of: #"\.?0+ Credits$"#, with: " Credits", options: .regularExpression)
+        UsageFormatter.creditAmount(Decimal(picos) / 1_000_000_000_000) + " Credits"
     }
 
     /// 金额显示：美元直接用存储值，人民币按当前汇率换算。两位小数。
@@ -1572,8 +1569,9 @@ struct QuotaDisplayModel {
                 if field == "剩余", Self.duplicatesWallet(m, raw: raw, wallet: snapshot.accountCredits) { return nil }
                 let label = fields.count == 1 && field == "剩余" ? entry.label : "\(entry.label) · \(field)"
                 let unit = m.unit.flatMap { $0.isEmpty ? nil : " " + $0 } ?? ""
+                let credit = UsageFormatter.isCreditUnit(m.unit) ? UsageFormatter.creditAmount(raw) : nil
                 return DetailRow(id: [entry.groupID, m.id, field], label: label,
-                                 value: Self.compactAmount(raw) + unit, exactValue: raw + unit)
+                                 value: (credit ?? Self.compactAmount(raw)) + unit, exactValue: raw + unit)
             }
         }
         var extras: [DetailRow] = []

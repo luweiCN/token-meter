@@ -91,6 +91,7 @@ func (v codexAmounts) identity(thread, basis, qualifier string) string {
 
 type codexRolloutPayload struct {
 	Type, ID, Originator, Model string
+	Cwd                         string
 	Thread                      string `json:"thread_id"`
 	Turn                        string `json:"turn_id"`
 	Response                    string `json:"response_id"`
@@ -121,6 +122,7 @@ type codexTurnState struct {
 type codexRollout struct {
 	catalog
 	thread, turn, tier         string
+	parent, cwd                string
 	counterEpoch               string
 	fork, replayMeta, rejected bool
 	sawMeta, ownerMeta         bool
@@ -177,6 +179,12 @@ func (s *codexRollout) session(p codexRolloutPayload) {
 	}
 	if len(p.Source) > 0 && p.Source[0] == '{' {
 		_ = json.Unmarshal(p.Source, &source)
+	}
+	if p.Cwd != "" {
+		s.cwd = p.Cwd
+	}
+	if source.Subagent != nil && source.Subagent.ThreadSpawn != nil {
+		s.parent = source.Subagent.ThreadSpawn.Parent
 	}
 	s.fork = s.fork || p.Fork != "" || p.Parent != "" || (source.Subagent != nil && source.Subagent.ThreadSpawn != nil && source.Subagent.ThreadSpawn.Parent != "")
 	s.replayMeta = false
@@ -573,6 +581,13 @@ func (c catalog) readCodexRollout(path string, standalone bool, emit func(clawCo
 			return err
 		}
 		call.sample = usage
+		if standalone {
+			call.conversation = call.thread
+			if s.parent != "" {
+				call.conversation = s.parent
+			}
+			call.project = s.cwd
+		}
 		if err := emit(call); err != nil {
 			return err
 		}

@@ -57,21 +57,19 @@ jobs:
           fi
 
       - name: 构建 TokenMeter.app
+        env:
+          TAG_VERSION: ${{ steps.tag.outputs.tag }}
         run: |
           swift --version
-          ./scripts/build-app.sh
+          TOKEN_METER_CLI_VERSION="${TAG_VERSION#v}" ./scripts/build-app.sh
 
       - name: 打包桌面应用和独立 CLI
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           VERSION=${TAG#v}
-          ARCH=$(uname -m)
-          if [ "$ARCH" = x86_64 ]; then ARCH=x64; fi
-          ZIP="TokenMeter-${VERSION}-${ARCH}.zip"
           mkdir -p "$ASSET_DIR"
-          ditto -c -k --keepParent build/TokenMeter.app "$ASSET_DIR/$ZIP"
-          (cd "$ASSET_DIR" && shasum -a 256 "$ZIP" > "$ZIP.sha256")
+          bash scripts/package-release.sh build/TokenMeter.app "$ASSET_DIR"
 
           for os in darwin linux windows; do
             suffix=""

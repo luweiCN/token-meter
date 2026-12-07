@@ -72,7 +72,7 @@ final class DailyMachinesTests: XCTestCase {
         let rows = try XCTUnwrap(DesktopNode.dailySummary(now: now, directory: directory)).visibleMachines
         let mac = try XCTUnwrap(rows.first { $0.id == "Mac" })
         let linux = try XCTUnwrap(rows.first { $0.id == "Linux" })
-        XCTAssertEqual(mac.usage.tokenAmount.dailyText, "4000.0M")
+        XCTAssertEqual(mac.usage.tokenAmount.dailyText, "4000M")
         XCTAssertEqual(mac.usage.cacheUsage.percentText, "50.0%")
         XCTAssertEqual(mac.usage.formattedCost(currency: .usd, usdToCny: 7), "$1.25+")
         XCTAssertEqual(mac.usage.formattedCost(currency: .cny, usdToCny: 7), "¥8.75+")

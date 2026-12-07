@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="description" content="TokenMeter 移动端可点击设计原型：今日用量、套餐额度、设备与小组件。">
+  <meta name="robots" content="noindex,nofollow">
+  <title>TokenMeter · 移动设计原型</title>
+  <link rel="icon" href="tokenmeter.svg">
+  <link rel="stylesheet" href="prototype.css">
+  <link rel="stylesheet" href="routes.css">
+  <script defer src="fixture.js"></script>
+  <script defer src="route-logic.js"></script>
+  <script defer src="route-ui.js"></script>
+  <script defer src="prototype.js"></script>
+</head>
+<body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <symbol id="icon-brand" viewBox="0 0 24 24"><path d="M4 18v-5m5 5V8m6 10V5m5 13v-7"/></symbol>
+          <symbol id="icon-overview" viewBox="0 0 24 24"><path d="M4 19.5h16M6 15v-3m6 3V5m6 10V8"/></symbol>
+          <symbol id="icon-devices" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></symbol>
+          <symbol id="icon-laptop" viewBox="0 0 24 24"><path d="M5 16V6a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v10M3 16h18l-1 3H4z"/></symbol>
+          <symbol id="icon-quotas" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-8-8v8Z"/><path d="M15 3.5a8 8 0 0 1 5.5 5.5H15z"/></symbol>
+          <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M7 6h14M3 6h1m12 6h5M3 12h10m-6 6h14M3 18h1"/><circle cx="5.5" cy="6" r="1.5"/><circle cx="14.5" cy="12" r="1.5"/><circle cx="5.5" cy="18" r="1.5"/></symbol>
+          <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2m10-10h-2M4 12H2m17.07-7.07-1.41 1.41M6.34 17.66l-1.41 1.41m14.14 0-1.41-1.41M6.34 6.34 4.93 4.93"/></symbol>
+          <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20.3 15.1A8.6 8.6 0 0 1 8.9 3.7 8.7 8.7 0 1 0 20.3 15.1Z"/></symbol>
+          <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5v5l3 1.5"/></symbol>
+          <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+          <symbol id="icon-scan" viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M3 12h18"/></symbol>
+          <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+          <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+          <symbol id="icon-models" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4m4-4v4m-4 10v4m4-4v4M3 10h4m-4 4h4m10-4h4m-4 4h4"/></symbol>
+        </svg>
+  <!-- App 同款图标；以下控件只用于审阅，不属于 App。 -->
+  <aside class="review" aria-label="原型外部控制">
+    <details id="review-controls"><summary>原型控制 <span>· 模拟数据</span></summary>
+      <div class="review-menu">
+        <label>来源状态<select id="preview-connection"><option value="online">正常</option><option value="unpaired">首次未连接</option><option value="first">首次读取</option><option value="zero">已知零用量</option><option value="cached">离线有缓存</option><option value="noCache">离线无缓存</option><option value="failed">刷新失败</option></select></label>
+        <label>Codex 5 小时<select id="preview-quota"><option value="normal">35% · 余量偏低</option><option value="empty">0% · 已用尽</option><option value="wait">已重置 · 等待更新</option><option value="price">缺少价格</option><option value="token">缺少 Token</option><option value="samples">样本不足</option><option value="unavailable">来源未提供预估</option></select></label>
+        <label>邀请结果<select id="preview-pair"><option value="success">可用邀请</option><option value="denied">相机权限拒绝</option><option value="invalid">无法识别</option><option value="expired">邀请过期</option></select></label>
+        <label>统计覆盖<select id="preview-coverage"><option value="full">完整</option><option value="cost">周报金额缺失</option><option value="details">来源未提供项目及对话</option></select></label>
+        <label>连接路径场景<select id="preview-network"><option value="home">家中 · 局域网最快</option><option value="tailfast">当前网络 · Tailscale 更快</option><option value="away">离家 · 局域网不可达</option><option value="relay">只剩中继可用</option><option value="down">所有路径不可达</option></select></label>
+        <label>新路径测试结果<select id="preview-route-check"><option value="valid">同一台设备</option><option value="mismatch">另一台设备</option><option value="unreachable">无法连通</option><option value="blocked">拒绝授权</option></select></label>
+        <label class="review-check"><input id="preview-contrast" type="checkbox">提高对比度与减少透明度</label>
+        <label class="review-check"><input id="preview-large" type="checkbox">辅助功能大字号</label>
+        <small>配对码 <code>K7DT-W94Q-M2RJ</code>，或粘贴 <code>tokenmeter://pair/preview</code>。相机、相册与电脑确认均为本地模拟。</small>
+      </div>
+    </details>
+  </aside>
+  <div class="shell" id="app">
+    <div class="statusbar" aria-hidden="true"><b>9:41</b><div class="statusicons"><svg viewBox="0 0 18 12"><path d="M1 10.5h2V8H1v2.5Zm4 0h2V5.5H5v5Zm4 0h2V3H9v7.5Zm4 0h2V.5h-2v10Z"/></svg>
+          <svg viewBox="0 0 18 12"><path d="M9 11.2 7.2 9.4a2.55 2.55 0 0 1 3.6 0L9 11.2Zm4.1-4.1-1.35 1.35a3.9 3.9 0 0 0-5.5 0L4.9 7.1a5.8 5.8 0 0 1 8.2 0Zm3-3-1.35 1.35a8.15 8.15 0 0 0-11.5 0L1.9 4.1a10.05 10.05 0 0 1 14.2 0Z"/></svg>
+          <svg class="battery" viewBox="0 0 27 12"><path fill-rule="evenodd" d="M2.5 1h19A2.5 2.5 0 0 1 24 3.5v5a2.5 2.5 0 0 1-2.5 2.5h-19A2.5 2.5 0 0 1 0 8.5v-5A2.5 2.5 0 0 1 2.5 1Zm0 1A1.5 1.5 0 0 0 1 3.5v5A1.5 1.5 0 0 0 2.5 10h19A1.5 1.5 0 0 0 23 8.5v-5A1.5 1.5 0 0 0 21.5 2h-19Zm.5 1h17.5A1.5 1.5 0 0 1 22 4.5v3A1.5 1.5 0 0 1 20.5 9H3V3Zm22 1.5a1.5 1.5 0 0 1 0 3v-3Z"/></svg></div></div>
+    <div class="workspace">
+      <aside class="rail" id="rail" aria-label="iPad 主导航"></aside>
+      <div class="column">
+        <div class="scroller" id="scroller"><main class="content" id="view"></main></div>
+        <nav class="tabs-wrap" id="nav" aria-label="主导航"></nav>
+      </div>
+    </div>
+  </div>
+  <dialog id="layer" aria-labelledby="dialog-title"></dialog>
+  <div class="sr" id="announce" role="status"></div>
+</body>
+</html>

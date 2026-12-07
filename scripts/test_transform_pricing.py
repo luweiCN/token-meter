@@ -400,6 +400,14 @@ class OverrideTests(unittest.TestCase):
         models = apply_overrides({}, {"glm-5.2": {**self.PRICE, "note": "出处备忘"}})
         self.assertEqual(models["glm-5.2"], self.PRICE)  # note 不进快照
 
+    def test_alias_uses_the_model_rate_and_keeps_an_existing_exact_price(self):
+        models = apply_overrides(
+            {"openai/base": {**self.PRICE, "tiered": self.TIERED}, "direct": self.PRICE},
+            {"proxy": {"aliasOf": "base"}, "direct": {"aliasOf": "base"}},
+        )
+        self.assertEqual(models["proxy"], models["openai/base"])
+        self.assertEqual(models["direct"], self.PRICE)
+
     def test_override_keeps_all_context_tiers_and_unknown_cache_prices(self):
         context = [
             {"thresholdTokens": 32_000, "rate": {"inputPerMTok": 2, "outputPerMTok": 4}},

@@ -1,8 +1,11 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
-/// T3 Code 各 Agent 自己的产品标。填色分亮暗两套，不跟菜单栏系列色走。
-/// 没有对应标的 Agent 用圆点。
+/// Agent 产品标。矢量图标可以分别指定亮暗配色。
 enum AgentBrandIcon: Equatable {
     struct Mark: Equatable {
         var viewBox: CGRect
@@ -10,8 +13,11 @@ enum AgentBrandIcon: Equatable {
     }
 
     case vector(Mark)
-    case antigravity
-    case openClaw
+    case raster(Data)
+
+    private static let rasters = AgentBrandAssets.entries.compactMapValues { asset in
+        asset.pngBase64.flatMap { Data(base64Encoded: $0) }
+    }
 
     static func icon(for providerId: String) -> AgentBrandIcon? {
         guard let asset = AgentBrandAssets.entries[providerId] else { return nil }
@@ -19,33 +25,25 @@ enum AgentBrandIcon: Equatable {
             let viewBox = CGRect(x: box[0], y: box[1], width: box[2], height: box[3])
             return .vector(Mark(viewBox: viewBox, paths: paths))
         }
-        switch providerId {
-        case "antigravity-cli":
-            return .antigravity
-        case "openclaw":
-            return .openClaw
-        default:
-            return nil
-        }
-    }
-
-    /// Icons.tsx 里 AntigravityIcon 内嵌的拱形标。
-    static let antigravityPNG = png(for: "antigravity-cli")
-    /// mcp/logos/openclaw.png。原图是白底，而且图形只占画布约六成；
-    /// 放进和其他标一样的 14pt 格子会显得小。去掉衬底后裁到图形边缘。
-    static let openClawPNG = png(for: "openclaw")
-
-    private static func png(for providerId: String) -> Data {
-        guard let base64 = AgentBrandAssets.entries[providerId]?.pngBase64 else { return Data() }
-        return Data(base64Encoded: base64) ?? Data()
+        return rasters[providerId].map(AgentBrandIcon.raster)
     }
 }
 
 struct SVGMarkPath: Equatable, Decodable {
-    var d: String
-    var fillLight: UInt32
-    var fillDark: UInt32
-    var evenOdd: Bool
+    let path: Path
+    let fillLight: UInt32
+    let fillDark: UInt32
+    let evenOdd: Bool
+
+    private enum CodingKeys: String, CodingKey { case d, fillLight, fillDark, evenOdd }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        path = SVGPathParser.path(from: try fields.decode(String.self, forKey: .d))
+        fillLight = try fields.decode(UInt32.self, forKey: .fillLight)
+        fillDark = try fields.decode(UInt32.self, forKey: .fillDark)
+        evenOdd = try fields.decode(Bool.self, forKey: .evenOdd)
+    }
 }
 
 enum SVGPathParser {
@@ -175,35 +173,69 @@ enum SVGPathParser {
 
 struct AgentBrandMark: View {
     let providerId: String
+    var size: CGFloat = 14
+    #if os(macOS)
     @Environment(\.mbTheme) private var theme
+    #else
+    @Environment(\.colorScheme) private var scheme
+    #endif
 
     var body: some View {
         mark
-            .frame(width: 14, height: 14)
+            .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
 
+    private var assetID: String {
+        switch providerId {
+        case "claude", "claudeCode": "claude-code"
+        case "antigravity": "antigravity-cli"
+        case "opencode-go": "opencode"
+        case "zhipu-http": "zhipu"
+        case "qoder-cli", "qoder-desktop": "qoder"
+        default: providerId
+        }
+    }
+
+    private var dark: Bool {
+        #if os(macOS)
+        theme != .light
+        #else
+        scheme == .dark
+        #endif
+    }
+
     @ViewBuilder private var mark: some View {
-        switch AgentBrandIcon.icon(for: providerId) {
+        switch AgentBrandIcon.icon(for: assetID) {
         case .vector(let mark):
-            VectorBrandMark(mark: mark, dark: theme != .light)
-        case .antigravity:
-            raster(AgentBrandIcon.antigravityPNG)
-        case .openClaw:
-            raster(AgentBrandIcon.openClawPNG)
+            VectorBrandMark(mark: mark, dark: dark)
+        case .raster(let data):
+            raster(data)
         case nil:
+            #if os(macOS)
             Text(verbatim: "•")
                 .font(.system(size: 12))
                 .foregroundStyle(theme.muted)
+            #else
+            if let image = UIImage(named: assetID) {
+                Image(uiImage: image).resizable().scaledToFit()
+            }
+            #endif
         }
     }
 
     @ViewBuilder private func raster(_ data: Data) -> some View {
+        #if os(macOS)
         if let image = NSImage(data: data) {
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
         }
+        #else
+        if let image = UIImage(data: data) {
+            Image(uiImage: image).resizable().scaledToFit()
+        }
+        #endif
     }
 }
 
@@ -223,11 +255,14 @@ private struct VectorBrandMark: View {
                 ty: dy - box.minY * scale
             )
             for item in mark.paths {
-                let parsed = SVGPathParser.path(from: item.d).applying(transform)
                 let hex = dark ? item.fillDark : item.fillLight
                 context.fill(
-                    parsed,
-                    with: .color(Color(hex: hex)),
+                    item.path.applying(transform),
+                    with: .color(Color(
+                        red: Double((hex >> 16) & 0xff) / 255,
+                        green: Double((hex >> 8) & 0xff) / 255,
+                        blue: Double(hex & 0xff) / 255
+                    )),
                     style: FillStyle(eoFill: item.evenOdd)
                 )
             }

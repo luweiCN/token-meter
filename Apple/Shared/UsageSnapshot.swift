@@ -1,0 +1,320 @@
+import Foundation
+
+struct UsageReport: Codable, Sendable {
+    struct Device: Codable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let os: String
+        let observed: TimeInterval
+        let tokens: Int64
+        let costMicros: Int64
+        let unknownCost: Int64
+        let unknownTokens: Int64
+        let partialSources: Int?
+        var activity: Activity? = nil
+
+        var observedAt: Date { Date(timeIntervalSince1970: observed) }
+    }
+
+    struct Activity: Codable, Sendable {
+        struct Group: Codable, Identifiable, Sendable {
+            let name: String
+            let conversations: Int
+
+            var id: String { name }
+        }
+
+        let from: String
+        let to: String
+        let projectCount: Int
+        let agentCount: Int
+        let conversationCount: Int
+        let byAgent: [Group]
+        let byProject: [Group]
+        var partial: Bool? = nil
+    }
+
+    struct Model: Codable, Equatable, Identifiable, Sendable {
+        let agent: String
+        let model: String
+        let input: Int64
+        let output: Int64
+        let cacheRead: Int64
+        let cacheWrite: Int64
+        let unknownTokens: Int64
+        let costMicros: Int64
+        let unknownCost: Int64
+
+        var id: String { agent + "\u{0}" + model }
+        var tokens: Int64 { input + output + cacheRead + cacheWrite }
+    }
+
+    struct Quota: Codable, Identifiable, Sendable {
+        struct Window: Codable, Identifiable, Sendable {
+            let id: String
+            let label: String
+            let remainingPercent: Double?
+            let resetAt: String?
+            let usedAmount: String?
+            let remainingAmount: String?
+            let totalAmount: String?
+            let unit: String?
+            var observedAt: String? = nil
+            var estimate: QuotaValuation? = nil
+            var estimateStatus: String? = nil
+            var previousResetAt: String? = nil
+            var recordedUsage: QuotaWindowUsage? = nil
+            var basis: QuotaWindowBasis? = nil
+
+            var resetDate: Date? { resetAt.flatMap(UsageDay.timestamp) }
+            var observation: Date? { observedAt.flatMap(UsageDay.timestamp) }
+
+            func hasReset(at date: Date) -> Bool {
+                resetDate.map { $0 <= date } ?? false
+            }
+        }
+
+        let provider: String
+        let account: String
+        var observedAt: String
+        var windows: [Window]?
+        var balance: String?
+        var balanceUnit: String?
+        var suppliedLabel: String? = nil
+        var legacyAccounts: [String]? = nil
+        var balanceEstimate: QuotaValuation? = nil
+        var todayUsage: UsageTotals? = nil
+
+        private enum CodingKeys: String, CodingKey {
+            case provider, account, observedAt, windows, balance, balanceUnit, legacyAccounts, balanceEstimate, todayUsage
+            case suppliedLabel = "accountLabel"
+        }
+
+        var id: String { identifier(for: account) }
+        var name: String { ProviderNames.label(provider) }
+        var observation: Date? { UsageDay.timestamp(observedAt) }
+
+        var accountLabel: String? {
+            if let suppliedLabel, !suppliedLabel.isEmpty { return suppliedLabel }
+            if account.isEmpty || (account.count == 64 && account.allSatisfy(\.isHexDigit)) {
+                return nil
+            }
+            return account
+        }
+
+        func matches(_ identifier: String) -> Bool {
+            id == identifier || legacyAccounts?.contains { self.identifier(for: $0) == identifier } == true
+        }
+
+        private func identifier(for account: String) -> String {
+            "\(provider.utf8.count):\(provider)\(account)"
+        }
+    }
+
+    let devices: [Device]
+    let agents: [Model]
+    var quotas: [Quota]
+    let tokens: Int64
+    let costMicros: Int64
+    let unknownCost: Int64
+    let unknownTokens: Int64
+    var quotaDetails: [Quota]? = nil
+    var planningProviders: [String]? = nil
+    var timePrecision: String? = nil
+
+    var quotaAccounts: [Quota] { displayQuotaAccounts() }
+
+    var hasUsageReadings: Bool {
+        !agents.isEmpty || tokens > 0 || costMicros > 0 || unknownCost > 0 || unknownTokens > 0
+    }
+
+    static func upcomingResets(in quotas: [Quota], at date: Date) -> [(quota: Quota, window: Quota.Window, reset: Date)] {
+        quotas.flatMap { quota in
+            (quota.windows ?? []).compactMap { window in
+                window.resetDate.flatMap { $0 > date ? (quota, window, $0) : nil }
+            }
+        }.sorted { $0.reset < $1.reset }
+    }
+
+    func tightestWindow(on date: Date, account: String? = nil, percentOnly: Bool = false)
+        -> (quota: Quota, window: Quota.Window)? {
+        let candidates = account.map { [quotaAccount(matching: $0)].compactMap { $0 } } ?? quotaAccounts
+        let windows = candidates.flatMap { quota in
+            (quota.windows ?? []).map { (quota: quota, window: $0) }
+        }.filter { $0.window.remainingPercent != nil || (!percentOnly && $0.window.remainingAmount != nil) }
+        let current = windows.filter { !$0.window.hasReset(at: date) }
+        return (current.isEmpty ? windows : current).min {
+            ($0.window.remainingPercent ?? .infinity) < ($1.window.remainingPercent ?? .infinity)
+        }
+    }
+}
+
+struct QuotaWindowBasis: Codable, Sendable {
+    struct Cycle: Codable, Sendable {
+        let readings: [Observation]
+        let samples: [QuotaValuation.Sample]?
+    }
+
+    struct Observation: Codable, Sendable {
+        let at: String
+        let remainingPercent: Double
+    }
+
+    struct CycleSummary: Codable, Sendable {
+        let from: String
+        let through: String
+        let samples: [QuotaValuation.Sample]?
+    }
+
+    let current: Cycle
+    let previous: Cycle?
+    let earlier: [CycleSummary]?
+}
+
+struct QuotaValuation: Codable, Sendable {
+    struct Sample: Codable, Identifiable, Sendable {
+        let from: Double
+        let to: Double
+        let fromAt: String?
+        let toAt: String?
+        let costMicros: Int64?
+        let tokens: Int64?
+        let costExcluded: Bool?
+        let tokenExcluded: Bool?
+        let historical: Bool?
+
+        var id: String { "\(fromAt ?? "")/\(toAt ?? "")/\(from)/\(to)" }
+    }
+
+    let step: Double
+    let stepCostMicros: Int64?
+    let stepTokens: Int64?
+    let costMicros: Int64?
+    let tokens: Int64?
+    let fullCostMicros: Int64?
+    let fullTokens: Int64?
+    let samples: [Sample]
+}
+
+struct QuotaWindowUsage: Codable, Sendable {
+    struct Model: Codable, Identifiable, Sendable {
+        let model: String
+        let tokens: Int64
+        let costMicros: Int64
+        let unknownCost: Int64?
+        let cacheHitRate: Double?
+
+        var id: String { model }
+    }
+
+    let from: String
+    let through: String
+    let partial: Bool?
+    let models: [Model]
+}
+
+struct UsageSnapshot: Codable, Sendable {
+    let sourceID: String
+    let sourceName: String
+    let day: String
+    let receivedAt: Date
+    var report: UsageReport
+    var offlineSince: Date? = nil
+    var dailyReadings: [UsageDayReading]? = nil
+    var historyReadAt: Date? = nil
+
+    static let staleInterval: TimeInterval = 20 * 60
+
+    func isToday(at time: Date) -> Bool { UsageDay.key(at: time) == day }
+
+    func isStale(at time: Date) -> Bool {
+        offlineSince != nil || !isToday(at: time) || time.timeIntervalSince(receivedAt) >= Self.staleInterval
+    }
+
+    var displayDay: String { UsageDay.display(day) }
+}
+
+enum UsageDay {
+    static let displayLocale = Locale(identifier: "zh_Hans_CN")
+
+    static func key(at date: Date) -> String {
+        dayFormatter().string(from: date)
+    }
+
+    static func display(_ key: String) -> String {
+        guard let date = date(key) else { return key }
+        return date.formatted(.dateTime.month(.wide).day().locale(displayLocale))
+    }
+
+    static func date(_ key: String) -> Date? { dayFormatter().date(from: key) }
+
+    static func timestamp(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) {
+            return date
+        }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
+    }
+
+    private static func dayFormatter() -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }
+}
+
+enum ProviderNames {
+    private struct Catalog: Decodable {
+        struct Item: Decodable {
+            let id: String
+            let displayName: String
+        }
+
+        let providers: [Item]
+    }
+
+    private static let labels: [String: String] = {
+        guard let url = Bundle.main.url(forResource: "account-providers", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { return [:] }
+        return catalog.providers.reduce(into: [:]) { $0[$1.id] = $1.displayName }
+    }()
+
+    static func label(_ id: String) -> String {
+        id == "antigravity" || id == "antigravity-cli" ? "Antigravity" : shortLabel(id)
+    }
+
+    static func shortLabel(_ id: String) -> String {
+        if id == "hermes" { return "Hermes Agent" }
+        return labels[id] ?? id
+    }
+}
+
+enum UsageText {
+    static func tokens(_ value: Int64, unknown: Int64 = 0, singleDay: Bool = false) -> String {
+        guard value != 0 || unknown == 0 else { return "—" }
+        return singleDay ? UsageFormatter.compactTokens(value) : UsageFormatter.compactTokensAggregated(value)
+    }
+
+    static func dollars(_ micros: Int64, unknown: Int64) -> String {
+        if micros == 0 && unknown > 0 { return "价格未知" }
+        if (1..<10_000).contains(micros) { return "<US$0.01" }
+        let amount = (Double(micros) / 1_000_000).formatted(
+            .number.precision(.fractionLength(2)).locale(Locale(identifier: "en_US_POSIX"))
+        )
+        return "US$\(amount)"
+    }
+
+    static func quota(_ window: UsageReport.Quota.Window) -> String {
+        if let percent = window.remainingPercent {
+            return (percent / 100).formatted(.percent.precision(.fractionLength(0...1)))
+        }
+        guard let remaining = window.remainingAmount else { return "" }
+        let credit = UsageFormatter.isCreditUnit(window.unit) ? UsageFormatter.creditAmount(remaining) : nil
+        return [credit ?? remaining, window.unit].compactMap { $0 }.joined(separator: " ")
+    }
+}

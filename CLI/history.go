@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,36 +116,51 @@ type historyIdentity struct {
 }
 
 type windowFilter struct {
-	from, to       time.Time
-	hasFrom, hasTo bool
-	subDay         bool
-	device, model  string
-	provider       string
-	details        bool
+	from, to         time.Time
+	hasFrom, hasTo   bool
+	subDay           bool
+	device, model    string
+	provider         string
+	details          bool
+	viewerQuotas     bool
+	viewerDay        string
+	viewerPlanner    bool
+	viewerWindow     string
+	viewerSavedPlans bool
 }
 
 type windowReport struct {
-	LocalDevice string          `json:"localDevice"`
-	Accounts    []windowAccount `json:"accounts"`
-	Groups      []windowAccount `json:"groups"`
-	Models      []windowModel   `json:"models"`
-	Prices      []windowPrice   `json:"prices,omitempty"`
-	Note        string          `json:"note,omitempty"`
+	LocalDevice    string               `json:"localDevice"`
+	Accounts       []windowAccount      `json:"accounts"`
+	Groups         []windowAccount      `json:"groups"`
+	Models         []windowModel        `json:"models"`
+	Prices         []windowPrice        `json:"prices,omitempty"`
+	ProviderPlans  []windowProviderPlan `json:"providerPlans,omitempty"`
+	Note           string               `json:"note,omitempty"`
+	viewerReadings []windowusage.Reading
+	viewerModels   []plannerModel
+}
+
+type windowProviderPlan struct {
+	Provider  string           `json:"provider"`
+	Models    []plannerModel   `json:"models"`
+	ModelPlan *tokenPlanResult `json:"modelPlan,omitempty"`
 }
 
 type windowAccount struct {
-	Provider   string         `json:"provider"`
-	Label      string         `json:"label"`
-	Hash       string         `json:"hash,omitempty"`
-	Devices    []windowDevice `json:"devices"`
-	Windows    []windowView   `json:"windows"`
-	Balances   []windowAmount `json:"balances,omitempty"`
-	Tokens     int64          `json:"tokens"`
-	CostMicros int64          `json:"costMicros"`
-	Input      int64          `json:"inputTokens,omitempty"`
-	Output     int64          `json:"outputTokens,omitempty"`
-	CacheRead  int64          `json:"cacheReadTokens,omitempty"`
-	CacheWrite int64          `json:"cacheWriteTokens,omitempty"`
+	Provider    string         `json:"provider"`
+	Label       string         `json:"label"`
+	Hash        string         `json:"hash,omitempty"`
+	Devices     []windowDevice `json:"devices"`
+	Windows     []windowView   `json:"windows"`
+	Balances    []windowAmount `json:"balances,omitempty"`
+	Tokens      int64          `json:"tokens"`
+	CostMicros  int64          `json:"costMicros"`
+	Input       int64          `json:"inputTokens,omitempty"`
+	Output      int64          `json:"outputTokens,omitempty"`
+	CacheRead   int64          `json:"cacheReadTokens,omitempty"`
+	CacheWrite  int64          `json:"cacheWriteTokens,omitempty"`
+	viewerUsage *viewerQuotaUsage
 }
 
 type windowDevice struct {
@@ -154,29 +170,32 @@ type windowDevice struct {
 }
 
 type windowView struct {
-	ID                string                 `json:"id"`
-	Label             string                 `json:"label"`
-	TimeProgress      *float64               `json:"timeProgress,omitempty"`
-	OfficialUsed      *float64               `json:"officialUsed,omitempty"`
-	ObservedSpan      *float64               `json:"observedSpan,omitempty"`
-	PartialStart      bool                   `json:"partialStart,omitempty"`
-	Tokens            int64                  `json:"tokens"`
-	CostMicros        int64                  `json:"costMicros"`
-	FullTokens        *int64                 `json:"fullTokens,omitempty"`
-	FullCostMicros    *int64                 `json:"fullCostMicros,omitempty"`
-	RemainTokens      *int64                 `json:"remainTokens,omitempty"`
-	RemainCostMicros  *int64                 `json:"remainCostMicros,omitempty"`
-	RemainingPercent  *float64               `json:"remainingPercent,omitempty"`
-	Conflict          bool                   `json:"conflict,omitempty"`
-	Incomplete        bool                   `json:"incomplete,omitempty"`
-	ReadingAt         string                 `json:"readingAt,omitempty"`
-	WorthMedianMicros *int64                 `json:"worthMedianMicros,omitempty"`
-	WorthMeanMicros   *int64                 `json:"worthMeanMicros,omitempty"`
-	WorthSlices       int                    `json:"worthSlices,omitempty"`
-	WorthSpent        bool                   `json:"worthSpent,omitempty"`
-	ResetAt           string                 `json:"resetAt,omitempty"`
-	Valuation         *windowusage.Valuation `json:"valuation,omitempty"`
-	PlannerModels     []plannerModel         `json:"plannerModels,omitempty"`
+	ID                string                   `json:"id"`
+	Label             string                   `json:"label"`
+	TimeProgress      *float64                 `json:"timeProgress,omitempty"`
+	OfficialUsed      *float64                 `json:"officialUsed,omitempty"`
+	ObservedSpan      *float64                 `json:"observedSpan,omitempty"`
+	PartialStart      bool                     `json:"partialStart,omitempty"`
+	Tokens            int64                    `json:"tokens"`
+	CostMicros        int64                    `json:"costMicros"`
+	FullTokens        *int64                   `json:"fullTokens,omitempty"`
+	FullCostMicros    *int64                   `json:"fullCostMicros,omitempty"`
+	RemainTokens      *int64                   `json:"remainTokens,omitempty"`
+	RemainCostMicros  *int64                   `json:"remainCostMicros,omitempty"`
+	RemainingPercent  *float64                 `json:"remainingPercent,omitempty"`
+	Conflict          bool                     `json:"conflict,omitempty"`
+	Incomplete        bool                     `json:"incomplete,omitempty"`
+	ReadingAt         string                   `json:"readingAt,omitempty"`
+	WorthMedianMicros *int64                   `json:"worthMedianMicros,omitempty"`
+	WorthMeanMicros   *int64                   `json:"worthMeanMicros,omitempty"`
+	WorthSlices       int                      `json:"worthSlices,omitempty"`
+	WorthSpent        bool                     `json:"worthSpent,omitempty"`
+	ResetAt           string                   `json:"resetAt,omitempty"`
+	Valuation         *windowusage.Valuation   `json:"valuation,omitempty"`
+	Basis             *windowusage.WindowBasis `json:"basis,omitempty"`
+	PlannerModels     []plannerModel           `json:"plannerModels,omitempty"`
+	ModelPlan         *tokenPlanResult         `json:"modelPlan,omitempty"`
+	recordedUsage     *windowusage.WindowUsage
 }
 
 type windowPrice struct {
@@ -195,6 +214,7 @@ type windowAmount struct {
 	ReadingAt     string                 `json:"readingAt,omitempty"`
 	Valuation     *windowusage.Valuation `json:"valuation,omitempty"`
 	PlannerModels []plannerModel         `json:"plannerModels,omitempty"`
+	ModelPlan     *tokenPlanResult       `json:"modelPlan,omitempty"`
 }
 
 type windowModel struct {
@@ -1127,7 +1147,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	dailyByDevice := map[string][]Bucket{}
 	for _, snap := range snaps {
 		names[snap.Origin] = snap.Name
-		dailyByDevice[snap.Origin] = append(dailyByDevice[snap.Origin], snap.Buckets...)
+		if !filter.viewerQuotas || filter.viewerPlanner {
+			dailyByDevice[snap.Origin] = append(dailyByDevice[snap.Origin], snap.Buckets...)
+		}
 	}
 	if names[s.id] == "" {
 		names[s.id] = "本机"
@@ -1214,7 +1236,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		return windowReport{}, err
 	}
 	defer fineRows.Close()
-	var segment, totals []windowusage.Usage
+	var segment, totals, plannerHistory []windowusage.Usage
+	providerHistory := map[string][]windowusage.Usage{}
+	priceBook, priceErr := prices(s.home)
 	type fineCoverKey struct{ device, day, agent, model string }
 	fineCovered := map[fineCoverKey]bool{}
 	deviceID := filter.device
@@ -1239,14 +1263,27 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			CostMicros: row.CostMicros, UnknownCost: row.UnknownCost,
 			Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
 		}
+		if priceErr == nil && row.UnknownCost > 0 && row.UnknownCost == row.Events && row.CostMicros == 0 {
+			counts := Counts{Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite}
+			if cost, ok := priceBook.estimateUnpricedBucket(row.Model, counts); ok {
+				usage.CostMicros, usage.UnknownCost = cost, 0
+			}
+		}
 		segment = append(segment, usage)
-		if usageMatches(usage, filter, deviceID) {
+		if filter.viewerPlanner && provider == filter.provider {
+			plannerHistory = append(plannerHistory, usage)
+		}
+		if filter.details && defaultPlanModels[provider] != nil {
+			providerHistory[provider] = append(providerHistory[provider], usage)
+		}
+		if (filter.viewerQuotas && fineDay == filter.viewerDay) || (!filter.viewerQuotas && usageMatches(usage, filter, deviceID)) {
 			totals = append(totals, usage)
 		}
 	}
 	if err = fineRows.Err(); err != nil {
 		return windowReport{}, err
 	}
+	fineRows.Close()
 	note := ""
 	for device, buckets := range dailyByDevice {
 		for _, bucket := range buckets {
@@ -1256,6 +1293,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			provider := windowusage.ProviderForAgent(bucket.Agent)
 			if provider == "" {
 				provider = bucket.Agent
+			}
+			if filter.viewerPlanner && provider != filter.provider {
+				continue
 			}
 			day, err := time.ParseInLocation(time.DateOnly, bucket.Day, time.Local)
 			if err != nil {
@@ -1270,6 +1310,13 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 				Tokens: bucket.tokens(), CostMicros: bucket.CostMicros, UnknownCost: bucket.UnknownCost,
 				Input: bucket.Input, Output: bucket.Output, CacheRead: bucket.CacheRead, CacheWrite: bucket.CacheWrite,
 			}
+			if filter.viewerPlanner {
+				plannerHistory = append(plannerHistory, usage)
+				continue
+			}
+			if filter.details && defaultPlanModels[provider] != nil {
+				providerHistory[provider] = append(providerHistory[provider], usage)
+			}
 			if !usageMatches(usage, filter, deviceID) {
 				continue
 			}
@@ -1281,18 +1328,33 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	}
 	now := time.Now()
 	labels := readWindowLabels(s.home)
+	if filter.viewerQuotas {
+		report := windowReport{viewerReadings: readings}
+		var planner *quotaPlannerCatalog
+		var plans map[string]tokenPlan
+		if filter.viewerSavedPlans {
+			plans = s.activeTokenPlans()
+		}
+		if filter.viewerPlanner || len(plans) > 0 {
+			planner = s.plannerCatalog(priceBook, customRates(s.home), plans)
+		}
+		if filter.viewerPlanner {
+			report.viewerModels = planner.viewerModels(now, filter.provider, filter.viewerWindow, plannerHistory)
+			planner = nil
+		}
+		for _, item := range windowusage.Assign(now, readings, segment, totals, labels) {
+			if view, ok := windowAccountView(item, readings, names, labels, true, filter, planner); ok {
+				report.Groups = append(report.Groups, view)
+			}
+		}
+		return report, nil
+	}
 	accounts := windowusage.Current(now, readings, segment, totals)
 	grouped := windowusage.Assign(now, readings, segment, totals, labels)
-	priceBook, priceErr := prices(s.home)
 	custom := customRates(s.home)
 	var planner *quotaPlannerCatalog
 	if filter.details {
-		login, _ := account.CodexLogin(s.home)
-		agy, agyLogin := account.AntigravityModels(s.home)
-		planner = &quotaPlannerCatalog{
-			codexLogin: login, codex: account.CodexModels(s.home), prices: priceBook, custom: custom,
-			agy: agy, agyLogin: agyLogin, local: s.id,
-		}
+		planner = s.plannerCatalog(priceBook, custom, s.activeTokenPlans())
 	}
 	report := windowReport{LocalDevice: s.id, Accounts: []windowAccount{}, Groups: []windowAccount{}, Models: []windowModel{}, Note: note}
 	for _, item := range accounts {
@@ -1303,6 +1365,18 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	for _, item := range grouped {
 		if view, ok := windowAccountView(item, readings, names, labels, true, filter, planner); ok {
 			report.Groups = append(report.Groups, view)
+		}
+	}
+	if planner != nil {
+		for _, provider := range planningProviders() {
+			if (filter.provider != "" && provider != filter.provider) || slices.ContainsFunc(report.Groups, func(group windowAccount) bool {
+				return group.Provider == provider && len(group.Windows) > 0
+			}) {
+				continue
+			}
+			models := planner.viewerModels(now, provider, "", providerHistory[provider])
+			plan := planner.plans[provider].result("", tokenPlanScope{Models: models})
+			report.ProviderPlans = append(report.ProviderPlans, windowProviderPlan{Provider: provider, Models: models, ModelPlan: plan})
 		}
 	}
 	type modelKey struct{ device, model string }
@@ -1340,10 +1414,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			if !ok {
 				continue
 			}
-			report.Prices = append(report.Prices, windowPrice{
-				Model: model.Model, InputPerMTok: rate.InputPerMTok, OutputPerMTok: rate.OutputPerMTok,
-				CacheReadPerMTok: rate.CacheReadPerMTok, CacheWritePerMTok: rate.CacheWrite5mPerMTok,
-			})
+			report.Prices = append(report.Prices, rate.windowPrice(model.Model))
 		}
 	}
 	return report, nil
@@ -1357,6 +1428,9 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 		Provider: item.Provider, Label: item.Label, Hash: item.Hash, Tokens: item.Tokens, CostMicros: item.CostMicros,
 		Input: item.Input, Output: item.Output, CacheRead: item.CacheRead, CacheWrite: item.CacheWrite,
 		Devices: []windowDevice{}, Windows: []windowView{},
+	}
+	if filter.viewerQuotas && item.HasUsage {
+		view.viewerUsage = &viewerQuotaUsage{Tokens: item.Tokens, CostMicros: item.CostMicros, UnknownCost: item.UnknownCost}
 	}
 	if grouped {
 		for _, link := range item.Links {
@@ -1390,10 +1464,27 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 			Incomplete: window.Incomplete, ReadingAt: window.ReadingAt.UTC().Format(time.RFC3339),
 			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices, WorthSpent: window.WorthSpent,
 		}
-		if grouped && filter.details {
-			row.Valuation = window.Valuation
+		if grouped && (filter.details || filter.viewerQuotas) {
+			row.Valuation, row.Basis = window.Valuation, window.Basis
+			if filter.viewerQuotas {
+				row.recordedUsage = window.RecordedUsage
+			}
 			if planner != nil {
 				row.PlannerModels = planner.models(item, window)
+				pool := windowusage.AntigravityWindowPool(window.ID)
+				if item.Provider == "antigravity" && pool == "" {
+					pool = "other"
+				}
+				var budget *int64
+				if window.Valuation != nil {
+					budget = window.Valuation.FullCostMicros
+				}
+				plan := planner.plans[item.Provider]
+				if !slices.ContainsFunc(plan.Entries, func(entry tokenPlanEntry) bool {
+					return item.Provider == "claude-code" && !windowusage.ModelMatchesWindow(item.Provider, window.ID, entry.ModelID)
+				}) {
+					row.ModelPlan = plan.result(pool, tokenPlanScope{BudgetMicros: budget, Models: row.PlannerModels})
+				}
 			}
 			if !window.ResetAt.IsZero() {
 				row.ResetAt = window.ResetAt.UTC().Format(time.RFC3339)
@@ -1403,12 +1494,17 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 	}
 	for _, balance := range item.Balances {
 		row := windowAmount{Label: balance.Label, Amount: balance.Amount, Unit: balance.Unit}
-		if grouped && filter.details {
+		if grouped && (filter.details || filter.viewerQuotas) {
 			row.IsCredit = balance.IsCredit
 			row.ReadingAt = balance.At.UTC().Format(time.RFC3339)
 			row.Valuation = balance.Valuation
 			if balance.IsCredit && planner != nil {
-				row.PlannerModels = planner.poolModels(item, "", balance.RecentModels)
+				row.PlannerModels = planner.poolModels(item, "", balance.Models)
+				var budget *int64
+				if balance.Valuation != nil {
+					budget = balance.Valuation.CostMicros
+				}
+				row.ModelPlan = planner.plans[item.Provider].result("", tokenPlanScope{BudgetMicros: budget, Models: row.PlannerModels})
 			}
 		}
 		view.Balances = append(view.Balances, row)

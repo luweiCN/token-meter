@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import type { ProjectCard, ProjectDetail, SessionItem, SessionsFilter } from '../api.js';
 import { chartAnimationDelay } from '../charts/chartMotion.js';
@@ -13,12 +13,12 @@ import { SessionCell, SessionDetail } from './Sessions.js';
 /// 项目页（OpenDesign 稿 view-projects / view-project-detail）：
 /// 卡片网格（名称 / 路径 / 近 14 天花费 spark 线 / 会话·token·花费）+ 排序与名称搜索，
 /// 点卡进详情（统计卡 + 14 天花费柱 + 模型/Agent 分布 + 全量会话表分页）。
-export function Projects() {
+export function Projects({ headerActions }: { headerActions?: ReactNode } = {}) {
   const [selected, setSelected] = useState<ProjectCard | null>(null);
   if (selected) {
     return <ProjectDetailView card={selected} onBack={() => setSelected(null)} />;
   }
-  return <ProjectGrid onOpen={setSelected} />;
+  return <ProjectGrid onOpen={setSelected} headerActions={headerActions} />;
 }
 
 type ProjectSortKey = 'cost' | 'tokens' | 'sessions' | 'recent' | 'name';
@@ -31,7 +31,7 @@ const PROJECT_SORTS: Array<{ value: ProjectSortKey; label: string }> = [
   { value: 'name', label: '按名称' }
 ];
 
-function ProjectGrid({ onOpen }: { onOpen: (card: ProjectCard) => void }) {
+function ProjectGrid({ onOpen, headerActions }: { onOpen: (card: ProjectCard) => void; headerActions?: ReactNode }) {
   const [cards, setCards] = useState<ProjectCard[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<ProjectSortKey>('cost');
@@ -68,6 +68,7 @@ function ProjectGrid({ onOpen }: { onOpen: (card: ProjectCard) => void }) {
         <h1>项目</h1>
         {cards ? <span className="sub">{shown.length} 个项目 · {sortLabel}排序</span> : null}
         <div className="spacer" />
+        {headerActions}
       </div>
 
       <div className="card sess-filter-card">

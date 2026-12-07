@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/xml"
@@ -38,16 +39,19 @@ func writeService(path, body string) error {
 	return os.WriteFile(path, []byte(body), 0644)
 }
 func (s *Store) installRuntime(src string) error {
+	a, e := s.active()
+	if e != nil {
+		return e
+	}
+	if e = s.verifyRuntimeReplacement(context.Background(), a, src); e != nil {
+		return e
+	}
 	launcher := filepath.Join(s.dir, "launcher", binaryName())
 	if _, e := os.Stat(launcher); os.IsNotExist(e) || (e == nil && runtime.GOOS != "windows") {
 		if e = copyBinary(src, launcher); e != nil {
 			return e
 		}
 	} else if e != nil {
-		return e
-	}
-	a, e := s.active()
-	if e != nil {
 		return e
 	}
 	if a.Version == "" || newer(version, a.Version) || version == a.Version {
@@ -154,6 +158,9 @@ func (s *Store) ensureMacService(src string, appBuild uint64, uid, bootDir strin
 	}
 	if receipt == (bundleServiceReceipt{Version: version, Build: appBuild, Files: files}) && active.Version == version && target != "" {
 		return nil
+	}
+	if err = s.verifyRuntimeReplacement(context.Background(), active, src); err != nil {
+		return err
 	}
 	digest, err := binaryDigest(src)
 	if err != nil {

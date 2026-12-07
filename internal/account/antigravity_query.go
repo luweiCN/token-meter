@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,6 +14,60 @@ import (
 
 	"github.com/aymanbagabas/go-pty"
 )
+
+func agyUsage(ctx context.Context, e Environment, executable string) (*agyObservation, error) {
+	query, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	path, args := agyNonInteractive(executable, "usage", "--json")
+	cmd := exec.CommandContext(query, path, args...)
+	cmd.Dir = e.Home
+	cmd.Env = agyEnvironment(e, nil)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil, agyUnavailable
+	}
+	data, readErr := readLimited(stdout, agyPayloadLimit)
+	if readErr != nil {
+		_ = cmd.Process.Kill()
+	}
+	if cmd.Wait() != nil || readErr != nil {
+		return nil, agyUnavailable
+	}
+	return parseAGYUsage(data, time.Now())
+}
+
+func parseAGYUsage(data []byte, now time.Time) (*agyObservation, error) {
+	var result struct {
+		Status  string `json:"status"`
+		Command struct {
+			Name string `json:"name"`
+			Data struct {
+				Groups []struct {
+					Buckets []json.RawMessage `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if json.Unmarshal(data, &result) != nil || result.Status != "SUCCESS" || result.Command.Name != "usage" {
+		return nil, agyUnavailable
+	}
+	quota := map[string]json.RawMessage{}
+	for _, group := range result.Command.Data.Groups {
+		for _, raw := range group.Buckets {
+			var bucket struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(raw, &bucket) == nil && bucket.ID != "" {
+				quota[bucket.ID] = raw
+			}
+		}
+	}
+	buckets := agyBuckets(quota, now)
+	if len(buckets) == 0 {
+		return nil, agyUnavailable
+	}
+	return &agyObservation{ObservedAt: now.UTC(), Buckets: buckets}, nil
+}
 
 // Without an identified terminal (e.g. under launchd), AGY waits for a DEC
 // secondary device-attributes reply before reading the keyring or publishing

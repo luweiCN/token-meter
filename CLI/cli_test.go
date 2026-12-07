@@ -157,6 +157,33 @@ func TestHermesRouteAndSessionResidual(t *testing.T) {
 		t.Fatalf("removed Hermes source still contributes: %+v", r)
 	}
 }
+
+func TestHermesUnpricedBucketsUseModelRatesWithinKnownTier(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", sqlitePath(path))
+	check(t, err)
+	_, err = db.Exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY,started_at REAL,model TEXT,input_tokens INT,output_tokens INT,cache_read_tokens INT,api_call_count INT,actual_cost_usd REAL);
+ INSERT INTO sessions VALUES ('known',1680000000,'codex/test',100,20,30,2,0.01),
+ ('base-rate',1680000000,'codex/test',100,20,30,2,NULL),
+ ('uncertain-tier',1680000000,'codex/test',100,20,31,2,NULL)`)
+	check(t, err)
+	check(t, db.Close())
+	cat, err := decodeCatalog([]byte(`{"schemaVersion":2,"models":{"test":{
+ "inputPerMTok":2,"outputPerMTok":4,"cacheReadPerMTok":1,
+ "longContext":[{"thresholdTokens":130,"rate":{"inputPerMTok":4,"outputPerMTok":8,"cacheReadPerMTok":2}}]
+ }}}`))
+	check(t, err)
+	actual := map[string]Counts{}
+	check(t, cat.hermesFile(path, func(row sample) error {
+		actual[row.conversation] = row.Counts
+		return nil
+	}))
+	if actual["known"].CostMicros != 10_000 || actual["base-rate"].CostMicros != 310 ||
+		actual["base-rate"].UnknownCost != 0 || actual["uncertain-tier"].UnknownCost != 2 {
+		t.Fatalf("Hermes costs: %+v", actual)
+	}
+}
+
 func testPeerServer(t *testing.T, s *Store) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(s.handler())

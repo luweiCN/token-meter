@@ -1,3 +1,5 @@
+/// <reference lib="es2023.intl" />
+
 /// 概览页各处共用的格式化。放一处，避免 KPI、排行、会话列表各写一份漂移。
 
 /// 金额显示口径：美元照存储值直出，人民币按主进程注入的日更汇率换算。
@@ -32,21 +34,27 @@ export function formatReportedTokens(value: number, unreportedEvents: number, da
   return formatTokens(value, dailyScale);
 }
 
+const creditNumberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+export function formatCreditAmount(amount: number | string): string {
+  const value = typeof amount === 'string' ? amount.replaceAll(',', '') : amount;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return String(amount);
+  if (numeric !== 0 && Math.abs(numeric) < 0.01) return numeric < 0 ? '>-0.01' : '<0.01';
+  // Intl formats the decimal text directly, including values beyond Number.MAX_SAFE_INTEGER.
+  return creditNumberFormat.format(value as number | `${number}`);
+}
+
 /// Credits 以 10^-12 的整数存储。主进程以文本传 Int64，避免超过
 /// Number.MAX_SAFE_INTEGER 后静默丢精度。只允许在调用方已按 provider 分组后格式化。
 export function formatCredits(picos: string | number): string {
   const raw = creditPicosBigInt(picos);
   const scale = 1_000_000_000_000n;
   const absolute = raw < 0n ? -raw : raw;
-  const wholeBeforeRounding = absolute / scale;
-  const decimals = wholeBeforeRounding >= 100n ? 2 : wholeBeforeRounding >= 1n ? 4 : 8;
-  const divisor = 10n ** BigInt(12 - decimals);
-  const roundedUnits = (absolute + divisor / 2n) / divisor;
-  const decimalScale = 10n ** BigInt(decimals);
-  const whole = roundedUnits / decimalScale;
-  const fraction = (roundedUnits % decimalScale).toString().padStart(decimals, '0').replace(/0+$/, '');
+  const whole = absolute / scale;
+  const fraction = (absolute % scale).toString().padStart(12, '0');
   const sign = raw < 0n ? '-' : '';
-  return `${sign}${whole.toLocaleString('en-US')}${fraction === '' ? '' : `.${fraction}`} Credits`;
+  return `${formatCreditAmount(`${sign}${whole}.${fraction}`)} Credits`;
 }
 
 export function addCreditPicos(lhs: string | number, rhs: string | number): string {

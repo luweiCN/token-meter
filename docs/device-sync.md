@@ -39,13 +39,13 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 - **设备服务与 CLI**默认在启动时和每六小时检查 GitHub Releases 的最新正式版。在线设备发现较新版本且发行版含本机系统与架构对应的 CLI 资产时，会校验 GitHub 提供的 SHA-256 并运行候选程序自检，再原子切换活动版本。监督进程启动新版本并保留前一版供启动失败时回退。同一数字版本的正式版高于 `-dev` 构建。GitHub 请求失败时，常驻服务会在下一轮重试。使用 `token-meter update` 可立即检查，使用 `token-meter config auto-update false` 可关闭自动检查。
 - **macOS 桌面 App**在启动时检查新版，检查间隔至少 24 小时。新版可从菜单栏右键菜单安装，App 会下载对应架构的 ZIP、校验 SHA-256、替换应用并重启。随包分发的 `TokenMeterIndex` 随 App 一起更新。
 
-正式发行版从同一个 Git 标签构建 macOS 应用包和独立 CLI。桌面应用和采集器都通过包内资源读取检查，发布工作流核对所有资产的 SHA-256 后才将 Release 公开。[发布工作流](../.github/workflows/release.yml)
+正式发行版从同一个 Git 标签构建 macOS 应用包和独立 CLI。桌面应用和采集器都通过包内资源读取检查，发布工作流核对所有资产的 SHA-256 后才将 Release 公开。使用本机证书签名的 Mac 安装受[签名更新规则](distribution.md#本机签名)保护。[发布工作流](../.github/workflows/release.yml)
 
 ## 连接两台设备
 
-1. 一台设备打开「设备 → 添加设备 → 创建邀请」，或在终端运行 `token-meter pair`。邀请提供可复制的链接和 12 位配对码，桌面同时显示二维码。临时邀请有效期为十分钟。
-2. 在另一台设备选择「输入配对码」并粘贴链接或配对码。命令行运行 `token-meter pair --join`，按提示粘贴配对码或链接。实现同一协议的手机可以扫描二维码。
-3. 两边核对设备名、权限和校验码。双向同步需要两端同意。只读邀请（CLI 用 `token-meter pair --role viewer`）由可共享用量的设备授权。成功后设备身份保存在本机，后续自动重连。
+1. 一台设备打开「设备 → 添加设备 → 创建邀请」，或在终端运行 `token-meter pair`，获取有效期十分钟的 12 位配对码。
+2. 在手机或 iPad 打开「设备 → 添加设备」，输入或粘贴配对码。在桌面选择「输入配对码」进入输入框。命令行运行 `token-meter pair --join`，可按提示粘贴配对码或邀请链接。
+3. 两边核对设备名称、连接类型和校验码。双向同步需要两端确认配对。用于查询用量的连接（CLI 用 `token-meter pair --role viewer`）只需来源设备确认配对。配对完成即建立连接，设备身份保存在本机，后续自动重连。
 
 即使双方都处在路由器后面，也可以通过各自的出站 HTTPS 连接配对。普通用户无需填写网关、端口、公钥或 IP。已有可达的私网地址时优先直连，直连不可用时通过公网中继转发端到端加密的连接。中继只保存临时会合信息，能看到连接的地址、时间和流量大小。用量副本保存在已授权的设备。[公网中继协议与部署](relay.md)
 
@@ -55,11 +55,11 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 
 ## 数据口径
 
-- **OpenClaw** 读取 `agents/*/sessions/` 的活动会话、重置和删除归档（支持 Zstandard），以及 2.0 的 `agents/*/agent/openclaw-agent.sqlite`。迁移到 SQLite 后，`agents/*/session-sqlite-import-archive/` 保留的原会话可补齐历史。正式的会话压缩检查点也会保留主记录已经移除的请求。按供应商响应 ID 或原会话内的记录去重，同一请求优先使用 SQLite，其次是常规会话及其归档，最后采用检查点。计入未缓存输入、输出、缓存读写。优先采用来源记录的正数费用，否则尝试 TokenMeter 的模型价格，无法定价的请求单独计数。活动日志增量读取，归档在文件大小、修改时间或定价表变化时重新核算。[OpenClaw 会话存储](https://docs.openclaw.ai/reference/session-management-compaction/schema)
+- **OpenClaw** 读取 `agents/*/sessions/` 的活动会话、重置和删除归档（支持 Zstandard），以及 2.0 的 `agents/*/agent/openclaw-agent.sqlite`。迁移到 SQLite 后，`agents/*/session-sqlite-import-archive/` 保留的原会话可补齐历史。正式的会话压缩检查点也会保留主记录已经移除的请求。按供应商响应 ID 或原会话内的记录去重，同一请求优先使用 SQLite，其次是常规会话及其归档，最后采用检查点。计入未缓存输入、输出、缓存读写。优先采用来源记录的正数费用，否则尝试 TokenMeter 的模型价格，无法定价的请求单独计数。活动日志增量读取，归档在文件大小、修改时间或定价表变化时重新核算。[OpenClaw 会话存储](https://docs.openclaw.ai/reference/session-management-compaction/schema) 会话冷归档按记录范围与校验和读取。Brotli 压缩的运行轨迹提供模型完成时的用量，沿用同一去重口径。
 - **OpenClaw 历史保留** 已采集的请求保存在设备账本中。退役 Agent、轮转日志或压缩会话后，既有用量继续计入原来的日期。再次读到同一请求时按请求标识去重，来源对 Token 或费用的修订仍可上调或下调账目。
 - **OpenClaw 消息投递** `delivery-mirror` 是写回会话的消息投递副本，用量统计排除这类事件。[OpenClaw 源码](https://github.com/openclaw/openclaw/blob/main/apps/android/app/src/main/java/ai/openclaw/app/chat/ChatModels.kt)
 - **OpenClaw 调用 Codex 时**，一轮对话可以包含多次模型请求。设备服务从各 Agent 专属的 `agent/codex-home/sessions` 和 `archived_sessions` 读取逐次用量，按请求发生的日期、模型和上下文大小计价。缓存读取从总输入中拆出，推理 Token 已包含在输出中。同一请求出现在多份日志时只计一次。OpenClaw 的运行记录和聊天记录可能只保存该轮某一次请求的用量；逐次记录缺失时，只计能够核实的部分。轮次之间通过线程和轮次标识关联。同步到其他设备的仍是按日汇总。
-- **Hermes Agent** 读取 `state.db` 以及 `profiles/*/state.db` 的 `session_model_usage`，按模型消耗计入并补足会话总账中尚未分配的差额。重扫覆盖已采集的累计值。Hermes 的这些计数按会话聚合，跨日会话归在开始日。已记录的实际费用优先于估算。[Hermes 官方统计实现](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/agent/insights.py)
+- **Hermes Agent** 读取 `state.db` 以及 `profiles/*/state.db` 的 `session_model_usage`，按模型消耗计入并补足会话总账中尚未分配的差额。重扫覆盖已采集的累计值。Hermes 的这些计数按会话聚合，跨日会话归在开始日。已记录的实际费用优先于估算。账本缺少费用时，按可由累计 Token 确定的模型费率补算 API 等值。在运行 Hermes 的账户下，当独立 Codex 登录不可用时，使用 `hermes usage --provider openai-codex --json` 读取可确认账号的 Codex 额度。同一个登录跨设备归并，Token 和费用继续归在 Hermes Agent。额度采集使用 Hermes 的默认目录或 `HERMES_HOME`。[Hermes 官方统计实现](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/agent/insights.py) · [Hermes 额度命令](https://hermes-agent.nousresearch.com/docs/reference/cli-commands#hermes-usage)
 - **Linux / Windows 上的 Codex** 读取 `~/.codex/sessions/` 和 `~/.codex/archived_sessions/`（支持 `CODEX_HOME`）的独立 Codex 运行记录，包括 T3 Code 使用 Codex 时写入的记录。按实际请求日期与模型汇总，去重常规记录与归档副本。
 - **Codex 模型归属** 独立 Codex 和 OpenClaw 内的 Codex 都可能先写用量，再写同一轮的模型上下文。采集器用该轮的模型上下文补齐缺失的模型名，并按请求发生时的用量计价。缺少可归属的模型信息时，费用保留为未知。
 - **Linux / Windows 上的 Grok Build** 由设备服务读取本机会话。已保存的日志会在扫描时补入历史，并随设备快照同步。[Grok Build 数据口径](data-source-contracts.md#grok-build)
@@ -72,5 +72,23 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 ## 只读客户端
 
 使用只读邀请授予查询权限。在 TLS 1.3 双向认证中以对端 Ed25519 公钥确认身份。`GET /v1/status` 返回响应节点身份与程序版本。`GET /v1/usage` 接受 `host`、`from`、`to` 参数。只有完整配对的 peer 可以访问 `/v1/versions` 和 `/v1/snapshots/<origin>` 做转发。只读客户端可以查看授权节点保存的全网汇总。要在多台主机之间自动切换，需要分别获得各主机的读取授权。
+
+`from`、`to` 可同时使用带时区的 RFC 3339 秒级时间。两端所在秒均计入，允许查询单独一秒。原有日期参数继续按记账日查询。范围内的完整记账日可使用现有日汇总，来源本机剩余边界直接按已记录的事件时间汇总。对于只有分桶的来源，只计入完整落在范围内的五分钟桶。远端只有按日快照时，只计入在任何可能的记账时区都完整落在范围内的日期。秒级查询响应提供 `timePrecision`。`second` 表示可按请求边界统计，`partial` 表示使用了粗粒度读数或历史覆盖不完整。接口返回设备和模型汇总，原始事件与配对权限沿用现有边界。旧来源可能拒绝带时间的请求，客户端据此提示更新。
+
+不指定 `host`、使用相同的 `from` 和 `to` 并传入 `include=quota-estimates` 时，来源可在 `/v1/usage` 返回可选的 `quotaDetails`。它包括按识别到的账号归并的最新官方读数，以及有可归属样本时的额度和积分预估。窗口预估含剩余与整窗 Token、API 等值和实际用于估算的分段，沿用[桌面额度报告](superpowers/specs/2026-11-30-provider-window-usage-design.md)的计算口径。窗口可附带 `basis`，汇总同账号、同额度项的本轮和上轮官方读数及用量分段，供预估尚未得出时查看。`basis.earlier` 可附两个更早窗口的起止时间和用量分段，按从近到远排列。原有 `quotas` 提供官方读数，旧来源可直接使用。
+
+窗口可附带 `recordedUsage`，从同供应商、账号和额度池的五分钟用量汇总各模型的 Token、已知估算费用、未计价记录数及缓存读 Token 占全部输入 Token 的比例。统计起点由官方重置时间和窗口时长确定，无法确定时从首条读数开始并标记 `partial`。跨过窗口边界的分桶与只有按日汇总的记录无法精确归属。每次读取使用当前账本，同步历史更正后会更新这一汇总。
+
+全部请求都未计价的五分钟用量可在额度报告中按匹配模型的价卡补算 API 等值费用。补算只使用可按累计 Token 换算的费率。含已计费用、需要请求级阶梯价格或缓存写入期限的分桶采用来源记录。
+
+只有一个可识别的 Codex 账户时，未归属设备同窗口的读数早于该账户一天以上，且没有其他登录证据与独立余额，客户端摘要采用较新的账户读数。Antigravity 优先读取 CLI 的 `usage --json`，旧版可通过状态栏采集，账号识别使用状态栏登录标识的哈希。缺少身份的旧 Antigravity 读数，只有在多次滚动窗口重置时间吻合且没有其他账号证据时才归并。有可归属的分时记录时，`todayUsage` 提供此账户对应查询日的 Token 和费用汇总。
+
+为兼容旧客户端，来源已应用模型方案时，同一响应可携带 `modelPlan` 或 `balanceModelPlan`。在本地管理方案的客户端指定 `exclude=model-plans`，只读取额度详情。
+
+`POST /v1/quota-plan-preview` 允许已配对客户端为 `provider`、`account` 指定的账户读取模型选项。列表合并来源所知的可选模型和历史用量，有独立模型池时按池筛选。`window` 指定参考预算，账户积分余额使用 `balance: true`。每日额度详情响应的 `planningProviders` 列出支持直接按模型计算的供应商，可将 `account` 留空并提交固定 Token 方案。可同时提交临时 `plan`，沿用桌面计算口径返回 `estimate`，包括每个模型的价卡、按记录得到的加权单价和 API 等值费用。分配条目的 `quantity` 为固定 Token 数或预算比例的基点。按比例分配需要参考预算。移动端的方案配置保存在各自设备，接口只读取来源的数据并返回计算结果。
+
+同一来源的直连 IP、域名和配对中继共用该来源的设备身份与授权。手动添加路径时填写手机可访问的 `地址:端口`。桌面服务默认端口为 `47732`。使用端口映射时，手机填写入口端口，入口再转发到桌面的监听端口。移动端保存新直连路径前通过该地址访问 `/v1/status` 验证身份与读取权限。路径测试仅获取状态。当前地址失败时，可通过其他已验证路径继续查询同一来源。
+
+指定 `host` 查询设备详情时，设备可带有 `activity`。该对象包含日期区间、去重后的项目数、Agent 数和对话数，以及按 Agent 和项目汇总的组名与数目。快照提供以来源账本当前日结尾的一日、七日、三十日区间。其他范围由来源账本按请求计算。选中已直配的远端设备且快照缺少相符范围时，可向该设备读取它的项目与会话汇总。汇总使用来源记录的主会话身份。跨模型的同一主对话计一次。桌面账本里能通过 Git 识别的工作目录按主仓库归并，包括关联 worktree 与仓库子目录。无法解析的目录沿用账本的项目归属。有会话身份但未带项目的记录归入「未归属项目」。缺失会话归属或采集不完整时，`partial` 标示已知部分。同步副本只携带这些汇总和项目显示名，原始会话身份、内容和完整路径保留在来源端。
 
 手机等新客户端可按[设备配对协议](device-pairing.md)实现同一套邀请与权限确认。

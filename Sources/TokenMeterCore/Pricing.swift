@@ -359,11 +359,14 @@ public struct PricingSnapshot: Equatable, Codable {
         return try load(from: url)
     }
 
-    /// 运行时优先使用已校验的在线快照缓存；缓存缺失、损坏或价格非法时回落到随包快照。
+    /// 已校验的在线价格优先，随包快照继续为下架模型提供历史价格。
     public static func loadEffective(cachedURL: URL = TokenMeterPaths.pricingSnapshotURL()) throws -> PricingSnapshot {
         if let cached = try? load(from: cachedURL),
            (try? cached.validate()) != nil {
-            return cached
+            guard let bundled = try? loadBundled(), bundled.snapshotVersion != cached.snapshotVersion else { return cached }
+            let online = Set(cached.models.keys.map(CostCalculator.pricingKeyCanonical))
+            let retained = bundled.models.filter { !online.contains(CostCalculator.pricingKeyCanonical($0.key)) }
+            return cached.merging(userOverrides: retained)
         }
         return try loadBundled()
     }

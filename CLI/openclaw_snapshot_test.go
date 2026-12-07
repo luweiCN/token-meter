@@ -3,11 +3,45 @@ package main
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestOpenClawReadsColdTranscriptStubsAndCompressedCompletions(t *testing.T) {
+	s := testStore(t)
+	path := filepath.Join(s.home, ".openclaw", "agents", "main", "agent", "openclaw-agent.sqlite")
+	check(t, os.MkdirAll(filepath.Dir(path), 0700))
+	db, err := sql.Open("sqlite", sqlitePath(path))
+	check(t, err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE transcript_events(session_id TEXT,seq INTEGER,event_json TEXT,event_zstd BLOB);
+CREATE TABLE session_transcript_cold_archives(session_id TEXT,last_seq INTEGER,archive_name TEXT,archive_sha256 TEXT,archive_blob BLOB);
+CREATE TABLE trajectory_runtime_events(session_id TEXT,seq INTEGER,event_json TEXT,event_payload BLOB,event_codec TEXT);
+INSERT INTO transcript_events VALUES('cold',1,NULL,NULL)`)
+	check(t, err)
+	_, err = db.Exec(`INSERT INTO session_transcript_cold_archives VALUES('cold',1,'cold.jsonl',?,?)`, fmt.Sprintf("%x", sha256.Sum256([]byte(record))), []byte(record))
+	check(t, err)
+	// OpenClaw stores large model.completed rows as Brotli payloads with an empty event_json.
+	payload, err := hex.DecodeString("1ba200008cd4624d99ee04ffb92df597817d60036768769359b38123ddae58743e5dd6a2109a8d6e33c16828c94368d71b3e0eb957930de6682f42d722dd81feaf97d8b70cd822bf1559b570bb759c523fa0e5d2b92d6126708901d8ecc0d099ed659d897f5b644fac7ae888a4bc2a6a232202")
+	check(t, err)
+	_, err = db.Exec(`INSERT INTO trajectory_runtime_events VALUES('active',1,'',?,'br')`, payload)
+	check(t, err)
+	check(t, s.scan())
+	r, err := s.report("local", "", "")
+	check(t, err)
+	if r.Tokens != 33 || r.CostMicros != 38_000 || r.Devices[0].PartialSources != 0 {
+		t.Fatalf("cold and compressed usage: %+v", r)
+	}
+	_, err = db.Exec(`INSERT INTO transcript_events VALUES('cold',2,NULL,NULL)`)
+	check(t, err)
+	if err := s.scan(); err == nil {
+		t.Fatal("an uncovered transcript stub should still be reported")
+	}
+}
 
 func TestOpenClawRestoreDuringScanReadsOneSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "openclaw-agent.sqlite")

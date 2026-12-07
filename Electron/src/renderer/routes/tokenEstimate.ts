@@ -1,47 +1,25 @@
-import type { QuotaPlannerModel } from '../api.js';
+import type { TokenPlanInput, TokenPlanPreview } from '../api.js';
 
-export type TokenQuotaPool = '' | 'gemini' | '3p' | 'other';
+export type TokenQuotaPool = NonNullable<TokenPlanInput['pool']>;
 
-export interface TokenPlanEntry {
-  modelId: string;
-  mode: 'share' | 'tokens';
+export interface TokenPlanEntry extends Omit<TokenPlanInput, 'quantity'> {
   value: string;
-  pool?: TokenQuotaPool;
 }
 
 export interface TokenPlan {
   id: string;
   name: string;
   entries: TokenPlanEntry[];
+  referenceScopes?: Partial<Record<TokenQuotaPool, string>>;
 }
 
-export interface TokenEstimatorScope {
+export type TokenEstimatorScope = TokenPlanPreview['scope'] & {
   id: string;
   label: string;
   pool?: TokenQuotaPool;
-  budgetMicros?: number;
-  models: readonly QuotaPlannerModel[];
-}
-
-interface Allocation {
-  modelId: string;
-  model?: QuotaPlannerModel;
-  mode: TokenPlanEntry['mode'];
-  tokens?: number;
-  costMicros?: number;
-  issue?: string;
-}
-
-interface PlanEstimate {
-  hasFixed: boolean;
-  hasShares: boolean;
-  shareTotal: number;
-  autoShareIndex: number;
-  fixedMicros?: number;
-  differenceMicros?: number;
-  allocations: Allocation[];
-  error?: string;
-}
+  poolLabel?: string;
+  providerOnly?: boolean;
+};
 
 export const TOKEN_MILLION = 1_000_000;
 const unitDigits: Readonly<Record<string, number>> = { k: 3, m: 6, b: 9, t: 12, 万: 4, 亿: 8 };
@@ -90,13 +68,6 @@ export function parseBudgetShare(text: string): number | undefined {
   return percent <= 100 ? Math.round(percent * 100) : undefined;
 }
 
-export function modelEstimateIssue(model: QuotaPlannerModel): string | undefined {
-  if (model.usdPerMillion !== undefined && Number.isFinite(model.usdPerMillion) && model.usdPerMillion >= 0) {
-    return undefined;
-  }
-  return model.unavailable === 'usage' ? '暂无用量比例' : 'API 单价不完整';
-}
-
 export function quotaPoolId(provider: string, windowId: string): TokenQuotaPool {
   if (provider !== 'antigravity') return '';
   if (/^gemini-(5h|weekly)$/.test(windowId)) return 'gemini';
@@ -113,83 +84,11 @@ export function percentOfBudget(cost: number, budget: number | undefined): numbe
   return budget === 0 ? 0 : cost / budget * 100;
 }
 
-export function estimateTokenPlan(entries: readonly TokenPlanEntry[], scope: TokenEstimatorScope): PlanEstimate {
-  const modes = entries.map((entry) => entry.mode);
-  const hasFixed = modes.includes('tokens');
-  const autoShareIndex = hasFixed ? modes.lastIndexOf('share') : -1;
-  const estimate: PlanEstimate = {
-    hasFixed,
-    hasShares: modes.includes('share'),
-    shareTotal: 0,
-    autoShareIndex,
-    allocations: [],
+export function planInput({ modelId, mode, value, pool }: TokenPlanEntry): TokenPlanInput {
+  return {
+    modelId,
+    mode,
+    pool,
+    quantity: mode === 'tokens' ? parseTokenCount(value) : parseBudgetShare(value)
   };
-  if (!entries.length) return { ...estimate, error: '请选择模型' };
-
-  const models = new Map(scope.models.map((model) => [model.id, model]));
-  const used = new Set<string>();
-  const rows: Array<{ allocation: Allocation; value: number; rate?: number }> = [];
-  let fixedMicros = 0;
-  let fixedUnpriced = false;
-  const invalid = (error: string): PlanEstimate => ({ ...estimate, error });
-  for (const [index, entry] of entries.entries()) {
-    if (!entry.modelId) return invalid('请选择模型');
-    if (used.has(entry.modelId)) return invalid('每个模型只能添加一次');
-    used.add(entry.modelId);
-    const value = entry.mode === 'tokens' ? parseTokenCount(entry.value) :
-      index === autoShareIndex ? 0 : parseBudgetShare(entry.value);
-    if (value === undefined) {
-      return invalid(entry.mode === 'share' ? '请输入 0% 到 100% 的预算比例' : '请输入有效的百万 Token 数量');
-    }
-    const model = models.get(entry.modelId);
-    const issue = model ? modelEstimateIssue(model) : '暂未获取该模型';
-    const rate = issue ? undefined : model?.usdPerMillion;
-    const allocation: Allocation = { modelId: entry.modelId, model, mode: entry.mode, issue };
-    rows.push({ allocation, value, rate });
-    if (entry.mode === 'tokens') {
-      allocation.tokens = value;
-      if (rate === undefined) {
-        fixedUnpriced = true;
-      } else {
-        allocation.costMicros = Math.round(value * rate);
-        fixedMicros += allocation.costMicros;
-      }
-    } else {
-      estimate.shareTotal += value;
-    }
-  }
-  if (!Number.isSafeInteger(fixedMicros)) return invalid('预计费用超出可计算范围');
-  if (!fixedUnpriced) estimate.fixedMicros = fixedMicros;
-  if (autoShareIndex >= 0 && estimate.shareTotal <= 10_000) {
-    rows[autoShareIndex].value = 10_000 - estimate.shareTotal;
-    estimate.shareTotal = 10_000;
-  }
-  if (estimate.hasShares && estimate.shareTotal !== 10_000) {
-    return invalid(autoShareIndex >= 0 ? '手动分配的比例合计需在 100% 以内' : '预算比例合计需为 100%');
-  }
-
-  const available = scope.budgetMicros === undefined || fixedUnpriced
-    ? undefined
-    : Math.max(0, scope.budgetMicros - fixedMicros);
-  let cumulativeShare = 0;
-  let allocated = 0;
-  for (const { value, rate, allocation } of rows) {
-    if (allocation.mode === 'tokens' || available === undefined) continue;
-    cumulativeShare += value;
-    const usedBudget = Math.floor(available * (cumulativeShare / 10_000));
-    allocation.costMicros = usedBudget - allocated;
-    allocated = usedBudget;
-    if (rate === 0 && allocation.costMicros > 0) {
-      allocation.issue = '加权单价为零，请填写固定 Token';
-    } else if (rate !== undefined) {
-      const tokens = allocation.costMicros === 0 ? 0 : Math.floor(allocation.costMicros / rate);
-      if (!Number.isSafeInteger(tokens)) return invalid('预计 Token 超出可计算范围');
-      allocation.tokens = tokens;
-    }
-  }
-  if (scope.budgetMicros !== undefined && !fixedUnpriced) {
-    estimate.differenceMicros = scope.budgetMicros - fixedMicros - allocated;
-  }
-  estimate.allocations = rows.map(({ allocation }) => allocation);
-  return estimate;
 }

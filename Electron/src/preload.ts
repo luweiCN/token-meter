@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PairEvent, PairRequest } from './shared/pairing.js';
-import type { ModelsFilter, SessionsFilter, SettingsPatch, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
+import type { ActiveTokenPlan, ModelsFilter, SessionsFilter, SettingsPatch, TokenPlanPreview, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
 
 
 contextBridge.exposeInMainWorld('tokenMeter', {
@@ -70,7 +70,9 @@ contextBridge.exposeInMainWorld('tokenMeter', {
     report: (filter: WindowReportFilter) => ipcRenderer.invoke('windows:report', filter),
     refresh: (provider?: string) => ipcRenderer.invoke('windows:refresh', provider),
     preferences: () => ipcRenderer.invoke('windows:preferences'),
-    savePreferences: (patch: WindowPreferencePatch) => ipcRenderer.invoke('windows:savePreferences', patch)
+    savePreferences: (patch: WindowPreferencePatch) => ipcRenderer.invoke('windows:savePreferences', patch),
+    previewTokenPlans: (requests: TokenPlanPreview[]) => ipcRenderer.invoke('windows:previewTokenPlans', requests),
+    saveActiveTokenPlan: (provider: string, plan: ActiveTokenPlan | null) => ipcRenderer.invoke('windows:saveActiveTokenPlan', provider, plan)
   },
   projects: {
     list: () => ipcRenderer.invoke('projects:list'),

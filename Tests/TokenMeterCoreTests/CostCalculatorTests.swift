@@ -54,6 +54,21 @@ final class CostCalculatorTests: XCTestCase {
         return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
     }
 
+    func testBundledWebModeAliasesUseTheirModelPrices() throws {
+        let calculator = try CostCalculator(snapshot: PricingSnapshot.loadBundled())
+        let pro = calculator.cost(for: event(model: "chatgpt-web/gpt-5.6-sol-pro", input: 1_000, output: 100))
+        let sol = calculator.cost(for: event(model: "gpt-5.6-sol", input: 1_000, output: 100))
+        XCTAssertEqual(pro.source, .computed)
+        XCTAssertEqual(pro.micros, sol.micros)
+
+        let sunday = Self.utcDate(2026, 9, 13, 14)
+        let flash = calculator.cost(for: event(
+            model: "deepseek-web/deepseek-v4-flash-think-search", input: 1_000, output: 100, observedAt: sunday
+        ))
+        XCTAssertEqual(flash.source, .computed)
+        XCTAssertEqual(flash.micros, 210)
+    }
+
     private func tieredCalculator() -> CostCalculator {
         // 简化成「input 价不同、其余相同」的 fixture，方便按 input 单价断言档位。
         func tier(_ input: Double) -> RateCard {
@@ -568,6 +583,25 @@ final class CostCalculatorTests: XCTestCase {
         let result = calculator.cost(for: event(model: "grok-4.9-build", input: 1_000_000))
         XCTAssertEqual(result.source, .computed)
         XCTAssertEqual(result.micros, 9_000_000)
+    }
+
+    func testAntigravityClaudeEffortUsesBasePrice() {
+        let snapshot = PricingSnapshot(snapshotVersion: "test", source: "litellm", models: [
+            "anthropic/claude-sonnet-5-5": ModelPricing(
+                inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.2,
+                cacheWrite5mPerMTok: 2.5, cacheWrite1hPerMTok: 4
+            ),
+            "mistral": ModelPricing(inputPerMTok: 1, outputPerMTok: 5, cacheReadPerMTok: nil,
+                                    cacheWrite5mPerMTok: nil, cacheWrite1hPerMTok: nil)
+        ])
+        let calculator = CostCalculator(snapshot: snapshot)
+        for model in ["agy/claude-sonnet-5-5-low", "claude-sonnet-5-5-medium",
+                      "antigravity/claude-sonnet-5-5-tiered-high", "agy/claude-sonnet-5-5-max"] {
+            let price = calculator.cost(for: event(model: model, input: 1000, output: 500, cacheRead: 1000, write5m: 100))
+            XCTAssertEqual(price.micros, 7450, model)
+            XCTAssertEqual(price.source, .computed, model)
+        }
+        XCTAssertEqual(calculator.cost(for: event(model: "mistral-medium", input: 1000)).source, .unknown)
     }
 
     func testGrokBuildUsageIsRepricedWhenTheBaseKeyChanges() {

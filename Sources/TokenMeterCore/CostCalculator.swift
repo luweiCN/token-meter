@@ -21,7 +21,7 @@ public struct CostCalculator {
     /// `vertex_ai/xai/...` 会先剥宿主再剥 `xai/`。
     static let pricingKeyPrefixes = [
         "vertex_ai/", "bedrock/", "anthropic/", "openai/", "openai-codex/", "zai/",
-        "deepseek/", "gemini/", "meta/", "xai/",
+        "deepseek/", "gemini/", "meta/", "xai/", "minimax/",
         "omniroute/", "9router/", "cx/", "opencode-go/", "ocg/",
         "glm-cn/", "glm/", "antigravity/", "google-antigravity/", "zhipu-coding-plan/",
     ]
@@ -58,6 +58,14 @@ public struct CostCalculator {
     /// 是另一档单价。`grok-build` 本身是产品名，不是「grok + Build」。
     /// 不写进 `ModelNameNormalizer`：展示名和 `model_canonical` 仍分开。
     static func pricingCandidates(for canonicalModel: String) -> [String] {
+        if canonicalModel.hasPrefix("claude-") {
+            // high/xhigh are already removed from the usage key. Antigravity also uses tiered IDs.
+            for suffix in ["-low", "-medium", "-max", "-tiered"] where canonicalModel.hasSuffix(suffix) {
+                var base = String(canonicalModel.dropLast(suffix.count))
+                if base.hasSuffix("-tiered") { base.removeLast("-tiered".count) }
+                return [canonicalModel, base]
+            }
+        }
         let suffix = "-build"
         guard canonicalModel.hasPrefix("grok-"), canonicalModel.hasSuffix(suffix) else {
             return [canonicalModel]

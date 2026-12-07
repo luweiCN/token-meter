@@ -286,7 +286,7 @@ async function openAgent(user: ReturnType<typeof userEvent.setup>, name: string)
 }
 
 async function openProvider(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '额度报告' }));
+  await user.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '额度' }));
   await user.click(screen.getByRole('button', { name: '管理供应商' }));
   await user.click(await screen.findByRole('button', { name: `选择 ${name}` }));
   return screen.getByLabelText(name, { selector: '.qp-detail' });
@@ -325,7 +325,9 @@ function installTokenMeterApi(): TokenMeterApi {
     windows: {
       report: vi.fn(async () => ({ localDevice: 'local', accounts: [], groups: [], models: [] })),
       preferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} })),
-      savePreferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} }))
+      savePreferences: vi.fn(async () => ({ deviceAccounts: {}, creditUsdPerPoint: {} })),
+      previewTokenPlans: vi.fn(async () => []),
+      saveActiveTokenPlan: vi.fn(async () => false)
     },
     projects: {
       list: vi.fn(async () => [
@@ -404,14 +406,14 @@ describe('AppShell renderer routes', () => {
 
     const nav = screen.getByRole('navigation');
     expect(within(nav).getByRole('button', { name: '总览' }).getAttribute('aria-current')).toBe('page');
-    expect(within(nav).getByRole('button', { name: '会话' }).getAttribute('aria-current')).toBeNull();
+    expect(within(nav).getByRole('button', { name: '会话和项目' }).getAttribute('aria-current')).toBeNull();
     expect(within(nav).getByRole('button', { name: '设置' }).getAttribute('aria-current')).toBeNull();
     // 索引状态已并入设置页数据区，侧栏不再单列。
     expect(within(nav).queryByRole('button', { name: '索引状态' })).toBeNull();
-    expect((within(nav).getByRole('button', { name: '项目' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(nav).getByRole('button', { name: '会话和项目' }) as HTMLButtonElement).disabled).toBe(false);
     expect((within(nav).getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(false);
     expect(within(nav).getAllByRole('button').map((button) => button.textContent)).toEqual(
-      ['总览', '项目', '会话', '模型', '额度报告', '设备', '设置']
+      ['总览', '额度', '模型', '设备', '会话和项目', '设置']
     );
     // 「查询」已移除（用户裁定 2026-07-17：不需要该页）。
     expect(within(nav).queryByRole('button', { name: '查询' })).toBeNull();
@@ -523,14 +525,15 @@ describe('AppShell renderer routes', () => {
     expect(screen.getByRole('heading', { level: 1, name: '总览' })).toBeTruthy();
     expectNoEnglishScaffold();
 
-    await user.click(screen.getByRole('button', { name: '会话' }));
+    await user.click(screen.getByRole('button', { name: '会话和项目' }));
     expect(screen.getByRole('heading', { level: 1, name: '会话' })).toBeTruthy();
     expect(await screen.findByText('全部项目')).toBeTruthy();
     expect(screen.getByPlaceholderText('搜索会话标题 / 模型')).toBeTruthy();
     expectNoEnglishScaffold();
 
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: '项目' }));
+    await user.click(within(screen.getByRole('group', { name: '会话和项目视图' })).getByRole('button', { name: '项目' }));
     expect(screen.getByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '会话和项目' }).getAttribute('aria-current')).toBe('page');
     // 项目卡：名称 + 脱敏路径 + 会话数。
     expect(await screen.findByText('token-meter')).toBeTruthy();
     expect(screen.getByText('~/code/ai/token-meter')).toBeTruthy();
@@ -565,7 +568,8 @@ describe('AppShell renderer routes', () => {
     });
     render(<AppShell />);
 
-    await user.click(within(screen.getByRole('navigation')).getByRole('button', { name: '项目' }));
+    await user.click(screen.getByRole('button', { name: '会话和项目' }));
+    await user.click(within(screen.getByRole('group', { name: '会话和项目视图' })).getByRole('button', { name: '项目' }));
     await screen.findByText('token-meter');
     expect(document.querySelector('.pc-spark')?.classList.contains('chart-surface-in')).toBe(true);
     await user.click(document.querySelector('.pcard')!);

@@ -146,7 +146,8 @@ export class ModelsRepository {
               END AS displayName,
               coalesce(sum(e.tokens_total), 0) AS tokensTotal,
               coalesce(sum(e.cost_usd_micros), 0) AS costUsdMicros,
-              sum(CASE WHEN e.cost_source = 'unknown' THEN 1 ELSE 0 END) AS costUnknownEvents,
+              sum(CASE WHEN e.cost_source = 'unknown' AND (e.tokens_reported != 0 OR e.credits_picos IS NULL)
+                THEN 1 ELSE 0 END) AS costUnknownEvents,
               sum(CASE WHEN e.tokens_reported = 0 THEN 1 ELSE 0 END) AS tokenUnreportedEvents,
               count(*) AS eventsCount,
               count(DISTINCT s.source_kind || ':' || coalesce(s.root_session_key, s.source_session_key)) AS sessionsCount,

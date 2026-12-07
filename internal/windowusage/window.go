@@ -4,9 +4,12 @@ package windowusage
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/luweiCN/token-meter/internal/account"
 )
 
 const (
@@ -20,6 +23,7 @@ const (
 	earlyResetMinShift        = 10 * time.Minute
 	zeroResetMinShift         = time.Minute
 	crossDeviceResetTolerance = time.Minute
+	earlierComparisonCycles   = 2
 )
 
 // Usage is one device's tokens inside a bucket. Daily rows are account totals
@@ -65,19 +69,21 @@ type Reading struct {
 
 // Account is one login, or one unhashed alias or device.
 type Account struct {
-	Provider   string
-	Hash       string
-	Label      string
-	Devices    []string
-	Windows    []Estimate
-	Balances   []Balance
-	Links      []DeviceLink
-	Tokens     int64
-	CostMicros int64
-	Input      int64
-	Output     int64
-	CacheRead  int64
-	CacheWrite int64
+	Provider    string
+	Hash        string
+	Label       string
+	Devices     []string
+	Windows     []Estimate
+	Balances    []Balance
+	Links       []DeviceLink
+	Tokens      int64
+	CostMicros  int64
+	Input       int64
+	Output      int64
+	CacheRead   int64
+	CacheWrite  int64
+	UnknownCost int64
+	HasUsage    bool
 }
 
 // DeviceLink is one machine that contributed to an account.
@@ -88,13 +94,13 @@ type DeviceLink struct {
 
 // Balance holds an official amount and its optional usage-based valuation.
 type Balance struct {
-	Label        string
-	Amount       string
-	Unit         string
-	At           time.Time
-	IsCredit     bool
-	Valuation    *Valuation
-	RecentModels []ModelUsage
+	Label     string
+	Amount    string
+	Unit      string
+	At        time.Time
+	IsCredit  bool
+	Valuation *Valuation
+	Models    []ModelUsage
 }
 
 // Estimate is one quota window segment.
@@ -118,13 +124,37 @@ type Estimate struct {
 	ReadingAt         time.Time
 	ResetAt           time.Time
 	Valuation         *Valuation
-	RecentModels      []ModelUsage
+	Basis             *WindowBasis
+	Models            []ModelUsage
+	RecordedUsage     *WindowUsage
 	WorthMedianMicros *int64
 	WorthMeanMicros   *int64
 	WorthSlices       int
 	// WorthSpent is the recorded cost of the included quota once the meter
 	// has reached 100%. Later spend belongs to the balance.
 	WorthSpent bool
+}
+
+type WindowBasis struct {
+	Current  WindowCycle          `json:"current"`
+	Previous *WindowCycle         `json:"previous,omitempty"`
+	Earlier  []WindowCycleSummary `json:"earlier,omitempty"`
+}
+
+type WindowCycle struct {
+	Readings []WindowObservation `json:"readings"`
+	Samples  []MeterSample       `json:"samples,omitempty"`
+}
+
+type WindowCycleSummary struct {
+	From    time.Time     `json:"from"`
+	Through time.Time     `json:"through"`
+	Samples []MeterSample `json:"samples,omitempty"`
+}
+
+type WindowObservation struct {
+	At        time.Time `json:"at"`
+	Remaining float64   `json:"remainingPercent"`
 }
 
 // ProviderForAgent maps a usage agent onto the quota provider it can belong to.
@@ -294,12 +324,14 @@ func (g *accountGroup) account(now time.Time) Account {
 		account.Links = append(account.Links, DeviceLink{ID: link.id, Name: link.name})
 	}
 	for _, row := range g.total {
+		account.HasUsage = true
 		account.Tokens += row.Tokens
 		account.CostMicros += row.CostMicros
 		account.Input += row.Input
 		account.Output += row.Output
 		account.CacheRead += row.CacheRead
 		account.CacheWrite += row.CacheWrite
+		account.UnknownCost += row.UnknownCost
 	}
 	byWindow := map[string][]Reading{}
 	var order []string
@@ -326,10 +358,18 @@ func (g *accountGroup) account(now time.Time) Account {
 	ambiguousQoder := g.provider == "qoder" && len(byWindow)+creditStreams > 1
 	sort.Strings(order)
 	for _, id := range order {
-		windows := estimateWindows(now, splitSegments(byWindow[id]), usageForWindow(g.provider, id, g.segment), g.devices)
+		windows := estimateWindows(now, g.provider, splitSegments(byWindow[id]), usageForWindow(g.provider, id, g.segment), g.devices)
 		if ambiguousQoder {
 			for i := range windows {
 				windows[i].Valuation = nil
+				if basis := windows[i].Basis; basis != nil {
+					basis.Current.Samples = nil
+					if basis.Previous != nil {
+						basis.Previous.Samples = nil
+					}
+					basis.Earlier = nil
+				}
+				windows[i].RecordedUsage = nil
 				windows[i].FullTokens = nil
 				windows[i].FullCostMicros = nil
 				windows[i].RemainTokens = nil
@@ -360,7 +400,7 @@ func (g *accountGroup) account(now time.Time) Account {
 					}
 				}
 			}
-			balance.RecentModels = recentModelUsage(now, usage)
+			balance.Models = PlannerModelUsage(now, g.provider, usage)
 			if creditStreams == 1 && !ambiguousQoder {
 				balance.Valuation = creditValuation(latest, history, g.readings, usage)
 			}
@@ -379,20 +419,42 @@ func (g *accountGroup) account(now time.Time) Account {
 // Antigravity reports separate quota pools for Gemini and Claude/GPT. Only
 // known model families can contribute to a pool's API equivalent.
 func usageForWindow(provider, windowID string, usage []Usage) []Usage {
-	if provider != "antigravity" {
+	if provider != "antigravity" && provider != "claude-code" {
 		return usage
-	}
-	pool := AntigravityWindowPool(windowID)
-	if pool == "" {
-		return nil
 	}
 	var filtered []Usage
 	for _, row := range usage {
-		if AntigravityModelPool(row.Model) == pool {
+		if ModelMatchesWindow(provider, windowID, row.Model) {
 			filtered = append(filtered, row)
 		}
 	}
 	return filtered
+}
+
+func ModelMatchesWindow(provider, windowID, model string) bool {
+	if provider == "antigravity" && windowID != "" {
+		pool := AntigravityWindowPool(windowID)
+		return pool != "" && AntigravityModelPool(model) == pool
+	}
+	if provider != "claude-code" {
+		return true
+	}
+	base := account.AntigravityBaseModel(model)
+	if family, ok := strings.CutPrefix(windowID, "claude-seven_day_"); ok {
+		switch family {
+		case "sonnet", "opus", "fable", "haiku":
+			return strings.HasPrefix(base, "claude-"+family+"-")
+		}
+	}
+	if label, ok := strings.CutPrefix(windowID, "claude-weekly-"); ok {
+		label = strings.TrimPrefix(label, "claude-")
+		for _, family := range []string{"sonnet", "opus", "fable", "haiku", "mythos"} {
+			if label == family || strings.HasPrefix(label, family+"-") {
+				return base == "claude-"+label || strings.HasPrefix(base, "claude-"+label+"-")
+			}
+		}
+	}
+	return true
 }
 
 func AntigravityWindowPool(windowID string) string {
@@ -438,48 +500,51 @@ func (g *accountGroup) label() string {
 	return ""
 }
 
-func estimateWindows(now time.Time, segments [][]Reading, usage []Usage, linked map[string]string) []Estimate {
-	const recentCycles = 3
+func estimateWindows(now time.Time, provider string, segments [][]Reading, usage []Usage, linked map[string]string) []Estimate {
 	last := len(segments) - 1
-	current := segments[last][len(segments[last])-1]
-	lookback := 21 * 24 * time.Hour
-	if current.Duration > 0 {
-		lookback = min(lookback, recentCycles*current.Duration)
-	}
-	cutoff := current.At.UTC().Truncate(time.Second).Add(-lookback)
-	var cycles [][]MeterSample
+	var previous *WindowCycle
+	var earlier []WindowCycleSummary
 	windows := make([]Estimate, 0, len(segments))
+	var priorReadingAt time.Time
 	for i, segment := range segments {
 		closed := i < last
-		window, measured := estimateSegment(now, segment, usage, linked, closed)
-		previous := segment[len(segment)-1]
-		sameDuration := current.Duration == previous.Duration || current.Duration == 0 || previous.Duration == 0
-		if i > last-recentCycles && sameDuration && !previous.At.Before(cutoff) {
-			cycle := make([]MeterSample, 0, len(measured))
-			for _, sample := range measured {
-				if sampleAt, err := time.Parse(time.RFC3339, sample.ToAt); err == nil && sampleAt.Before(cutoff) {
-					continue
-				}
-				if closed {
-					sample.Historical = true
-				}
-				cycle = append(cycle, sample)
+		window, measured := estimateSegment(now, segment, usage, linked, closed, priorReadingAt)
+		priorReadingAt = segment[len(segment)-1].At
+		switch {
+		case !closed:
+			if window.ResetAt.IsZero() || now.Before(window.ResetAt) {
+				window.Valuation = currentWindowValuation(*window.RemainingPercent, measured)
 			}
-			if len(cycle) > 0 {
-				cycles = append(cycles, cycle)
-			}
-		}
-		if !closed {
-			samples := selectWindowSamples(cycles)
-			window.Valuation = estimateValue(percentStep, *window.RemainingPercent, samples, true)
-			window.RecentModels = recentModelUsage(now, usage)
+			slices.Reverse(earlier)
+			window.Basis = &WindowBasis{Current: windowCycle(segment, measured), Previous: previous, Earlier: earlier}
+			window.Models = PlannerModelUsage(now, provider, usage)
+		case i == last-1:
+			cycle := windowCycle(segment, measured)
+			previous = &cycle
+		case i >= last-1-earlierComparisonCycles:
+			earlier = append(earlier, WindowCycleSummary{
+				From: segment[0].At.UTC(), Through: priorReadingAt.UTC(), Samples: measured,
+			})
 		}
 		windows = append(windows, window)
 	}
 	return windows
 }
 
-func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked map[string]string, closed bool) (Estimate, []MeterSample) {
+func windowCycle(segment []Reading, samples []MeterSample) WindowCycle {
+	cycle := WindowCycle{Readings: make([]WindowObservation, 0, len(segment)), Samples: samples}
+	seen := make(map[WindowObservation]bool, len(segment))
+	for _, reading := range segment {
+		point := WindowObservation{At: reading.At.UTC(), Remaining: reading.Remaining}
+		if !seen[point] {
+			cycle.Readings = append(cycle.Readings, point)
+			seen[point] = true
+		}
+	}
+	return cycle
+}
+
+func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked map[string]string, closed bool, priorReadingAt time.Time) (Estimate, []MeterSample) {
 	official := readings[0].Device
 	officialAt := readings[0].At
 	for _, reading := range readings[1:] {
@@ -534,6 +599,9 @@ func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked ma
 		PartialStart: first.Used >= minSpan, Tokens: tokens, CostMicros: cost,
 		RemainingPercent: &remaining, Conflict: maxUsed-minUsed >= ConflictPoints, ReadingAt: last.At, ResetAt: last.ResetAt,
 	}
+	if !closed {
+		estimate.RecordedUsage = recordedWindowUsage(now, readings[0], last, priorReadingAt, usage)
+	}
 	for device := range linked {
 		if !seen[device] {
 			estimate.Incomplete = true
@@ -557,7 +625,7 @@ func estimateSegment(now time.Time, readings []Reading, usage []Usage, linked ma
 		}
 	}
 	samples := percentageSamples(readings, usage)
-	costs := costsInSamples(samples)
+	costs := costsInSamples(completePercentageSamples(samples))
 	if costs.count > 0 {
 		estimate.WorthMedianMicros = roundedCount(costs.median * 100 / percentStep)
 		estimate.WorthMeanMicros = roundedCount(costs.mean * 100 / percentStep)
@@ -665,6 +733,9 @@ func splitSegments(readings []Reading) [][]Reading {
 }
 
 func startsNewWindow(previous, next Reading) bool {
+	if previous.Duration > 0 && next.Duration > 0 && previous.Duration != next.Duration {
+		return true
+	}
 	if resetChanged(previous, next) || resetAdvancedWithDrop(previous, next) {
 		return true
 	}

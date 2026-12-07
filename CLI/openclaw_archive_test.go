@@ -83,6 +83,31 @@ func TestOpenClawCompressedResetDeletedAndRotation(t *testing.T) {
 	assertUsage(39, 3, 0)
 }
 
+func TestOpenClawBackfillsArchivedUsageWhenAPriceBecomesAvailable(t *testing.T) {
+	s := testStore(t)
+	retired := filepath.Join(s.home, ".openclaw", "agents", "main", "sessions", "retired.jsonl")
+	_, err := s.db.Exec(`INSERT INTO samples VALUES
+		(?, 'retained', '2026-01-01', 'openclaw', 'archived-test', 1000000, 0, 1000000, 0, 0, 1, 1),
+		(?, 'receipt', '2026-01-01', 'openclaw', 'archived-test', 1000000, 0, 0, 0, 500, 0, 1)`, retired, retired)
+	check(t, err)
+	check(t, s.scan())
+	before, err := s.report("local", "", "")
+	check(t, err)
+	if before.UnknownCost != 1 || before.CostMicros != 500 {
+		t.Fatalf("missing historical cost: %+v", before)
+	}
+	writeTestFile(t, pricingCachePath(s.home), []byte(`{"schemaVersion":2,"models":{"archived-test":{
+		"inputPerMTok":3,"outputPerMTok":4,"cacheReadPerMTok":0.5}}}`))
+	for range 2 {
+		check(t, s.scan())
+		after, err := s.report("local", "", "")
+		check(t, err)
+		if after.Tokens != before.Tokens || after.UnknownCost != 0 || after.CostMicros != 3_500_500 {
+			t.Fatalf("repriced historical cost: %+v", after)
+		}
+	}
+}
+
 func TestOpenClawCountedTranscriptNames(t *testing.T) {
 	const stamp = "2026-01-02T08-00-00.123Z"
 	const checkpoint = "x.checkpoint.27b3711e-e279-40f8-a7b8-b442e26fe288"

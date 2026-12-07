@@ -1,0 +1,93 @@
+import Foundation
+import WidgetKit
+
+actor WidgetRefresh {
+    static let shared = WidgetRefresh()
+
+    private var pending: Task<Void, Never>?
+    private var lastAttempt: (source: String, day: String, date: Date)?
+
+    nonisolated static func cachedSnapshot() -> UsageSnapshot? {
+        SnapshotStore.shared?.readWithWidgetReading()
+    }
+
+    func snapshot() async -> UsageSnapshot? {
+        if let pending {
+            await pending.value
+            return Self.cachedSnapshot()
+        }
+        guard let store = SnapshotStore.shared, let current = Self.cachedSnapshot(),
+              let connections = WidgetConnections.shared, let source = connections.read(current.sourceID) else {
+            return Self.cachedSnapshot()
+        }
+
+        let now = Date.now
+        let day = UsageDay.key(at: now)
+        if current.day == day && now.timeIntervalSince(current.receivedAt) < 60 && current.offlineSince == nil {
+            return current
+        }
+        if let lastAttempt, lastAttempt.source == source.id, lastAttempt.day == day,
+           now.timeIntervalSince(lastAttempt.date) < 60 {
+            return current
+        }
+        lastAttempt = (source.id, day, now)
+        let task = Task {
+            let client = DeviceClient(directory: connections.directory, canCreateKey: false)
+            guard var report = await Self.fetch(client: client, source: source, day: day),
+                  connections.read(source.id) == source,
+                  let previous = Self.cachedSnapshot(), previous.sourceID == source.id,
+                  UsageDay.key(at: .now) == day else { return }
+            report.preserveNewerQuotaReadings(from: previous.report)
+            let fresh = UsageSnapshot(sourceID: source.id, sourceName: source.name, day: day,
+                                      receivedAt: .now, report: report)
+            do {
+                try store.widgetReading.save(fresh)
+                if Self.widgetContentChanged(from: previous, to: fresh) {
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+            } catch {
+                return
+            }
+        }
+        pending = task
+        await task.value
+        pending = nil
+        return Self.cachedSnapshot()
+    }
+
+    private nonisolated static func widgetContentChanged(from previous: UsageSnapshot, to fresh: UsageSnapshot) -> Bool {
+        if previous.isStale(at: fresh.receivedAt) || previous.day != fresh.day { return true }
+        let old = previous.report
+        let new = fresh.report
+        if UsageTotals(old) != UsageTotals(new) || old.agents != new.agents { return true }
+        if !old.devices.elementsEqual(new.devices, by: { a, b in
+            a.id == b.id && a.name == b.name && a.tokens == b.tokens && a.unknownTokens == b.unknownTokens &&
+            a.costMicros == b.costMicros && a.unknownCost == b.unknownCost
+        }) { return true }
+        return !old.quotaAccounts.elementsEqual(new.quotaAccounts) { a, b in
+            a.id == b.id && a.observedAt == b.observedAt && a.todayUsage == b.todayUsage &&
+            (a.windows ?? []).elementsEqual(b.windows ?? []) {
+                $0.id == $1.id && $0.observedAt == $1.observedAt && $0.resetAt == $1.resetAt &&
+                $0.remainingPercent == $1.remainingPercent && $0.remainingAmount == $1.remainingAmount && $0.unit == $1.unit
+            }
+        }
+    }
+
+    private nonisolated static func fetch(client: DeviceClient, source: WidgetConnection, day: String) async -> UsageReport? {
+        await withTaskGroup(of: UsageReport?.self) { group in
+            group.addTask {
+                let range = UsageRange(from: day, to: day)
+                let batch = try? await client.reports(source: source.id, device: "", ranges: [range], plan: source.plan,
+                                                      quotaEstimates: true)
+                return batch?.reports?.first
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(12))
+                return nil
+            }
+            let report = await group.next() ?? nil
+            group.cancelAll()
+            return report
+        }
+    }
+}

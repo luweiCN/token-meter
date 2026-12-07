@@ -217,8 +217,10 @@ const allowedIpcChannels: Record<string, true> = {
   'settings:update': true,
   'window:setButtonsVisible': true,
   'windows:preferences': true,
+  'windows:previewTokenPlans': true,
   'windows:refresh': true,
   'windows:report': true,
+  'windows:saveActiveTokenPlan': true,
   'windows:savePreferences': true
 };
 
@@ -237,7 +239,7 @@ const allowedPreloadApiShape: Record<string, string[]> = {
   sessions: ['projects', 'query', 'trend'],
   settings: ['get', 'onOpenRequested', 'takeOpenRequest', 'update'],
   windowControls: ['setButtonsVisible'],
-  windows: ['preferences', 'refresh', 'report', 'savePreferences']
+  windows: ['preferences', 'previewTokenPlans', 'refresh', 'report', 'saveActiveTokenPlan', 'savePreferences']
 };
 
 function registerAndFindHandler(channel: string) {

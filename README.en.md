@@ -86,9 +86,13 @@ The same CLI collects OpenClaw and Hermes Agent usage on macOS, Windows and Linu
 
 ## Install
 
-Download the ZIP for your Mac from [GitHub Releases](https://github.com/luweiCN/token-meter/releases), extract it, and move TokenMeter into Applications. `arm64` is for Apple Silicon. See the [device and CLI guide](docs/device-sync.md) for CLI installation.
+See the [product task list](docs/roadmap.md) for client priorities and the [mobile implementation guide](docs/mobile/implementation.md) for the iPhone / iPad project and local build instructions.
 
-Building from source requires macOS 13+, Xcode with the macOS 15 SDK or later, Node.js LTS, and the Go toolchain specified in `go.mod`.
+Download available packages from [GitHub Releases](https://github.com/luweiCN/token-meter/releases). For releases with a DMG, open it and drag TokenMeter into Applications. Older ZIP packages can be extracted and installed there. Choose an asset matching your machine: `arm64` for Apple Silicon, `x64` for Intel, when available.
+
+Packaging currently uses an ad-hoc signature, not Apple notarization; Gatekeeper may block the first launch. See [distribution requirements](docs/distribution.md).
+
+To build from source, install macOS 13+, Xcode command line tools, Node.js LTS and the Go toolchain specified in go.mod:
 
 ```bash
 git clone https://github.com/luweiCN/token-meter.git

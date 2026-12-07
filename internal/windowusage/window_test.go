@@ -5,6 +5,57 @@ import (
 	"time"
 )
 
+func TestBasisKeepsBothWindowsEvenWithoutAnEstimate(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const duration = 5 * time.Hour
+	for _, test := range []struct {
+		name   string
+		cycles []int
+	}{
+		{"both recent cycles", []int{20, 12, 12}},
+		{"short windows", []int{10, 6, 6}},
+		{"empty recent windows", []int{6, 0, 0, 0}},
+		{"first observed window", []int{4}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var readings []Reading
+			var usage []Usage
+			for cycle, count := range test.cycles {
+				from := start.Add(time.Duration(cycle) * duration)
+				for i := 0; i <= count; i++ {
+					at := from.Add(time.Duration(i) * 10 * time.Minute)
+					readings = append(readings, percentReading("codex", "a", "h", "5h", "5 小时",
+						at, 5*float64(i), 100-5*float64(i), from.Add(duration), duration))
+					if i < count {
+						usage = append(usage, Usage{
+							Provider: "codex", Device: "a", AccountHash: "h", Start: at.Add(5 * time.Minute),
+							Tokens: 100_000, CostMicros: 1000,
+						})
+					}
+				}
+			}
+			window := openWindow(t, Project(start.Add(time.Duration(len(test.cycles))*duration-time.Minute),
+				readings, usage, usage), "codex", "5h")
+			basis := window.Basis
+			count := test.cycles[len(test.cycles)-1]
+			if basis == nil || len(basis.Current.Samples) != count || len(basis.Current.Readings) != count+1 {
+				t.Fatalf("missing current readings or samples: %+v", basis)
+			}
+			if (window.Valuation == nil) != (count == 0) {
+				t.Fatalf("current estimate did not match current measurement availability: %+v", window.Valuation)
+			}
+			if len(test.cycles) > 1 {
+				previous := test.cycles[len(test.cycles)-2]
+				if basis.Previous == nil || len(basis.Previous.Samples) != previous || len(basis.Previous.Readings) != previous+1 {
+					t.Fatalf("only the immediately preceding window belongs in the comparison: %+v", basis.Previous)
+				}
+			} else if basis.Previous != nil {
+				t.Fatalf("unobserved previous window: %+v", basis.Previous)
+			}
+		})
+	}
+}
+
 func TestResetExtrapolatesObservedDropNotTime(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	resetOld := now.Add(-30 * time.Minute)
@@ -214,8 +265,8 @@ func TestAntigravityPricesEachQuotaPoolWithItsOwnModels(t *testing.T) {
 		t.Errorf("unknown pool should not inherit another pool's costs: %+v", got)
 	}
 	thirdParty := openWindow(t, accounts, "antigravity", "3p-5h")
-	if len(thirdParty.RecentModels) != 1 || thirdParty.RecentModels[0].Model != "anthropic/claude-sonnet-5-5" ||
-		thirdParty.RecentModels[0].Mix != (TokenMix{Output: 100}) || thirdParty.Valuation == nil ||
+	if len(thirdParty.Models) != 1 || thirdParty.Models[0].Model != "claude-sonnet-5-5" ||
+		thirdParty.Models[0].RecentMix != (TokenMix{Output: 100}) || thirdParty.Valuation == nil ||
 		thirdParty.Valuation.FullCostMicros == nil ||
 		*thirdParty.Valuation.FullCostMicros != 60_000_000 {
 		t.Fatalf("Claude/GPT estimate and model mix must use its own pool, got %+v", thirdParty)
@@ -730,7 +781,7 @@ func TestAntigravityExactTenPointFloatDropOpensNewWindow(t *testing.T) {
 }
 
 func testSliceWorth(readings []Reading, usage []Usage) (median, mean *int64, n int) {
-	costs := costsInSamples(percentageSamples(readings, usage))
+	costs := costsInSamples(completePercentageSamples(percentageSamples(readings, usage)))
 	if costs.count == 0 {
 		return nil, nil, 0
 	}

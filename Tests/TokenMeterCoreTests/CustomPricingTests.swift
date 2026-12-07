@@ -277,7 +277,8 @@ final class CustomPricingTests: XCTestCase {
         event = try fixture.eventRow()
         XCTAssertEqual(event.source, "computed")
         XCTAssertEqual(event.costMicros, 200_000)
-        XCTAssertEqual(try fixture.appliedPricingCount(), 1)
+        let bundledModelCount = try CostCalculator.canonicalModels(from: PricingSnapshot.loadBundled()).count
+        XCTAssertEqual(try fixture.appliedPricingCount(), Int64(bundledModelCount + 1))
     }
 
     func testScannerReprojectsExistingEventsAndRollupsWhenOnlyContextTierChanges() async throws {

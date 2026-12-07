@@ -58,13 +58,13 @@ func TestSameBucketReadingsShareTheirUsageBeforeSlicing(t *testing.T) {
 	}
 }
 
-func TestEstimateFiltersOnlyExtremeDeviationsInACluster(t *testing.T) {
+func TestCreditEstimateFiltersOnlyExtremeDeviationsInACluster(t *testing.T) {
 	var samples []MeterSample
 	for _, cost := range []int64{390, 400, 400, 402, 410, 200, 1000} {
 		samples = append(samples, MeterSample{CostMicros: &cost, Tokens: pricedValue(10_000)})
 	}
-	value := estimateValue(5, 25, samples, true)
-	if *value.FullCostMicros != 8_000 || *value.CostMicros != 2_000 || *value.FullTokens != 200_000 {
+	value := estimateValue(5, 25, samples, false)
+	if *value.StepCostMicros != 400 || *value.CostMicros != 2_000 || *value.Tokens != 50_000 {
 		t.Fatalf("unexpected estimate: %+v", value)
 	}
 	for i, sample := range value.Samples {
@@ -76,19 +76,19 @@ func TestEstimateFiltersOnlyExtremeDeviationsInACluster(t *testing.T) {
 	for _, cost := range []int64{19, 28, 47, 51, 73} {
 		variable = append(variable, MeterSample{CostMicros: &cost})
 	}
-	for _, sample := range estimateValue(5, 25, variable, true).Samples {
+	for _, sample := range estimateValue(5, 25, variable, false).Samples {
 		if sample.CostExcluded {
 			t.Fatalf("excluded a sample within a variable series: %+v", sample)
 		}
 	}
 }
 
-func TestEstimateUsesRecentComparableCyclesAfterReset(t *testing.T) {
+func TestFreshWindowShowsTheThreeLatestCompletedCyclesWithoutEstimating(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 5 * time.Hour
 	var readings []Reading
 	var usage []Usage
-	for i, cost := range []int64{1000, 20, 40, 0} {
+	for i, cost := range []int64{8000, 1000, 20, 40, 0} {
 		first := start.Add(time.Duration(i) * period)
 		readings = append(readings, percentReading("codex", "a", "login", "5h", "5h", first, 0, 100, first.Add(period), period))
 		if cost != 0 {
@@ -96,11 +96,40 @@ func TestEstimateUsesRecentComparableCyclesAfterReset(t *testing.T) {
 			usage = append(usage, Usage{Provider: "codex", Device: "a", AccountHash: "login", Start: first.Add(5 * time.Minute), CostMicros: cost})
 		}
 	}
-	window := openWindow(t, Current(start.Add(16*time.Hour), readings, usage, usage), "codex", "5h")
-	value := window.Valuation
-	if value == nil || *window.RemainingPercent != 100 || *value.FullCostMicros != 600 || *value.CostMicros != 600 ||
-		len(value.Samples) != 2 || !value.Samples[0].Historical || !value.Samples[1].Historical {
-		t.Fatalf("recent historical samples did not price the refreshed window: %+v", value)
+	window := openWindow(t, Current(start.Add(21*time.Hour), readings, usage, usage), "codex", "5h")
+	if window.Valuation != nil || *window.RemainingPercent != 100 ||
+		window.Basis == nil || window.Basis.Previous == nil || len(window.Basis.Previous.Samples) != 1 ||
+		*window.Basis.Previous.Samples[0].CostMicros != 40 {
+		t.Fatalf("expected the previous window and no estimate: %+v", window)
+	}
+	earlier := window.Basis.Earlier
+	if len(earlier) != 2 {
+		t.Fatalf("expected two older summaries alongside the current and previous windows: %+v", earlier)
+	}
+	for i, cost := range []int64{20, 1000} {
+		from := start.Add(time.Duration(2-i) * period)
+		cycle := earlier[i]
+		if !cycle.From.Equal(from) || !cycle.Through.Equal(from.Add(10*time.Minute)) ||
+			len(cycle.Samples) != 1 || cycle.Samples[0].CostMicros == nil || *cycle.Samples[0].CostMicros != cost {
+			t.Fatalf("wrong historical window at %d: %+v", i, cycle)
+		}
+	}
+}
+
+func TestFirstPartialMovementCanEstimateFromItsObservedSpan(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0).UTC()
+	readings := []Reading{
+		percentReading("codex", "a", "h1", "7d", "7d", at, 0, 100, at.Add(7*24*time.Hour), 7*24*time.Hour),
+		percentReading("codex", "a", "h1", "7d", "7d", at.Add(10*time.Minute), 2, 98, at.Add(7*24*time.Hour), 7*24*time.Hour),
+	}
+	usage := []Usage{{Provider: "codex", Device: "a", AccountHash: "h1", Start: at.Add(5 * time.Minute), CostMicros: 1_000_000, Tokens: 600}}
+	window := openWindow(t, Current(at.Add(11*time.Minute), readings, usage, usage), "codex", "7d")
+	if v := window.Valuation; v == nil || v.Step != 2 || *v.FullCostMicros != 50_000_000 || *v.FullTokens != 30_000 {
+		t.Fatalf("the partial movement should extrapolate from its actual 2 points: %+v", v)
+	}
+	if len(window.Basis.Current.Readings) != 2 || len(window.Basis.Current.Samples) != 1 ||
+		window.Basis.Current.Readings[1].Remaining != 98 || window.Basis.Current.Samples[0].To != 2 {
+		t.Fatalf("partial movement missing from the basis: %+v", window.Basis)
 	}
 }
 
@@ -183,7 +212,7 @@ func appendCycleSlices(
 	}
 }
 
-func TestUpgradeCutsOffPriorProCyclesAndPersistsAcrossNextReset(t *testing.T) {
+func TestNewWindowUsesTheFirstObservationWithoutPreviousCycles(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 7 * 24 * time.Hour
 	var readings []Reading
@@ -192,12 +221,12 @@ func TestUpgradeCutsOffPriorProCyclesAndPersistsAcrossNextReset(t *testing.T) {
 	appendCycleSlices(&readings, &usage, "antigravity", "gemini-weekly", start, period, 10, 1_000_000, 1_000)
 	appendCycleSlices(&readings, &usage, "antigravity", "gemini-weekly", start.Add(period), period, 10, 1_000_000, 1_000)
 
-	// New Ultra cycle after upgrade: 1st slice ($10/5%) stays conservative on Pro.
+	// The first sample after the upgrade is valid even though its cost differs tenfold.
 	ultraStart := start.Add(2 * period)
 	appendCycleSlices(&readings, &usage, "antigravity", "gemini-weekly", ultraStart, period, 1, 10_000_000, 10_000)
 	oneSlice := openWindow(t, Current(ultraStart.Add(30*time.Minute), readings, usage, usage), "antigravity", "gemini-weekly")
-	if oneSlice.Valuation == nil || *oneSlice.Valuation.FullCostMicros != 20_000_000 {
-		t.Fatalf("single new slice should not discard prior cycles yet: %+v", oneSlice.Valuation)
+	if oneSlice.Valuation == nil || *oneSlice.Valuation.FullCostMicros != 200_000_000 || len(oneSlice.Valuation.Samples) != 1 {
+		t.Fatalf("the first new slice must determine the new window: %+v", oneSlice.Valuation)
 	}
 
 	// 2nd independent Ultra slice ($10/5%) immediately cuts off Pro history.
@@ -215,12 +244,12 @@ func TestUpgradeCutsOffPriorProCyclesAndPersistsAcrossNextReset(t *testing.T) {
 		}
 	}
 
-	// Next reset (0% used) must keep Ultra from the just-finished cycle, not snap back to Pro.
+	// Before the first movement, no previous cycle can supply the new estimate.
 	nextUltra := start.Add(3 * period)
 	readings = append(readings, percentReading("antigravity", "a", "h1", "gemini-weekly", "gemini-weekly", nextUltra, 0, 100, nextUltra.Add(period), period))
 	resetWin := openWindow(t, Current(nextUltra.Add(time.Minute), readings, usage, usage), "antigravity", "gemini-weekly")
-	if resetWin.Valuation == nil || *resetWin.Valuation.FullCostMicros != 200_000_000 || len(resetWin.Valuation.Samples) != 2 {
-		t.Fatalf("reset into next Ultra cycle snapped back to Pro: %+v", resetWin.Valuation)
+	if resetWin.Valuation != nil {
+		t.Fatalf("reset into a window without measured usage reused an old estimate: %+v", resetWin.Valuation)
 	}
 }
 
@@ -240,7 +269,7 @@ func TestDowngradeCutsOffPriorUltraCyclesAfterTwoObservations(t *testing.T) {
 	}
 }
 
-func TestSinglePollingJumpDoesNotTriggerRegimeShift(t *testing.T) {
+func TestSinglePollingJumpUsesCurrentUsageAndTwoRealReadings(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 7 * 24 * time.Hour
 	var readings []Reading
@@ -259,12 +288,13 @@ func TestSinglePollingJumpDoesNotTriggerRegimeShift(t *testing.T) {
 		Start: cur.Add(30 * time.Minute), CostMicros: 4_000_000, Tokens: 4_000,
 	})
 	window := openWindow(t, Current(cur.Add(2*time.Hour), readings, usage, usage), "codex", "7d")
-	if window.Valuation == nil || *window.Valuation.FullCostMicros != 200_000_000 {
-		t.Fatalf("single polling jump falsely triggered regime shift: %+v", window.Valuation)
+	if window.Valuation == nil || *window.Valuation.FullCostMicros != 20_000_000 ||
+		len(window.Basis.Current.Readings) != 2 || len(window.Basis.Current.Samples) != 4 {
+		t.Fatalf("expected a current-only estimate and two actual readings: %+v", window)
 	}
 }
 
-func TestMissingDeviceLowSlicesSelfHealWhenLocalUsageResumes(t *testing.T) {
+func TestCurrentWindowRetainsBothLowAndHighSlices(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 7 * 24 * time.Hour
 	var readings []Reading
@@ -281,28 +311,27 @@ func TestMissingDeviceLowSlicesSelfHealWhenLocalUsageResumes(t *testing.T) {
 		usage = append(usage, Usage{Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5", Start: at.Add(-5 * time.Minute), CostMicros: cost, Tokens: cost / 1_000})
 	}
 	window := openWindow(t, Current(cur.Add(time.Hour), readings, usage, usage), "codex", "7d")
-	if window.Valuation == nil || *window.Valuation.FullCostMicros != 200_000_000 {
-		t.Fatalf("temporary low slices failed to self-heal once normal local spend resumed: %+v", window.Valuation)
+	if window.Valuation == nil || *window.Valuation.FullCostMicros != 120_000_000 || len(window.Valuation.Samples) != 4 {
+		t.Fatalf("all four samples should contribute to the current median: %+v", window.Valuation)
 	}
 }
 
-func TestFiveIndependentObservationsGraduateOffMildlyChangedHistory(t *testing.T) {
+func TestMildChangeUsesCurrentRateIgnoringPreviousWindowSize(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 7 * 24 * time.Hour
 	var readings []Reading
 	var usage []Usage
 	appendCycleSlices(&readings, &usage, "codex", "7d", start, period, 10, 10_000_000, 10_000)
 	cur := start.Add(period)
-	// Mild 1.5x vendor increase (< 2x): 5 independent observations naturally retire the older cycle.
-	appendCycleSlices(&readings, &usage, "codex", "7d", cur, period, 5, 15_000_000, 15_000)
+	appendCycleSlices(&readings, &usage, "codex", "7d", cur, period, 1, 15_000_000, 15_000)
 
 	window := openWindow(t, Current(cur.Add(2*time.Hour), readings, usage, usage), "codex", "7d")
-	if window.Valuation == nil || *window.Valuation.FullCostMicros != 300_000_000 || len(window.Valuation.Samples) != 5 {
-		t.Fatalf("five independent observations did not graduate off older cycle: %+v", window.Valuation)
+	if window.Valuation == nil || *window.Valuation.FullCostMicros != 300_000_000 || len(window.Valuation.Samples) != 1 {
+		t.Fatalf("a one-segment 1.5x change should use the new window: %+v", window.Valuation)
 	}
 }
 
-func TestEmptyPreviousCycleFallsBackToEarlierValidCycle(t *testing.T) {
+func TestEmptyPreviousCycleDoesNotSkipBackToAnOlderCycle(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 5 * time.Hour
 	var readings []Reading
@@ -316,12 +345,13 @@ func TestEmptyPreviousCycleFallsBackToEarlierValidCycle(t *testing.T) {
 		percentReading("codex", "a", "h1", "5h", "5h", cur, 0, 100, cur.Add(period), period),
 	)
 	window := openWindow(t, Current(cur.Add(time.Minute), readings, usage, usage), "codex", "5h")
-	if window.Valuation == nil || *window.Valuation.FullCostMicros != 200_000_000 || len(window.Valuation.Samples) != 3 {
-		t.Fatalf("empty intermediate cycle broke fallback to earlier valid cycle: %+v", window.Valuation)
+	if window.Valuation != nil || window.Basis.Previous == nil || len(window.Basis.Previous.Samples) != 0 ||
+		window.Basis.Previous.Readings[0].At != mid {
+		t.Fatalf("expected the empty previous cycle to remain visible: %+v", window)
 	}
 }
 
-func TestModelSwitchWithStableCostDoesNotTriggerRegimeShift(t *testing.T) {
+func TestModelSwitchUsesNewTokenMixDespiteSameCost(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 7 * 24 * time.Hour
 	var readings []Reading
@@ -333,12 +363,13 @@ func TestModelSwitchWithStableCostDoesNotTriggerRegimeShift(t *testing.T) {
 	appendCycleSlices(&readings, &usage, "codex", "7d", cur, period, 2, 10_000_000, 5_000)
 
 	window := openWindow(t, Current(cur.Add(time.Hour), readings, usage, usage), "codex", "7d")
-	if window.Valuation == nil || *window.Valuation.FullCostMicros != 200_000_000 || len(window.Valuation.Samples) != 12 {
-		t.Fatalf("model switch with unchanged API cost should not drop prior cycle: %+v", window.Valuation)
+	if window.Valuation == nil || *window.Valuation.FullCostMicros != 200_000_000 ||
+		*window.Valuation.FullTokens != 100_000 || len(window.Valuation.Samples) != 2 {
+		t.Fatalf("new token mix did not determine the estimate: %+v", window.Valuation)
 	}
 }
 
-func TestMidCycleVendorQuotaCutAndPromoRecovery(t *testing.T) {
+func TestSameWindowKeepsItsSamplesThroughAFeeShift(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	period := 7 * 24 * time.Hour
 	reset := start.Add(period)
@@ -365,11 +396,12 @@ func TestMidCycleVendorQuotaCutAndPromoRecovery(t *testing.T) {
 	addStep(60, 3_000_000)
 
 	cutWin := openWindow(t, Current(start.Add(3*time.Hour), readings, usage, usage), "codex", "7d")
-	if cutWin.Valuation == nil || *cutWin.Valuation.FullCostMicros != 60_000_000 || len(cutWin.Valuation.Samples) != 3 {
-		t.Fatalf("mid-cycle vendor cut should trim prefix and jump glitch: %+v", cutWin.Valuation)
+	if cutWin.Valuation == nil || *cutWin.Valuation.FullCostMicros != 130_000_000 ||
+		len(cutWin.Valuation.Samples) != 12 || len(cutWin.Basis.Current.Readings) != 11 {
+		t.Fatalf("all observed segments and official readings should remain available: %+v", cutWin)
 	}
 
-	// Subcase B: temporary 2x promo shifts up after 3 observations, then recovers when normal rate returns.
+	// A brief change in observed cost leaves all samples in the same official window.
 	var pReadings []Reading
 	var pUsage []Usage
 	pReadings = append(pReadings, percentReading("codex", "a", "h1", "7d", "7d", start, 0, 100, reset, period))
@@ -388,13 +420,13 @@ func TestMidCycleVendorQuotaCutAndPromoRecovery(t *testing.T) {
 		addPromo(22_000_000)
 	}
 	promoWin := openWindow(t, Current(start.Add(3*time.Hour), pReadings, pUsage, pUsage), "codex", "7d")
-	if promoWin.Valuation == nil || *promoWin.Valuation.FullCostMicros != 440_000_000 || len(promoWin.Valuation.Samples) != 3 {
-		t.Fatalf("temporary 2x promo did not shift to new rate: %+v", promoWin.Valuation)
+	if promoWin.Valuation == nil || *promoWin.Valuation.FullCostMicros != 200_000_000 || len(promoWin.Valuation.Samples) != 9 {
+		t.Fatalf("the estimate should use the median of all nine samples: %+v", promoWin.Valuation)
 	}
 	addPromo(10_000_000)
 	addPromo(10_000_000)
 	recovered := openWindow(t, Current(start.Add(4*time.Hour), pReadings, pUsage, pUsage), "codex", "7d")
-	if recovered.Valuation == nil || *recovered.Valuation.FullCostMicros != 200_000_000 {
+	if recovered.Valuation == nil || *recovered.Valuation.FullCostMicros != 200_000_000 || len(recovered.Valuation.Samples) != 11 {
 		t.Fatalf("estimate did not recover after temporary promo ended: %+v", recovered.Valuation)
 	}
 }
@@ -459,32 +491,10 @@ func TestFiveValidObservationsStopLookbackEvenWithMostlyTokenOnly(t *testing.T) 
 	}
 }
 
-func TestTrailingRegimeShiftAcceptsValidThresholdWithoutWithinRegime(t *testing.T) {
+func TestCreditTrailingRegimeShiftAcceptsValidThresholdWithoutWithinRegime(t *testing.T) {
 	// Prefix [10, 10, 10], trailing [20, 100, 100, 10]: 3/4 >= 2x of 10, cut value 20 >= 2x of 10.
 	start := time.Unix(1_800_000_000, 0).UTC()
-	period := 7 * 24 * time.Hour
-	reset := start.Add(period)
 	costs := []int64{10_000_000, 10_000_000, 10_000_000, 20_000_000, 100_000_000, 100_000_000, 10_000_000}
-
-	// Percentage window test.
-	var readings []Reading
-	var usage []Usage
-	readings = append(readings, percentReading("codex", "a", "h1", "7d", "7d", start, 0, 100, reset, period))
-	for i, cost := range costs {
-		at := start.Add(time.Duration(i+1) * 10 * time.Minute)
-		used := float64((i + 1) * percentStep)
-		readings = append(readings, percentReading("codex", "a", "h1", "7d", "7d", at, used, 100-used, reset, period))
-		usage = append(usage, Usage{
-			Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5",
-			Start: at.Add(-5 * time.Minute), CostMicros: cost, Tokens: cost / 1_000,
-		})
-	}
-	window := openWindow(t, Current(start.Add(3*time.Hour), readings, usage, usage), "codex", "7d")
-	if window.Valuation == nil || len(window.Valuation.Samples) != 4 || *window.Valuation.StepCostMicros != 60_000_000 {
-		t.Fatalf("percentage trailing regime shift rejected valid cut: %+v", window.Valuation)
-	}
-
-	// Credit balance test.
 	var cReadings []Reading
 	var cUsage []Usage
 	cReadings = append(cReadings, Reading{
@@ -509,7 +519,7 @@ func TestTrailingRegimeShiftAcceptsValidThresholdWithoutWithinRegime(t *testing.
 	}
 }
 
-func TestLookbackCutoffFiltersSamplesOlderThan21DaysInKeptCycle(t *testing.T) {
+func TestPreviousWindowShowsOlderReadingsWithoutIncludingThemInTheEstimate(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	oldSampleStart := now.Add(-26 * 24 * time.Hour)
 	oldSampleEnd := oldSampleStart.Add(10 * time.Minute)
@@ -518,7 +528,7 @@ func TestLookbackCutoffFiltersSamplesOlderThan21DaysInKeptCycle(t *testing.T) {
 	oldReset := now.Add(-1 * time.Hour)
 	curReset := now.Add(29 * 24 * time.Hour)
 
-	// Old cycle has a 26-day-old sample ($10/5%) AND a recent zero-delta reading keeping the segment within 21d.
+	// The previous window's sample and quiet time are both part of its evidence.
 	readings := []Reading{
 		percentReading("codex", "a", "h1", "monthly", "月度", oldSampleStart, 0, 100, oldReset, 0),
 		percentReading("codex", "a", "h1", "monthly", "月度", oldSampleEnd, 5, 95, oldReset, 0),
@@ -532,7 +542,8 @@ func TestLookbackCutoffFiltersSamplesOlderThan21DaysInKeptCycle(t *testing.T) {
 		{Provider: "codex", Device: "a", AccountHash: "h1", Model: "gpt-5", Start: curStart.Add(15 * time.Minute), CostMicros: 12_000_000, Tokens: 12_000},
 	}
 	window := openWindow(t, Current(now, readings, usage, usage), "codex", "monthly")
-	if window.Valuation == nil || len(window.Valuation.Samples) != 1 || *window.Valuation.FullCostMicros != 240_000_000 {
-		t.Fatalf("26-day-old sample leaked into valuation via recent zero-delta reading: %+v", window.Valuation)
+	if window.Valuation == nil || len(window.Valuation.Samples) != 1 || *window.Valuation.FullCostMicros != 240_000_000 ||
+		window.Basis.Previous == nil || len(window.Basis.Previous.Samples) != 1 || len(window.Basis.Previous.Readings) != 3 {
+		t.Fatalf("previous measurements should be visible and the estimate should be current: %+v", window)
 	}
 }

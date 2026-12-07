@@ -370,7 +370,7 @@ function ProviderDetailPane({
                 <label htmlFor={nameId}>显示名</label>
                 {nameSaved && nameDraft === null
                   ? <p className="detail-note provider-saved" role="status">已保存</p>
-                  : <p className="detail-note">用于菜单栏与额度报告中的展示名称。</p>}
+                  : <p className="detail-note">用于菜单栏与额度页面中的展示名称。</p>}
               </div>
               <div className="detail-control">
                 <Input

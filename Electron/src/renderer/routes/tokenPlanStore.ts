@@ -16,6 +16,7 @@ export type TokenPlanChange =
   | { type: 'delete'; id: string };
 
 const providerScope = 'provider';
+const storagePrefix = 'tm-token-plans:';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -29,11 +30,13 @@ function isPlanEntry(value: unknown): value is TokenPlanEntry {
 
 function isPlan(value: unknown): value is TokenPlan {
   return isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string' &&
-    Array.isArray(value.entries) && value.entries.every(isPlanEntry);
+    Array.isArray(value.entries) && value.entries.every(isPlanEntry) &&
+    (value.referenceScopes === undefined ||
+      (isRecord(value.referenceScopes) && Object.values(value.referenceScopes).every((id) => typeof id === 'string')));
 }
 
 function storageKey(provider: string): string {
-  return `tm-token-plans:${provider}`;
+  return storagePrefix + provider;
 }
 
 function readCollections(provider: string): Record<string, TokenPlanCollection | undefined> {
@@ -78,6 +81,21 @@ function providerPlans(provider: string, collections: ReturnType<typeof readColl
 
 export function readTokenPlans(provider: string): ProviderTokenPlans {
   return providerPlans(provider, readCollections(provider));
+}
+
+export function readSavedTokenPlans(): Map<string, ProviderTokenPlans> {
+  const plans = new Map<string, ProviderTokenPlans>();
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(storagePrefix)) continue;
+      const provider = key.slice(storagePrefix.length);
+      plans.set(provider, readTokenPlans(provider));
+    }
+  } catch {
+    return plans;
+  }
+  return plans;
 }
 
 export function updateTokenPlans(provider: string, change: TokenPlanChange): ProviderTokenPlans {

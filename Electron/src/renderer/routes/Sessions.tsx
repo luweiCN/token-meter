@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import type { SessionItem, SessionProjectOption, SessionsFilter, SessionTrendResult, SubagentRow } from '../api.js';
 import { StackedTrendChart, type TrendSeriesDef } from '../charts/StackedTrendChart.js';
@@ -150,17 +150,17 @@ export function SessionCell({ session, showProject }: { session: SessionItem; sh
 /// 列表（项目/日期/搜索筛选 + Token/成本/开始排序）与详情（四统计卡 +
 /// 子代理模型分布 + 花费 Top5 + 子代理任务表）双视图，详情数据走已有的
 /// subagentBreakdown 下钻。只展示用量元数据，绝不展示提示词或回复正文。
-export function Sessions() {
+export function Sessions({ headerActions }: { headerActions?: ReactNode } = {}) {
   const [selected, setSelected] = useState<SessionItem | null>(null);
   if (selected) {
     return <SessionDetail session={selected} onBack={() => setSelected(null)} />;
   }
-  return <SessionList onOpen={setSelected} />;
+  return <SessionList onOpen={setSelected} headerActions={headerActions} />;
 }
 
 const PAGE_SIZE = 50;
 
-function SessionList({ onOpen }: { onOpen: (session: SessionItem) => void }) {
+function SessionList({ onOpen, headerActions }: { onOpen: (session: SessionItem) => void; headerActions?: ReactNode }) {
   const [projects, setProjects] = useState<SessionProjectOption[]>([]);
   const [projectIds, setProjectIds] = useState<number[]>([]);
   const [range, setRange] = useState<DateRange | null>(null);
@@ -240,6 +240,7 @@ function SessionList({ onOpen }: { onOpen: (session: SessionItem) => void }) {
           {projects.length} 个项目 · <b className="num">{total.toLocaleString()}</b> 个会话
         </span>
         <div className="spacer" />
+        {headerActions}
       </div>
 
       <div className="card sess-filter-card">

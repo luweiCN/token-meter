@@ -155,11 +155,18 @@ export function AppShell() {
         }, null)
       : null;
 
+  const libraryViews = (
+    <div className="seg" role="group" aria-label="会话和项目视图">
+      <button type="button" className={route === 'sessions' ? 'on' : ''} aria-pressed={route === 'sessions'} onClick={() => setRoute('sessions')}>会话</button>
+      <button type="button" className={route === 'projects' ? 'on' : ''} aria-pressed={route === 'projects'} onClick={() => setRoute('projects')}>项目</button>
+    </div>
+  );
+
   return (
     <Layout route={route} onRoute={setRoute} lastScanEpochMs={lastScanEpochMs} isScanning={isScanning}>
       {route === 'dashboard' && <Overview />}
-      {route === 'projects' && <Projects />}
-      {route === 'sessions' && <Sessions />}
+      {route === 'projects' && <Projects headerActions={libraryViews} />}
+      {route === 'sessions' && <Sessions headerActions={libraryViews} />}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
       {route === 'models' && <Models />}
       {route === 'providers' && <Providers onManageProviders={openProviderSettings} />}

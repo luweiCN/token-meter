@@ -27,7 +27,7 @@ SNAPSHOT_SCHEMA_VERSION = 2
 # 结果一致（test_transform_pricing.py 对账）。
 PROVIDER_PREFIXES = (
     "vertex_ai/", "bedrock/", "anthropic/", "openai/", "openai-codex/", "zai/",
-    "deepseek/", "gemini/", "meta/", "xai/",
+    "deepseek/", "gemini/", "meta/", "xai/", "minimax/",
     "omniroute/", "9router/", "cx/", "opencode-go/", "ocg/",
     "glm-cn/", "glm/", "antigravity/", "google-antigravity/", "zhipu-coding-plan/",
 )
@@ -227,6 +227,8 @@ def apply_overrides(models: dict, overrides: dict) -> dict:
     表达不了峰谷价，这类 override 无条件优先是刻意的。
     """
     for name, spec in overrides.items():
+        if "aliasOf" in spec:
+            continue
         entry = normalize_rate_card(name, spec)
         if spec.get("longContext") is not None:
             entry["longContext"] = normalize_context_tiers(name, spec["longContext"])
@@ -243,6 +245,16 @@ def apply_overrides(models: dict, overrides: dict) -> dict:
                 file=sys.stderr,
             )
         models[name] = entry
+    by_canonical = {}
+    for key in sorted(models):
+        by_canonical.setdefault(canonical(key), models[key])
+    for name, spec in overrides.items():
+        if "aliasOf" not in spec or canonical(name) in by_canonical:
+            continue
+        target = spec["aliasOf"]
+        if not isinstance(target, str) or canonical(target) not in by_canonical:
+            sys.exit(f"error: override {name} 指向不存在的定价键 {target}")
+        models[name] = by_canonical[canonical(target)]
     return models
 
 

@@ -1,22 +1,23 @@
 // 应用图标渲染：CoreGraphics 直绘 1024×1024 PNG（四角真透明）。
 // 不走 qlmanage——QuickLook 渲染 SVG 会把透明区填成白色（踩过）。
-//   swift scripts/render-icon.swift <输出.png>
+//   swift scripts/render-icon.swift <输出.png> [--ios]
 import AppKit
 
 let size = 1024
 let corner: CGFloat = 229   // macOS 图标标准圆角比例 ~22.4%
 
 guard CommandLine.arguments.count >= 2 else {
-    fputs("用法: swift render-icon.swift <输出.png>\n", stderr)
+    fputs("用法: swift render-icon.swift <输出.png> [--ios]\n", stderr)
     exit(1)
 }
 let outputPath = CommandLine.arguments[1]
+let isIOS = CommandLine.arguments.dropFirst(2).contains("--ios")
 
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 let ctx = CGContext(
     data: nil, width: size, height: size,
     bitsPerComponent: 8, bytesPerRow: 0, space: space,
-    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    bitmapInfo: (isIOS ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue
 )!
 
 // SVG 坐标（原点左上）→ CG（原点左下）：翻转 y。
@@ -33,12 +34,14 @@ func rgb(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
 }
 
 // 底板：满幅圆角矩形 + 纵向渐变（#03202f → #00111e）。
-let plate = CGPath(
-    roundedRect: CGRect(x: 0, y: 0, width: size, height: size),
-    cornerWidth: corner, cornerHeight: corner, transform: nil
-)
-ctx.addPath(plate)
-ctx.clip()
+if !isIOS {
+    let plate = CGPath(
+        roundedRect: CGRect(x: 0, y: 0, width: size, height: size),
+        cornerWidth: corner, cornerHeight: corner, transform: nil
+    )
+    ctx.addPath(plate)
+    ctx.clip()
+}
 let gradient = CGGradient(
     colorsSpace: space,
     colors: [rgb(0x03202F), rgb(0x00111E)] as CFArray,
@@ -78,4 +81,8 @@ try png.write(to: URL(fileURLWithPath: outputPath))
 // 自检：四角必须真透明（qlmanage 之坑的回归防线）。
 let probe = NSBitmapImageRep(cgImage: image)
 let cornerAlpha = probe.colorAt(x: 2, y: 2)?.alphaComponent ?? -1
-print("corner alpha: \(cornerAlpha) (期望 0)")
+let expectedAlpha: CGFloat = isIOS ? 1 : 0
+guard cornerAlpha == expectedAlpha else {
+    fputs("图标透明度不符合平台要求\n", stderr)
+    exit(1)
+}

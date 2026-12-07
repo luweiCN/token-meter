@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addCreditPicos, formatCredits, formatTokens, formatUsdMicros, setMoneyDisplay } from './format.js';
+import { addCreditPicos, formatCreditAmount, formatCredits, formatTokens, formatUsdMicros, setMoneyDisplay } from './format.js';
 
 describe('formatTokens', () => {
   it('uses K/M/B for aggregated (multi-day) values', () => {
@@ -11,11 +11,12 @@ describe('formatTokens', () => {
     expect(formatTokens(2_398_499_879)).toBe('2.40B');
   });
 
-  it('locks daily-scale values to the M unit so million-level changes stay visible', () => {
+  it('uses K for small daily totals and keeps large daily totals in M', () => {
     // 单日数字不升 B：2.4B 写成 2398.5M，每涨一百万都看得见（用户裁定）。
     expect(formatTokens(2_398_499_879, true)).toBe('2398.5M');
     expect(formatTokens(521_319_916, true)).toBe('521.32M');   // 未过 1B 时格式不变
     expect(formatTokens(3_400, true)).toBe('3.40K');
+    expect(formatTokens(335_963, true)).toBe('335.96K');
   });
 });
 
@@ -39,6 +40,15 @@ describe('Credits integer formatting', () => {
   it('formats picos without converting the Int64 value to an unsafe JS number', () => {
     expect(formatCredits('250000000000')).toBe('0.25 Credits');
     expect(formatCredits('12345678901234567')).toBe('12,345.68 Credits');
+    expect(formatCredits('12356789000000')).toBe('12.36 Credits');
+    expect(formatCredits('9000000000')).toBe('<0.01 Credits');
+  });
+
+  it('displays two decimals for balance text and small credit amounts consistently', () => {
+    expect(formatCreditAmount('9,007,199,254,740,993.235')).toBe('9,007,199,254,740,993.24');
+    expect(formatCreditAmount(0)).toBe('0');
+    expect(formatCreditAmount(-0.009)).toBe('>-0.01');
+    expect(formatCreditAmount(0.01)).toBe('0.01');
   });
 
   it('adds provider-grouped picos exactly beyond Number.MAX_SAFE_INTEGER', () => {

@@ -1,16 +1,18 @@
+import { ChevronRight } from 'lucide-react';
 import { Dialog } from 'radix-ui';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 
-import type { MeterSample, QuotaValuation, WindowAccount, WindowAmount, WindowView } from '../api.js';
+import type { MeterSample, QuotaValuation, QuotaWindowBasis, TokenPlanResult, WindowAccount, WindowAmount, WindowProviderPlan, WindowView } from '../api.js';
+import { QuotaTrendChart } from '../charts/QuotaTrendChart.js';
 import { DetailDialog } from '../components/DetailDialog.js';
 import { ProviderBrandMark } from '../components/ProviderBrandMark.js';
 import { Button, Pager } from '../components/ui.js';
-import { formatTokens, parseUtcTimestamp } from '../format.js';
+import { formatCreditAmount, formatTokens, parseUtcTimestamp } from '../format.js';
 import { quotaWindowLabel } from '../providers.js';
 import { QuotaMoney } from './QuotaMoney.js';
-import { PlanSummary, TokenEstimator } from './TokenEstimator.js';
-import { planPoolEntries, quotaPoolId, type TokenEstimatorScope, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool } from './tokenEstimate.js';
-import { readTokenPlans, updateTokenPlans, type TokenPlanChange } from './tokenPlanStore.js';
+import { PlanEditor, PlanSummary, QuotaPlanPicker } from './TokenEstimator.js';
+import { planInput, quotaPoolId, type TokenEstimatorScope, type TokenPlan, type TokenQuotaPool } from './tokenEstimate.js';
+import type { ProviderTokenPlans, TokenPlanChange } from './tokenPlanStore.js';
 
 interface QuotaWindow {
   window: WindowView;
@@ -23,8 +25,16 @@ interface QuotaPool {
   windows: QuotaWindow[];
 }
 
+interface QuotaPlanControls {
+  providerName: string;
+  scopes: readonly TokenEstimatorScope[];
+  saved: ProviderTokenPlans;
+  updating: boolean;
+  failed: boolean;
+  onChange: (change: TokenPlanChange) => boolean;
+}
+
 const decimalFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
-const smallCreditFormat = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 3 });
 const timestampFormat = new Intl.DateTimeFormat('zh-CN', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
@@ -46,13 +56,6 @@ export function hasReportableQuota(account: WindowAccount): boolean {
   return account.windows.length > 0 || (account.balances?.some(hasReportedAmount) ?? false);
 }
 
-function creditNumber(value: number, fractionDigits = 2) {
-  if (value !== 0 && Math.abs(value) < 10 ** -fractionDigits) return smallCreditFormat.format(value);
-  return fractionDigits === 2 ? decimalFormat.format(value) : value.toLocaleString('zh-CN', {
-    maximumFractionDigits: fractionDigits
-  });
-}
-
 function formatPercent(value: number) {
   if (value > 0 && value < 0.01) return '<0.01%';
   if (value < 100 && value > 99.99) return '>99.99%';
@@ -63,6 +66,14 @@ function dateLabel(value: string | undefined) {
   if (!value) return null;
   const time = parseUtcTimestamp(value);
   return Number.isFinite(time) ? timestampFormat.format(time) : null;
+}
+
+function readingRange(first: string | undefined, last: string | undefined) {
+  if (!first || !last) return null;
+  const start = parseUtcTimestamp(first);
+  const end = parseUtcTimestamp(last);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return start < end ? timestampFormat.formatRange(start, end) : timestampFormat.format(end);
 }
 
 function isIdentified(account: WindowAccount): boolean {
@@ -121,6 +132,7 @@ function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorSco
         scopes.set(id, {
           id,
           pool: pool.id,
+          poolLabel: pool.name || undefined,
           label: [identity, pool.name, item.label].filter(Boolean).join(' · '),
           budgetMicros: item.window.valuation?.fullCostMicros,
           models: item.window.plannerModels ?? [],
@@ -141,13 +153,7 @@ function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorSco
   return scopes;
 }
 
-export function ProviderQuotaCard({ provider, name, accounts }: {
-  provider: string;
-  name: string;
-  accounts: WindowAccount[];
-}) {
-  const titleId = useId();
-  const [saved, setSaved] = useState(() => readTokenPlans(provider));
+export function quotaProviderCard(provider: string, name: string, accounts: WindowAccount[], providerPlan?: WindowProviderPlan) {
   const identified = accounts.filter(isIdentified);
   const primary = identified.length > 0 ? identified : accounts;
   const confirmedWindows = provider === 'codex' && identified.length === 1 && identified[0].hash
@@ -159,18 +165,42 @@ export function ProviderQuotaCard({ provider, name, accounts }: {
       windows: account.windows.filter((window) => !hasNewerCodexReading(window, confirmedWindows))
     })).filter(hasReportableQuota)
     : [];
-  const headerIdentity = primary.length === 1 ? accountIdentity(primary[0]) : null;
-  const scopes = plannerScopes(primary);
-  const active = saved.plans.find((plan) => plan.id === saved.activeId);
-
-  function changePlans(change: TokenPlanChange): boolean {
-    try {
-      setSaved(updateTokenPlans(provider, change));
-      return true;
-    } catch {
-      return false;
-    }
+  const scopes = [...plannerScopes(primary).values()];
+  if (scopes.length === 0 && providerPlan?.models.length) {
+    scopes.push({ id: 'provider-models', label: '按模型计算', models: providerPlan.models, providerOnly: true });
   }
+  return { id: provider, name, primary, other, scopes, providerEstimate: providerPlan?.modelPlan };
+}
+
+export function ProviderQuotaCard({ quota, saved, onChange, reload }: {
+  quota: ReturnType<typeof quotaProviderCard>;
+  saved: ProviderTokenPlans;
+  onChange: (change: TokenPlanChange) => boolean;
+  reload: () => Promise<void>;
+}) {
+  const { id: provider, name, primary, other, scopes, providerEstimate } = quota;
+  const titleId = useId();
+  const [publication, setPublication] = useState<{ plan?: TokenPlan; failed?: boolean }>();
+  const active = saved.plans.find((plan) => plan.id === saved.activeId);
+  const headerIdentity = primary.length === 1 ? accountIdentity(primary[0]) : null;
+  const updating = publication?.plan !== active;
+  const failed = !updating && Boolean(publication?.failed);
+  const controls: QuotaPlanControls = { providerName: name, scopes, saved, updating, failed, onChange };
+
+  useEffect(() => {
+    let obsolete = false;
+    const published = active ? { id: active.id, name: active.name, entries: active.entries.map(planInput) } : null;
+    window.tokenMeter.windows.saveActiveTokenPlan(provider, published).then(async (changed) => {
+      if (obsolete) return;
+      if (changed || active) await reload();
+      if (!obsolete) setPublication({ plan: active });
+    }).catch(() => {
+      if (!obsolete) setPublication({ plan: active, failed: true });
+    });
+    return () => { obsolete = true; };
+  }, [active, provider, reload]);
+
+  if (primary.length === 0 && saved.plans.length === 0) return null;
 
   return (
     <article className="quota-provider" data-provider={provider} aria-labelledby={titleId}>
@@ -180,11 +210,14 @@ export function ProviderQuotaCard({ provider, name, accounts }: {
           <h2 id={titleId}>{name}</h2>
           {headerIdentity ? <p className="quota-identity">{headerIdentity}</p> : null}
         </div>
-        <TokenEstimator providerName={name} scopes={[...scopes.values()]} saved={saved} onChange={changePlans} />
+        {primary.length === 0 && saved.plans.length > 0 ? (
+          <QuotaEstimateDetails title={name} plan={selectedEstimate(providerEstimate, controls)} controls={controls} providerOnly />
+        ) : null}
       </header>
+      {failed ? <p className="token-estimator-error" role="status">无法应用方案。重新打开额度页面可重试。</p> : null}
       {primary.map((entry) => (
         <QuotaAccount account={entry} providerName={name} identity={headerIdentity ? null : accountIdentity(entry)}
-          scopes={scopes} plan={active}
+          controls={controls}
           key={entry.hash || entry.label} />
       ))}
       {other.length ? (
@@ -205,15 +238,24 @@ function accountIdentity(account: WindowAccount): string | null {
   return account.label && account.label !== '未指定' ? account.label : null;
 }
 
-function QuotaAccount({ account, providerName, identity, scopes, plan }: {
+function selectedEstimate(estimate?: TokenPlanResult, controls?: QuotaPlanControls): TokenPlanResult | undefined {
+  return controls && !controls.updating && !controls.failed && estimate?.id === controls.saved.activeId ? estimate : undefined;
+}
+
+function planTokensForBudget(plan: TokenPlanResult, budget?: number): number | undefined {
+  if (budget === undefined || plan.totalTokens === undefined || !plan.totalCostMicros) return;
+  const tokens = Math.floor(plan.totalTokens * (budget / plan.totalCostMicros));
+  return Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : undefined;
+}
+
+function QuotaAccount({ account, providerName, identity, controls }: {
   account: WindowAccount;
   providerName: string;
   identity?: string | null;
-  scopes?: ReadonlyMap<string, TokenEstimatorScope>;
-  plan?: TokenPlan;
+  controls?: QuotaPlanControls;
 }) {
   const pools = quotaPools(account.provider, account.windows);
-  const planFor = (scope: TokenEstimatorScope | undefined) => scope && plan ? planPoolEntries(plan.entries, scope.pool) : [];
+  const title = [providerName, identity].filter(Boolean).join(' · ');
 
   return (
     <div className="quota-account">
@@ -222,42 +264,48 @@ function QuotaAccount({ account, providerName, identity, scopes, plan }: {
         <div className="quota-pool" key={pool.name}>
           {pool.name ? <h3>{pool.name}</h3> : null}
           <div className="quota-windows">
-            {pool.windows.map((item) => {
-              const scope = scopes?.get(plannerScopeId(account, 'window', item.window.id));
-              return <WindowValue key={item.window.id} {...item} scope={scope} entries={planFor(scope)}
-                poolName={pool.name} providerName={providerName} provider={account.provider} />;
-            })}
+            {pool.windows.map((item) => <WindowValue key={item.window.id} {...item} controls={controls}
+              poolName={pool.name} accountTitle={title} provider={account.provider} />)}
           </div>
         </div>
       ))}
       {account.balances?.map((balance, index) => {
         if (!hasReportedAmount(balance)) return null;
-        const scope = scopes?.get(plannerScopeId(account, 'credits', index));
         return <AccountAmount key={`${balance.label}:${balance.unit ?? ''}:${index}`} balance={balance}
-          provider={account.provider} providerName={providerName} scope={scope} entries={planFor(scope)} />;
+          provider={account.provider} accountTitle={title} controls={controls} />;
       })}
     </div>
   );
 }
 
-function WindowValue({ window, label, poolName, providerName, provider, scope, entries }: QuotaWindow & {
+function WindowValue({ window, label, poolName, accountTitle, provider, controls }: QuotaWindow & {
   poolName: string;
-  providerName: string;
+  accountTitle: string;
   provider: string;
-  scope?: TokenEstimatorScope;
-  entries: readonly TokenPlanEntry[];
+  controls?: QuotaPlanControls;
 }) {
   const remaining = remainingPercent(window);
   const reset = dateLabel(window.resetAt);
   const expired = Boolean(window.resetAt && parseUtcTimestamp(window.resetAt) <= Date.now());
-  const valuation = window.valuation;
+  const valuation = expired ? undefined : window.valuation;
+  const currentPlan = expired ? undefined : selectedEstimate(window.modelPlan, controls);
   const headingId = useId();
   const Heading = poolName ? 'h4' : 'h3';
 
-  const hasRemainEstimate = remaining !== 0 && !expired && (valuation?.costMicros !== undefined || valuation?.tokens !== undefined);
-  const fullTokens = entries.length ? undefined : valuation?.fullTokens;
+  const remainingCost = remaining === 0 ? undefined : valuation?.costMicros;
+  const remainingTokens = remaining === 0 || controls?.updating ? undefined
+    : currentPlan ? planTokensForBudget(currentPlan, remainingCost) : valuation?.tokens;
+  const hasRemainEstimate = remainingCost !== undefined || remainingTokens !== undefined;
+  const fullTokens = currentPlan || controls?.updating ? undefined : valuation?.fullTokens;
   const hasFullEstimate = valuation?.fullCostMicros !== undefined || fullTokens !== undefined;
   const hasAnyEstimate = hasRemainEstimate || hasFullEstimate;
+  const hasDetails = hasAnyEstimate || window.valuation || window.basis || Boolean(controls?.saved.plans.length);
+  const summary = hasAnyEstimate ? (
+    <div className="quota-estimate-grid">
+      {hasRemainEstimate ? <EstimateTile kind="remaining" label="当前可用" cost={remainingCost} tokens={remainingTokens} /> : null}
+      {hasFullEstimate ? <EstimateTile kind="full" label="整窗估算" cost={valuation?.fullCostMicros} tokens={fullTokens} /> : null}
+    </div>
+  ) : null;
 
   return (
     <section className="quota-window" aria-labelledby={headingId}>
@@ -265,32 +313,35 @@ function WindowValue({ window, label, poolName, providerName, provider, scope, e
         <Heading id={headingId} className="quota-window-tag">{label}</Heading>
         {reset && !expired ? <span className="quota-meta">{reset} 重置</span> : null}
         {expired && window.readingAt ? <span className="quota-meta">{dateLabel(window.readingAt)} 读数</span> : null}
-        {valuation ? (
-          <EstimateBasis valuation={valuation} title={[providerName, poolName, label].filter(Boolean).join(' · ')}
+        {hasDetails ? (
+          <QuotaEstimateDetails valuation={window.basis ? valuation : window.valuation} basis={window.basis}
+            title={[accountTitle, poolName, label].filter(Boolean).join(' · ')} plan={currentPlan} summary={summary} controls={controls}
             shared={provider === 'grok' && window.id === 'grok-7d'} />
-        ) : null}
+        ) : !expired ? <span className="quota-meta quota-estimate-pending">等待用量样本</span> : null}
       </header>
-      <div className="quota-reading" data-empty={!hasAnyEstimate || undefined}>
-        <div className="quota-gauge" data-low={remaining !== undefined && remaining < 20}>
-          {remaining !== undefined ? (
-            <>
-              <div className="quota-gauge-value"><span>剩余</span><strong>{formatPercent(remaining)}</strong></div>
-              <span className="quota-track" aria-hidden="true"><span style={{ inlineSize: `${remaining}%` }} /></span>
-            </>
-          ) : <span className="quota-meta">余量未上报</span>}
-        </div>
-        {hasRemainEstimate ? (
-          <EstimateTile kind="remaining" label="当前可用" cost={valuation?.costMicros} tokens={valuation?.tokens} />
-        ) : null}
-        {hasFullEstimate ? (
-          <EstimateTile kind="full" label="整窗估算" cost={valuation?.fullCostMicros} tokens={fullTokens} />
-        ) : null}
-        {!hasAnyEstimate && !entries.length && !expired ? (
-          <div className="quota-estimate-empty">等待用量样本</div>
-        ) : null}
+      <div className="quota-gauge" data-low={remaining !== undefined && remaining < 20}>
+        {remaining !== undefined ? (
+          <>
+            <div className="quota-gauge-value">
+              <span className="quota-meta">剩余</span>
+              <strong>{formatPercent(remaining)}</strong>
+              <CardMoneyEstimate micros={remainingCost} />
+            </div>
+            <span className="quota-track" aria-hidden="true"><span style={{ inlineSize: `${remaining}%` }} /></span>
+          </>
+        ) : <span className="quota-meta">余量未上报</span>}
       </div>
-      {scope && entries.length ? <PlanSummary entries={entries} scope={scope} /> : null}
     </section>
+  );
+}
+
+function CardMoneyEstimate({ micros }: { micros: number | undefined }) {
+  if (micros === undefined) return null;
+  return (
+    <span className="quota-card-estimate">
+      <QuotaMoney micros={micros} approximate />
+      <small>API 等值</small>
+    </span>
   );
 }
 
@@ -304,22 +355,20 @@ function EstimateTile({ kind, label, cost, tokens }: {
   return (
     <dl className="quota-estimate-tile" data-kind={kind}>
       <dt>{label}</dt>
-      {cost !== undefined ? (
-        <dd className="quota-estimate-money"><QuotaMoney micros={cost} approximate /><span>API</span></dd>
-      ) : null}
+      {cost !== undefined ? <dd className="quota-estimate-money"><QuotaMoney micros={cost} approximate /><span>API 等值</span></dd> : null}
       {tokens !== undefined ? (
         <dd className="quota-estimate-tokens">{cost === undefined ? '约 ' : ''}{formatTokens(tokens)} <span>Token</span></dd>
       ) : null}
+      {cost === undefined ? <dd className="quota-meta">费用样本不足</dd> : null}
     </dl>
   );
 }
 
-function AccountAmount({ balance, provider, providerName, scope, entries }: {
+function AccountAmount({ balance, provider, accountTitle, controls }: {
   balance: WindowAmount;
   provider: string;
-  providerName: string;
-  scope?: TokenEstimatorScope;
-  entries: readonly TokenPlanEntry[];
+  accountTitle: string;
+  controls?: QuotaPlanControls;
 }) {
   if (!isCreditAmount(provider, balance)) {
     return (
@@ -333,41 +382,124 @@ function AccountAmount({ balance, provider, providerName, scope, entries }: {
   }
 
   const unit = balance.unit || 'Credits';
-  const value = numericAmount(balance.amount);
-  const amount = Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER ? creditNumber(value) : balance.amount;
+  const amount = formatCreditAmount(balance.amount);
   const valuation = balance.valuation;
+  const plan = selectedEstimate(balance.modelPlan, controls);
   return (
     <section className="quota-credit" aria-label="积分">
       <header className="quota-window-head">
         <h3 className="quota-window-tag">积分</h3>
         <span className="quota-credit-count" title={`${balance.amount} ${unit}`}>{amount} {unit}</span>
-        {valuation ? <EstimateBasis valuation={valuation} title={`${providerName} · 积分`} unit={unit} /> : null}
+        <CardMoneyEstimate micros={valuation?.costMicros} />
+        {valuation || controls?.saved.plans.length ? (
+          <QuotaEstimateDetails valuation={valuation} title={`${accountTitle} · 积分`} unit={unit} plan={plan} controls={controls}
+            summary={valuation ? <EstimateTile kind="credits" label="积分折合" cost={valuation.costMicros}
+              tokens={plan || controls?.updating ? undefined : valuation.tokens} /> : null} />
+        ) : null}
       </header>
-      <EstimateTile kind="credits" label="积分折合" cost={valuation?.costMicros} tokens={entries.length ? undefined : valuation?.tokens} />
-      {scope && entries.length ? <PlanSummary entries={entries} scope={scope} credits /> : null}
     </section>
   );
 }
 
-function EstimateBasis({ valuation, title, unit, shared }: {
-  valuation: QuotaValuation;
+function QuotaEstimateDetails({ valuation, basis, title, unit, shared, plan, providerOnly, summary, controls }: {
+  valuation?: QuotaValuation;
+  basis?: QuotaWindowBasis;
   title: string;
   unit?: string;
   shared?: boolean;
+  plan?: TokenPlanResult;
+  providerOnly?: boolean;
+  summary?: ReactNode;
+  controls?: QuotaPlanControls;
 }) {
+  const [editing, setEditing] = useState<TokenPlan>();
+  const label = providerOnly ? '方案预估' : '额度预估';
+  const overview = (
+    <>
+      {summary}
+      {plan ? <PlanSummary estimate={plan} providerOnly={providerOnly} /> : null}
+      {controls?.updating ? <p className="quota-meta" role="status">正在更新方案预估…</p> : null}
+      {controls?.failed ? <p className="quota-meta" role="status">无法应用方案。重新打开额度页面可重试。</p> : null}
+      {!summary && !plan && !basis && !valuation && !controls?.updating && !controls?.failed
+        ? <p className="quota-meta">{controls?.saved.activeId ? '暂无此方案的预估' : '暂无预估结果'}</p> : null}
+      {basis || valuation ? <h3 className="quota-estimate-heading">估算依据</h3> : null}
+    </>
+  );
   return (
-    <Dialog.Root>
+    <Dialog.Root onOpenChange={(open) => { if (!open) setEditing(undefined); }}>
       <Dialog.Trigger asChild>
-        <Button className="quota-basis-button" aria-label={`查看 ${title} 的估算依据`}>估算依据</Button>
+        <Button className="quota-estimate-button" aria-label={`查看 ${title} 的${label}`}>
+          {label}<ChevronRight size={14} aria-hidden="true" />
+        </Button>
       </Dialog.Trigger>
-      <DetailDialog title={title + ' · 估算依据'} wide className="quota-evidence-dialog">
-        <EvidenceBody valuation={valuation} unit={unit} shared={shared} />
+      <DetailDialog title={editing && controls ? controls.providerName + ' · 编辑 Token 方案' : title + ' · ' + label} wide
+        className={editing ? 'token-estimator-dialog' : 'quota-evidence-dialog'} preventOutsideClose={Boolean(editing)}
+        back={editing ? { label: '返回额度预估', onClick: () => setEditing(undefined) } : undefined}>
+        {editing && controls ? (
+          <PlanEditor scopes={controls.scopes} plan={editing} onChange={controls.onChange} onDone={() => setEditing(undefined)} />
+        ) : (
+          <>
+            {controls && controls.saved.plans.length > 0 ? (
+              <QuotaPlanPicker saved={controls.saved} onChange={controls.onChange} onEdit={setEditing}
+                canEdit={controls.scopes.length > 0} />
+            ) : null}
+            {valuation && !basis ? <EvidenceBody valuation={valuation} unit={unit} shared={shared}>{overview}</EvidenceBody> : (
+              <div className="quota-evidence">
+                {overview}
+                {basis ? <WindowBasisBody basis={basis} valuation={valuation} shared={shared} /> : null}
+              </div>
+            )}
+          </>
+        )}
       </DetailDialog>
     </Dialog.Root>
   );
 }
 
-function EvidenceBody({ valuation, unit, shared }: { valuation: QuotaValuation; unit?: string; shared?: boolean }) {
+function WindowBasisBody({ basis, valuation, shared }: { basis: QuotaWindowBasis; valuation?: QuotaValuation; shared?: boolean }) {
+  const cycles = [{ label: '本窗口', cycle: basis.current }, { label: '上个窗口', cycle: basis.previous }];
+  const maxCost = cycles.reduce((max, { cycle }) => (
+    (cycle?.samples ?? []).reduce((peak, sample) => Math.max(peak, sample.costMicros ?? 0), max)
+  ), 1);
+  return (
+    <>
+      <QuotaTrendChart basis={basis} />
+      {valuation ? (
+        <div className="quota-evidence-summary">
+          <div className="quota-evidence-typical">
+            <span>{valuation.step < 5 ? '初步估算' : '每段中位数'} · {decimalFormat.format(valuation.step)} 个百分点</span>
+            {valuation.stepCostMicros !== undefined ? <strong><QuotaMoney micros={valuation.stepCostMicros} /> <small>API</small></strong> : null}
+            {valuation.stepTokens !== undefined ? <strong>{formatTokens(valuation.stepTokens)} <small>Token</small></strong> : null}
+          </div>
+          {shared ? <p>周额度在 Grok 产品间共享。估算采用匹配到的 Build 用量。</p> : null}
+        </div>
+      ) : null}
+      {cycles.map(({ label, cycle }) => {
+        const samples = cycle?.samples ?? [];
+        const dates = readingRange(cycle?.readings[0]?.at, cycle?.readings.at(-1)?.at);
+        return (
+          <section className="quota-basis-cycle" aria-label={label} key={label}>
+            <header className="quota-basis-cycle-heading">
+              <h3 className="quota-evidence-list-heading">{label}</h3>
+              {dates ? <span className="quota-meta">{dates}</span> : null}
+            </header>
+            {samples.length > 0 ? <ul className="quota-samples" aria-label="已用额度分段">
+              {samples.map(sample => <EvidenceSample key={`${sample.fromAt ?? ''}:${sample.toAt ?? ''}:${sample.from}:${sample.to}`}
+                sample={sample} maxCost={maxCost} />)}
+            </ul> : <p className="quota-meta">{cycle ? '暂无额度消耗分段' : '暂无上个窗口读数'}</p>}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+function EvidenceBody({ valuation, unit, shared, children }: {
+  valuation: QuotaValuation;
+  unit?: string;
+  shared?: boolean;
+  children: ReactNode;
+}) {
   const [requestedPage, setPage] = useState(1);
   const { samples, step, stepCostMicros, stepTokens } = valuation;
   const pageSize = 5;
@@ -379,11 +511,12 @@ function EvidenceBody({ valuation, unit, shared }: { valuation: QuotaValuation; 
   const marked = samples.filter((sample) => sample.costExcluded || sample.tokenExcluded).length;
   const history = samples.some((sample) => sample.historical);
   const maxCost = samples.reduce((max, sample) => Math.max(max, sample.costMicros ?? 0), 1);
-  const stepLabel = unit ? `${creditNumber(step)} ${unit}` : `${step} 个百分点`;
+  const stepLabel = unit ? `${formatCreditAmount(step)} ${unit}` : `${step} 个百分点`;
 
   return (
     <>
       <div className="quota-evidence" key={page}>
+        {children}
         <div className="quota-evidence-summary">
           <div className="quota-evidence-badges">
             <span>每段 {stepLabel}</span>
@@ -411,7 +544,7 @@ function EvidenceBody({ valuation, unit, shared }: { valuation: QuotaValuation; 
           <h3 className="quota-evidence-list-heading">{unit ? '积分扣减' : '已用额度分段'}</h3>
           <ul className="quota-samples" aria-label="估算分段">
             {samples.slice(first, first + pageSize).map((sample, index) => (
-              <EvidenceSample key={`${sample.fromAt ?? ''}:${sample.from}:${first + index}`} sample={sample} step={step}
+              <EvidenceSample key={`${sample.fromAt ?? ''}:${sample.from}:${first + index}`} sample={sample}
                 maxCost={maxCost} unit={unit} />
             ))}
           </ul>
@@ -427,9 +560,8 @@ function EvidenceBody({ valuation, unit, shared }: { valuation: QuotaValuation; 
   );
 }
 
-function EvidenceSample({ sample, step, maxCost, unit }: {
+function EvidenceSample({ sample, maxCost, unit }: {
   sample: MeterSample;
-  step: number;
   maxCost: number;
   unit?: string;
 }) {
@@ -438,9 +570,8 @@ function EvidenceSample({ sample, step, maxCost, unit }: {
   const dates = Number.isFinite(end)
     ? (start < end ? timestampFormat.formatRange(start, end) : timestampFormat.format(end))
     : null;
-  const decimals = Math.min(12, Math.max(2, Math.ceil(-Math.log10(step))));
   const range = unit
-    ? `${creditNumber(sample.from, decimals)} → ${creditNumber(sample.to, decimals)} ${unit}`
+    ? `${formatCreditAmount(sample.from)} → ${formatCreditAmount(sample.to)} ${unit}`
     : `${formatPercent(sample.from)} → ${formatPercent(sample.to)}`;
 
   return (

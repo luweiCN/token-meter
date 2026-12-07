@@ -40,6 +40,9 @@ func RemoteID(cs tls.ConnectionState) string {
 	}
 	return hex.EncodeToString(pub)
 }
+
+var ErrUnexpectedPeer = errors.New("untrusted server key")
+
 func TLSConfig(key ed25519.PrivateKey, expected string, authorize func(string) error) (*tls.Config, error) {
 	if expected == "" && authorize == nil || expected != "" && !ValidID(expected) {
 		return nil, errors.New("missing device authentication policy")
@@ -62,7 +65,7 @@ func TLSConfig(key ed25519.PrivateKey, expected string, authorize func(string) e
 		}
 		if expected != "" {
 			if id != expected {
-				return errors.New("untrusted server key")
+				return ErrUnexpectedPeer
 			}
 			return nil
 		}

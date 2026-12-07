@@ -27,6 +27,7 @@ type sample struct {
 	clawTurn, clawResponse   string
 	clawRank                 int
 	clawComplete, sourceCost bool
+	conversation, project    string
 }
 type emitSample func(sample) error
 
@@ -191,6 +192,7 @@ func (c catalog) clawRecord(raw []byte, session *string, emit emitSample, repair
 	if err != nil {
 		return err
 	}
+	x.conversation = *session
 	if turn := clawMirrorTurn(m.IdempotencyKey); turn != "" {
 		x.clawTurn, x.clawRank = turn, clawMirror
 	}
@@ -293,9 +295,20 @@ func (c catalog) clawFile(path string, emit emitSample, repair *checkpointIDRepa
 	}
 	blob := "NULL"
 	if cols["event_zstd"] {
-		blob = "event_zstd"
+		blob = "t.event_zstd"
 	}
-	rows, e := tx.Query("SELECT session_id,event_json," + blob + " FROM transcript_events ORDER BY session_id,seq")
+	where := ""
+	cold, e := columns(tx, "session_transcript_cold_archives")
+	if e != nil {
+		return e
+	}
+	if cold["last_seq"] {
+		// Cold storage retains the transcript index with NULL payloads. The
+		// archive below supplies the original events and verifies their checksum.
+		where = " WHERE t.event_json IS NOT NULL OR " + blob + ` IS NOT NULL OR NOT EXISTS (
+			SELECT 1 FROM session_transcript_cold_archives a WHERE a.session_id=t.session_id AND a.last_seq>=t.seq)`
+	}
+	rows, e := tx.Query("SELECT t.session_id,t.event_json," + blob + " FROM transcript_events t" + where + " ORDER BY t.session_id,t.seq")
 	if e != nil {
 		return e
 	}

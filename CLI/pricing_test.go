@@ -39,6 +39,30 @@ func TestOfficialPriceKeysMatchUsageModels(t *testing.T) {
 	}
 }
 
+func TestAntigravityClaudeEffortUsesBasePrice(t *testing.T) {
+	c, err := decodeCatalog([]byte(`{"schemaVersion":2,"models":{
+		"anthropic/claude-sonnet-5-5":{"inputPerMTok":2,"outputPerMTok":10,"cacheReadPerMTok":0.2,"cacheWrite5mPerMTok":2.5},
+		"claude-opus-5-5":{"inputPerMTok":4,"outputPerMTok":20},
+		"mistral":{"inputPerMTok":1,"outputPerMTok":5}
+	}}`))
+	check(t, err)
+	counts := Counts{Input: 1000, Output: 500, CacheRead: 1000, CacheWrite: 100}
+	for _, model := range []string{
+		"claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "agy/claude-sonnet-5-5-high",
+		"agy/claude-sonnet-5-5-tiered-medium", "antigravity/claude-sonnet-5-5-max",
+	} {
+		if cost, ok := c.estimate(model, time.Now(), counts); !ok || cost != 7450 {
+			t.Errorf("%s: got %d (%v), want 7450", model, cost, ok)
+		}
+	}
+	if cost, ok := c.estimate("agy/claude-opus-5-5-low", time.Now(), Counts{Input: 1000}); !ok || cost != 4000 {
+		t.Errorf("Claude Opus effort: got %d (%v), want 4000", cost, ok)
+	}
+	if _, ok := c.estimate("mistral-medium", time.Now(), Counts{Input: 1000}); ok {
+		t.Fatal("treated a different model as a reasoning setting")
+	}
+}
+
 func TestPricingRefreshRetainsCacheUntilSnapshotVerified(t *testing.T) {
 	home := t.TempDir()
 	path := pricingCachePath(home)

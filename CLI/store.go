@@ -100,15 +100,16 @@ type Quota struct {
 	BalanceUnit string   `json:"balanceUnit,omitempty"`
 }
 type Snapshot struct {
-	Protocol       int      `json:"protocol"`
-	Origin         string   `json:"origin"`
-	Name           string   `json:"name"`
-	OS             string   `json:"os"`
-	Revision       int64    `json:"revision"`
-	Observed       int64    `json:"observed"`
-	Buckets        []Bucket `json:"buckets"`
-	Quotas         []Quota  `json:"quotas"`
-	PartialSources int      `json:"partialSources,omitempty"`
+	Protocol       int              `json:"protocol"`
+	Origin         string           `json:"origin"`
+	Name           string           `json:"name"`
+	OS             string           `json:"os"`
+	Revision       int64            `json:"revision"`
+	Observed       int64            `json:"observed"`
+	Buckets        []Bucket         `json:"buckets"`
+	Quotas         []Quota          `json:"quotas"`
+	PartialSources int              `json:"partialSources,omitempty"`
+	Activity       []DeviceActivity `json:"activity,omitempty"`
 }
 type Envelope struct {
 	Data      json.RawMessage `json:"data"`
@@ -268,6 +269,17 @@ func verify(env Envelope) (Snapshot, error) {
 			return snap, errors.New("device totals exceed supported range")
 		}
 	}
+	if len(snap.Activity) > 3 {
+		return snap, errors.New("invalid number of device activity ranges")
+	}
+	activityRanges := map[[2]string]bool{}
+	for _, activity := range snap.Activity {
+		key := [2]string{activity.From, activity.To}
+		if !activity.valid() || activityRanges[key] {
+			return snap, errors.New("invalid device activity")
+		}
+		activityRanges[key] = true
+	}
 	for _, quota := range snap.Quotas {
 		if !replicaText(quota.Provider) || !replicaText(quota.Account) || !(quota.Balance == "unlimited" || optionalAmount(quota.Balance)) || !replicaText(quota.BalanceUnit) {
 			return snap, errors.New("invalid quota description")
@@ -415,17 +427,21 @@ type Device struct {
 	Observed int64  `json:"observed"`
 	Local    bool   `json:"local"`
 	Counts
-	Tokens         int64 `json:"tokens"`
-	PartialSources int   `json:"partialSources,omitempty"`
+	Tokens         int64           `json:"tokens"`
+	PartialSources int             `json:"partialSources,omitempty"`
+	Activity       *DeviceActivity `json:"activity,omitempty"`
 }
 type Report struct {
-	Devices       []Device `json:"devices"`
-	Agents        []Bucket `json:"agents"`
-	Quotas        []Quota  `json:"quotas"`
-	Tokens        int64    `json:"tokens"`
-	CostMicros    int64    `json:"costMicros"`
-	UnknownCost   int64    `json:"unknownCost"`
-	UnknownTokens int64    `json:"unknownTokens"`
+	Devices           []Device      `json:"devices"`
+	Agents            []Bucket      `json:"agents"`
+	Quotas            []Quota       `json:"quotas"`
+	Tokens            int64         `json:"tokens"`
+	CostMicros        int64         `json:"costMicros"`
+	UnknownCost       int64         `json:"unknownCost"`
+	UnknownTokens     int64         `json:"unknownTokens"`
+	QuotaDetails      []viewerQuota `json:"quotaDetails,omitempty"`
+	PlanningProviders []string      `json:"planningProviders,omitempty"`
+	TimePrecision     string        `json:"timePrecision,omitempty"`
 }
 
 func (s *Store) report(host, from, to string) (Report, error) {
@@ -433,6 +449,10 @@ func (s *Store) report(host, from, to string) (Report, error) {
 	if e != nil {
 		return Report{}, e
 	}
+	return s.reportSnapshots(snaps, host, from, to)
+}
+
+func (s *Store) reportSnapshots(snaps []Snapshot, host, from, to string) (Report, error) {
 	r := Report{Devices: []Device{}, Agents: []Bucket{}, Quotas: []Quota{}}
 	var combined Counts
 	groups := map[string]*Bucket{}
@@ -465,6 +485,14 @@ func (s *Store) report(host, from, to string) (Report, error) {
 			}
 		}
 		d.Tokens = d.Counts.tokens()
+		if host != "" && from != "" && to != "" {
+			for _, activity := range snap.Activity {
+				if activity.From == from && activity.To == to {
+					d.Activity = &activity
+					break
+				}
+			}
+		}
 		r.Devices = append(r.Devices, d)
 		var ok bool
 		combined, ok = combined.checkedSum(d.Counts)
