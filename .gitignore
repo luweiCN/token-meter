@@ -16,3 +16,14 @@ __pycache__/
 *.pyc
 
 node_modules/
+
+# XcodeGen outputs for the universal Apple app
+/Apple/TokenMeterMobile.xcodeproj/
+/Apple/App/Info.plist
+/Apple/App/App.entitlements
+/Apple/App/Assets.xcassets/AppIcon.appiconset/TokenMeter.png
+/Apple/Shared/CoolnightPalette.generated.swift
+/Apple/Widgets/Info.plist
+/Apple/Widgets/Widgets.entitlements
+
+/.planning/mobile/

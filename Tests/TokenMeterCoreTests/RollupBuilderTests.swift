@@ -113,18 +113,20 @@ final class RollupBuilderTests: XCTestCase {
         try RollupBuilder(database: database).rebuildAll()
 
         let daily = try XCTUnwrap(database.query(
-            "SELECT token_unreported_events, credits_picos, credit_events FROM daily_rollup"
+            "SELECT token_unreported_events, credits_picos, credit_events, cost_unknown_events FROM daily_rollup"
         ).first)
         XCTAssertEqual(daily.int("token_unreported_events"), 1)
         XCTAssertEqual(daily.int("credits_picos"), 250_000_000_000)
         XCTAssertEqual(daily.int("credit_events"), 1)
+        XCTAssertEqual(daily.int("cost_unknown_events"), 0)
 
         let session = try XCTUnwrap(database.query(
-            "SELECT token_unreported_events, credits_picos, credit_events FROM session_rollup"
+            "SELECT token_unreported_events, credits_picos, credit_events, cost_unknown_events FROM session_rollup"
         ).first)
         XCTAssertEqual(session.int("token_unreported_events"), 1)
         XCTAssertEqual(session.int("credits_picos"), 250_000_000_000)
         XCTAssertEqual(session.int("credit_events"), 1)
+        XCTAssertEqual(session.int("cost_unknown_events"), 0)
     }
 
     func testBuildsSessionRollupWithPrimaryModel() throws {

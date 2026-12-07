@@ -152,7 +152,11 @@ func loginInfoFromAuth(path string) codexLoginInfo {
 	if json.NewDecoder(io.LimitReader(f, 2<<20)).Decode(&auth) != nil {
 		return codexLoginInfo{}
 	}
-	parts := strings.Split(auth.Tokens.IDToken, ".")
+	return loginInfoFromToken(auth.Tokens.AccountID, auth.Tokens.IDToken)
+}
+
+func loginInfoFromToken(accountID, token string) codexLoginInfo {
+	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
 		return codexLoginInfo{}
 	}
@@ -172,15 +176,15 @@ func loginInfoFromAuth(path string) codexLoginInfo {
 	if json.Unmarshal(data, &claim) != nil {
 		return codexLoginInfo{}
 	}
-	accountID := cmp.Or(auth.Tokens.AccountID, claim.Auth.ChatGPTAccountID)
+	principalAccount := cmp.Or(accountID, claim.Auth.ChatGPTAccountID)
 	subject := cmp.Or(claim.Auth.ChatGPTUserID, claim.Auth.UserID, claim.Sub)
-	if accountID == "" || subject == "" {
+	if principalAccount == "" || subject == "" {
 		return codexLoginInfo{}
 	}
 	var info codexLoginInfo
-	info.hash = accountHash([]byte(accountID + "\x00" + subject))
-	if auth.Tokens.AccountID != "" && claim.Sub != "" {
-		if legacy := accountHash([]byte(auth.Tokens.AccountID + "\x00" + claim.Sub)); legacy != info.hash {
+	info.hash = accountHash([]byte(principalAccount + "\x00" + subject))
+	if accountID != "" && claim.Sub != "" {
+		if legacy := accountHash([]byte(accountID + "\x00" + claim.Sub)); legacy != info.hash {
 			info.legacyHash = legacy
 		}
 	}

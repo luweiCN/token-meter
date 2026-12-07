@@ -24,8 +24,6 @@ npm run rebuild:native --prefix "$RESOURCES_DIR/Electron" -- -f -w better-sqlite
 node "$RESOURCES_DIR/Electron/node_modules/electron/cli.js" --version >/dev/null
 cp -R "$SWIFT_BIN_DIR/TokenMeter_TokenMeterApp.bundle" "$RESOURCES_DIR/TokenMeter_TokenMeterApp.bundle"
 cp -R "$SWIFT_BIN_DIR/TokenMeter_TokenMeterCore.bundle" "$RESOURCES_DIR/TokenMeter_TokenMeterCore.bundle"
-codesign --remove-signature "$APP_DIR" 2>/dev/null || true
-codesign --force --deep --sign - --identifier com.luwei.tokenmeter "$APP_DIR" >/dev/null
-codesign --verify --deep --strict "$APP_DIR"
+bash "$ROOT_DIR/scripts/sign-mac-app.sh" "$APP_DIR"
 
 echo "$APP_DIR"

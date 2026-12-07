@@ -9,7 +9,18 @@ INSTALL_APP_DIR="/Applications/TokenMeter.app"
 BUNDLE_ID="com.luwei.tokenmeter"
 LAUNCH_AGENT_PLIST="$HOME/Library/LaunchAgents/$BUNDLE_ID.plist"
 
+if [[ -z "${TOKEN_METER_MAC_SIGNING_IDENTITY:-}" ]]; then
+  identity=$(security find-identity -v -p codesigning | awk '/"Apple Development:/ { print $2 }')
+  if [[ "$identity" =~ ^[A-F0-9]{40}$ ]]; then
+    export TOKEN_METER_MAC_SIGNING_IDENTITY="$identity"
+  fi
+fi
+
 "$ROOT_DIR/scripts/build-app.sh"
+
+cli="$BUILD_APP_DIR/Contents/MacOS/token-meter"
+"$cli" _check-replacement "$INSTALL_APP_DIR" "$BUILD_APP_DIR"
+"$cli" _check-replacement "$INSTALL_APP_DIR/Contents/MacOS/token-meter" "$cli"
 
 # 停掉旧实例（若在跑），换成新的一份。Electron 主界面也要杀：
 # 旧进程引用的 Resources/Electron 马上会被整目录替换，留着必白屏。

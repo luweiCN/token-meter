@@ -1,6 +1,9 @@
 import { BrowserWindow, ipcMain, session } from 'electron';
 import { queryDeviceUsage } from './deviceUsage.js';
-import { queryModelDevices, queryWindowReport, readWindowPreferences, refreshWindowQuota, saveWindowPreferences } from './windowUsage.js';
+import {
+  previewTokenPlans, queryModelDevices, queryWindowReport, readWindowPreferences, refreshWindowQuota,
+  saveActiveTokenPlan, saveWindowPreferences,
+} from './windowUsage.js';
 import { registerPairing } from './devicePairing.js';
 import { DashboardRepository } from './dashboardRepository.js';
 import { IndexStatusRepository } from './indexStatusRepository.js';
@@ -86,6 +89,8 @@ export function registerIpcHandlers() {
   ipcMain.handle('windows:refresh', async (_event, provider?: string) => refreshWindowQuota(provider));
   ipcMain.handle('windows:preferences', async () => readWindowPreferences());
   ipcMain.handle('windows:savePreferences', async (_event, patch) => saveWindowPreferences(patch ?? {}));
+  ipcMain.handle('windows:previewTokenPlans', async (_event, requests) => previewTokenPlans(requests));
+  ipcMain.handle('windows:saveActiveTokenPlan', async (_event, provider, plan) => saveActiveTokenPlan(provider, plan));
   ipcMain.handle('sessions:projects', async () => sessions.projects());
   ipcMain.handle('projects:list', async () => projects.list());
   ipcMain.handle('projects:detail', async (_event, projectId: number) => projects.detail(Number(projectId)));

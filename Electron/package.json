@@ -20,7 +20,6 @@
     "date-fns": "^4.4.0",
     "electron": "43.8.13",
     "lucide-react": "^1.24.0",
-    "qrcode.react": "4.2.0",
     "radix-ui": "^1.6.2",
     "react": "latest",
     "react-day-picker": "^10.0.1",

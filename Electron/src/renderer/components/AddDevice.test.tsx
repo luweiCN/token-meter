@@ -25,7 +25,7 @@ function fixture(invitation: string | null = null) {
   return { api, update, onPaired, view };
 }
 
-it('creates a read-only QR invitation, copies only on request and confirms the displayed code', async () => {
+it('creates a read-only invitation, copies the pairing code on request and confirms the displayed code', async () => {
   const { api, update, onPaired } = fixture();
   fireEvent.click(screen.getByRole('button', { name: '添加设备' }));
   const user = userEvent.setup();
@@ -38,10 +38,12 @@ it('creates a read-only QR invitation, copies only on request and confirms the d
   fireEvent.click(screen.getByRole('button', { name: '创建邀请' }));
   expect(api.start).toHaveBeenCalledWith(expect.any(String), { mode: 'create', role: 'viewer' });
   update({ state: 'invitation', role: 'viewer', code, url: link, expiresAt: new Date(Date.now() + 600_000).toISOString() });
-  expect(await screen.findByRole('img', { name: '此邀请的配对二维码' })).toBeTruthy();
-  expect(screen.getByText(code)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '复制邀请链接' }));
-  expect(api.copy).toHaveBeenCalledWith(expect.any(String), 'url');
+  expect(await screen.findByText(code)).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(screen.queryByRole('button', { name: '复制邀请链接' })).toBeNull();
+  expect(api.copy).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '复制配对码' }));
+  expect(api.copy).toHaveBeenCalledWith(expect.any(String), 'code');
   update({ ...peer, role: 'viewer', state: 'confirm', canApprove: true, verification: '123 456' });
   expect(screen.getByText('对方将以只读方式查看用量。')).toBeTruthy();
   expect(screen.getByLabelText('校验码').textContent).toBe('123 456');
@@ -58,7 +60,7 @@ it('creates a read-only QR invitation, copies only on request and confirms the d
 
 it('prefills deep links, requires an explicit join, and cancels an in-flight join on unmount', async () => {
   const { api, update, view } = fixture(link);
-  expect((await screen.findByLabelText('配对码或邀请链接') as HTMLInputElement).value).toBe(link);
+  expect((await screen.findByLabelText('配对码') as HTMLInputElement).value).toBe(link);
   expect(api.start).not.toHaveBeenCalled();
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: '允许的连接方式' }));

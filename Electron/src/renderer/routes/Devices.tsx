@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { TrustedDevice } from '../../shared/pairing.js';
 import { AddDevice } from '../components/AddDevice.js';
+import { ProviderBrandMark } from '../components/ProviderBrandMark.js';
 import { FilterBar, Select } from '../components/ui.js';
 import type { DeviceQuotaWindow, DeviceReport } from '../api.js';
 import { formatCredits, formatRelative, formatReportedTokens, formatTokens, formatUsdMicros } from '../format.js';
@@ -156,7 +157,12 @@ export function Devices({ invitation = null, onInvitationHandled }: { invitation
           <div className="hscroll"><table aria-labelledby="device-quota-title">
             <thead><tr><th>账户</th><th>剩余</th><th className="r">最后读取</th></tr></thead>
             <tbody>{report.quotas.map(q => <tr key={q.provider + q.account}>
-              <td className="device-name">{quotaProviderLabel(q.provider, providerOverrides.find(o => o.providerId === q.provider)?.displayName)} · {devices.find(d => d.id === q.account)?.name ?? q.account}</td>
+              <td className="device-name">
+                <span className="device-provider">
+                  <ProviderBrandMark providerId={q.provider} />
+                  <span>{quotaProviderLabel(q.provider, providerOverrides.find(o => o.providerId === q.provider)?.displayName)} · {devices.find(d => d.id === q.account)?.name ?? q.account}</span>
+                </span>
+              </td>
               <td className="device-quota-reading">{[...(q.windows ?? []).map(windowReading), ...(q.balance ? [q.balance === 'unlimited' ? '不限额' : q.balance + ' ' + (q.balanceUnit ?? '积分')] : [])].join(' · ')}</td>
               <td className="r"><time>{new Date(q.observedAt).toLocaleString()}</time></td>
             </tr>)}</tbody>
@@ -169,7 +175,8 @@ export function Devices({ invitation = null, onInvitationHandled }: { invitation
             <thead><tr><th>Agent</th><th>模型</th><th className="r">Token</th><th className="r">缓存读取</th>
               {showCredits && <th className="r">积分用量</th>}<th className="r">已知费用</th></tr></thead>
             <tbody>{report.agents.map(a => <tr key={a.agent + '/' + a.model}>
-              <td>{providerLabel(a.agent)}</td><td className="device-model">{a.model}</td>
+              <td><span className="device-provider"><ProviderBrandMark providerId={a.agent} />{providerLabel(a.agent)}</span></td>
+              <td className="device-model">{a.model}</td>
               <td className="r num">{formatReportedTokens(a.input + a.output + a.cacheRead + a.cacheWrite, a.unknownTokens)}</td>
               <td className="r num">{formatTokens(a.cacheRead)}</td>
               {showCredits && <td className="r num">{a.creditsPicos ? formatCredits(a.creditsPicos) : '—'}</td>}

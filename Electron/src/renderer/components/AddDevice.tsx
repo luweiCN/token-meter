@@ -1,5 +1,4 @@
 import { Dialog } from 'radix-ui';
-import { QRCodeSVG } from 'qrcode.react';
 import { useEffect, useRef, useState } from 'react';
 import { isPairInvitation, type PairEvent, type PairRequest, type PairRole, type TrustedDevice } from '../../shared/pairing.js';
 import { showToast } from './toast.js';
@@ -12,7 +11,7 @@ const roleLabels: Record<TrustedDevice['role'], string> = {
   peer: '双向同步', viewer: '对方只读查看', source: '本机只读查看'
 };
 
-function Invitation({ event, copy }: { event: Extract<PairEvent, { state: 'invitation' }>; copy: (field: 'code' | 'url') => void }) {
+function Invitation({ event, copyCode }: { event: Extract<PairEvent, { state: 'invitation' }>; copyCode: () => void }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -21,15 +20,11 @@ function Invitation({ event, copy }: { event: Extract<PairEvent, { state: 'invit
   const seconds = Math.max(0, Math.ceil((Date.parse(event.expiresAt) - now) / 1000));
   const remaining = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   return <div className="pair-invite">
-    <QRCodeSVG value={event.url} size={156} marginSize={4} level="M" role="img" aria-label="此邀请的配对二维码" />
-    <div className="pair-details">
-      <p>在另一台设备的「添加设备」输入此码，或扫描二维码。</p>
-      <code className="pair-code">{event.code}</code>
-      <p className="pair-meta">{roleLabels[event.role]} · {seconds ? '有效时间 ' + remaining : '已过期'}</p>
-      <div className="pair-actions">
-        <button className="btn" disabled={!seconds} onClick={() => copy('code')}>复制配对码</button>
-        <button className="btn" disabled={!seconds} onClick={() => copy('url')}>复制邀请链接</button>
-      </div>
+    <p>在另一台设备的「添加设备」输入此码。</p>
+    <code className="pair-code">{event.code}</code>
+    <p className="pair-meta">{roleLabels[event.role]} · {seconds ? '有效时间 ' + remaining : '已过期'}</p>
+    <div className="pair-actions">
+      <button className="btn" disabled={!seconds} onClick={copyCode}>复制配对码</button>
     </div>
   </div>;
 }
@@ -148,9 +143,9 @@ export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) 
     }
   }
 
-  function copy(field: 'url' | 'code') {
-    if (session.current) void api.copy(session.current, field)
-      .then(() => showToast('ok', field === 'url' ? '已复制邀请链接' : '已复制配对码'))
+  function copyCode() {
+    if (session.current) void api.copy(session.current, 'code')
+      .then(() => showToast('ok', '已复制配对码'))
       .catch(() => showToast('error', '复制失败，请重新创建邀请。'));
   }
 
@@ -184,8 +179,8 @@ export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) 
             if (isPairInvitation(value.trim())) void start({ mode: 'join', invitation: value.trim(), role: joinRole });
           }}>
             <div className="pair-field">
-              <label htmlFor="pair-input">配对码或邀请链接</label>
-              <div className="field"><input id="pair-input" placeholder="输入配对码，或粘贴邀请链接" type="text" value={value} maxLength={2048}
+              <label htmlFor="pair-input">配对码</label>
+              <div className="field"><input id="pair-input" placeholder="输入或粘贴配对码" type="text" value={value} maxLength={2048}
                 spellCheck={false} autoCapitalize="off" autoComplete="off" onChange={e => setValue(e.target.value)} /></div>
               <p>在另一台设备选择「创建邀请」，或在终端运行 <code>token-meter pair</code>。</p>
             </div>
@@ -199,7 +194,7 @@ export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) 
           </form>}
         </>}
         {event?.state === 'connecting' && <p role="status">正在连接配对服务…</p>}
-        {event?.state === 'invitation' && <Invitation event={event} copy={copy} />}
+        {event?.state === 'invitation' && <Invitation event={event} copyCode={copyCode} />}
         {event?.state === 'confirm' && <div className="pair-verify">
           <strong>{event.name}</strong>
           <span>{event.role === 'viewer' ? (event.canApprove ? '对方将以只读方式查看用量。' : '本机将以只读方式查看用量。') : '两台设备将双向同步用量。'}</span>

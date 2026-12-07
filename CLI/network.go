@@ -47,7 +47,8 @@ func (s *Store) versions() (map[string]int64, error) {
 }
 func (s *Store) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
+		planPreview := r.Method == http.MethodPost && r.URL.Path == device.QuotaPlanPath
+		if r.Method != http.MethodGet && !planPreview {
 			http.Error(w, "GET required", 405)
 			return
 		}
@@ -62,6 +63,10 @@ func (s *Store) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if planPreview {
+			s.previewViewerPlan(w, r)
+			return
+		}
 		if r.URL.Path == "/v1/status" {
 			json.NewEncoder(w).Encode(map[string]any{"protocol": 1, "id": s.id, "version": version})
 			return
@@ -69,6 +74,22 @@ func (s *Store) handler() http.Handler {
 		if r.URL.Path == "/v1/usage" {
 			q := r.URL.Query()
 			from, to := q.Get("from"), q.Get("to")
+			if start, end, ok := device.TimedRange(from, to); ok {
+				v, err := s.reportBetween(r.Context(), q.Get("host"), start, end)
+				if errors.Is(err, errUnknownUsageHost) {
+					http.Error(w, "unknown host", 404)
+					return
+				}
+				if err != nil {
+					http.Error(w, "usage unavailable", 503)
+					return
+				}
+				if q.Get("host") != "" {
+					s.fillDeviceActivity(r.Context(), &v, from, to)
+				}
+				json.NewEncoder(w).Encode(v)
+				return
+			}
 			if !device.ValidRange(from, to) {
 				http.Error(w, "invalid date range", 400)
 				return
@@ -77,6 +98,18 @@ func (s *Store) handler() http.Handler {
 			if e != nil {
 				http.Error(w, "unknown host or unavailable", 404)
 				return
+			}
+			if q.Get("host") != "" {
+				s.fillDeviceActivity(r.Context(), &v, from, to)
+			}
+			if q.Get("include") == "quota-estimates" && q.Get("host") == "" && from != "" && from == to {
+				v.PlanningProviders = planningProviders()
+				if len(v.Quotas) > 0 {
+					details, err := s.viewerQuotaDetails(v.Quotas, from, q.Get("exclude") != "model-plans")
+					if err == nil {
+						v.QuotaDetails = details
+					}
+				}
 			}
 			json.NewEncoder(w).Encode(v)
 			return

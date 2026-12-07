@@ -11,12 +11,12 @@ final class MenuBarProviderNameTests: XCTestCase {
         XCTAssertEqual(MenuBarProviderName.label("grok"), "Grok Build")
     }
 
-    func testBrandIconsComeFromT3AndUnknownAgentsHaveNone() {
-        let branded = ["claude-code", "codex", "opencode", "grok", "antigravity-cli", "openclaw"]
+    func testBrandAssetsCoverSupportedAgents() {
+        let branded = ["claude-code", "codex", "opencode", "grok", "antigravity-cli", "openclaw", "hermes"]
         for id in branded {
             XCTAssertNotNil(AgentBrandIcon.icon(for: id), id)
         }
-        let unmarked = ["omp", "reasonix", "hermes", "dsh", "qwen-code",
+        let unmarked = ["omp", "reasonix", "dsh", "qwen-code",
                         "qoder-cli", "qoder-desktop", "workbuddy", "gemini-cli", "not-an-agent"]
         for id in unmarked {
             XCTAssertNil(AgentBrandIcon.icon(for: id), id)
@@ -42,13 +42,13 @@ final class MenuBarProviderNameTests: XCTestCase {
     }
 
     func testCopiedBrandPathsStayInsideTheirViewBox() {
-        let ids = ["claude-code", "codex", "opencode", "grok"]
+        let ids = ["claude-code", "codex", "opencode", "grok", "hermes"]
         for id in ids {
             guard case .vector(let mark) = AgentBrandIcon.icon(for: id) else {
                 return XCTFail(id)
             }
             for item in mark.paths {
-                let bounds = SVGPathParser.path(from: item.d).boundingRect
+                let bounds = item.path.boundingRect
                 XCTAssertFalse(bounds.isNull || bounds.isEmpty, id)
                 XCTAssertTrue(mark.viewBox.intersects(bounds), "\(id) \(bounds) misses \(mark.viewBox)")
                 XCTAssertLessThan(bounds.width, mark.viewBox.width * 2 + 32, id)
@@ -74,23 +74,25 @@ final class MenuBarProviderNameTests: XCTestCase {
         }
         XCTAssertEqual(openCode.paths.map(\.fillLight), [0xCFCECD, 0x211E1E])
         XCTAssertEqual(openCode.paths.map(\.fillDark), [0x4B4646, 0xF1ECEC])
-        let frame = SVGPathParser.path(from: openCode.paths[1].d).boundingRect
+        let frame = openCode.paths[1].path.boundingRect
         XCTAssertEqual(frame, CGRect(x: 0, y: 0, width: 32, height: 40))
     }
 
     func testAntigravityMarkIsTheT3ArchImage() {
-        let data = AgentBrandIcon.antigravityPNG
+        guard case .raster(let data) = AgentBrandIcon.icon(for: "antigravity-cli") else {
+            return XCTFail("antigravity-cli")
+        }
         let image = NSImage(data: data)
         let rep = image?.representations.first
         XCTAssertEqual(rep?.pixelsWide, 128)
         XCTAssertEqual(rep?.pixelsHigh, 128)
-        guard case .antigravity = AgentBrandIcon.icon(for: "antigravity-cli") else {
-            return XCTFail("antigravity-cli")
-        }
     }
 
     func testOpenClawMarkFillsTheSameSlot() {
-        let rep = NSBitmapImageRep(data: AgentBrandIcon.openClawPNG)
+        guard case .raster(let data) = AgentBrandIcon.icon(for: "openclaw") else {
+            return XCTFail("openclaw")
+        }
+        let rep = NSBitmapImageRep(data: data)
         let width = rep?.pixelsWide ?? 0
         let height = rep?.pixelsHigh ?? 0
         XCTAssertGreaterThan(width, 0)
@@ -111,8 +113,22 @@ final class MenuBarProviderNameTests: XCTestCase {
         XCTAssertGreaterThan(maxY, height * 7 / 8)
         let mid = width / 2
         XCTAssertGreaterThan(rep?.colorAt(x: mid, y: mid)?.redComponent ?? 0, 0.5)
-        guard case .openClaw = AgentBrandIcon.icon(for: "openclaw") else {
-            return XCTFail("openclaw")
+    }
+
+    func testHermesMarkHasTransparentCornersAndThemeColors() throws {
+        guard case .vector(let mark) = AgentBrandIcon.icon(for: "hermes") else {
+            return XCTFail("hermes")
+        }
+        XCTAssertEqual(mark.paths.count, 1)
+        let portrait = try XCTUnwrap(mark.paths.first)
+        XCTAssertEqual(portrait.fillLight, 0x000000)
+        XCTAssertEqual(portrait.fillDark, 0xFFFFFF)
+        XCTAssertTrue(portrait.path.contains(CGPoint(x: 12, y: 1.5)))
+        XCTAssertLessThan(portrait.path.boundingRect.maxY, 23)
+        for x in [0.25, 23.75] {
+            for y in [0.25, 23.75] {
+                XCTAssertFalse(portrait.path.contains(CGPoint(x: x, y: y)))
+            }
         }
     }
 }

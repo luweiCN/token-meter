@@ -153,10 +153,14 @@ public final class LocalAgentScanner {
         var fingerprints: [String: String] = [:]
         fingerprints.reserveCapacity(canonicalModels.count)
         for (key, pricing) in canonicalModels {
+            let lookupRevision: String? = if key.hasPrefix("claude-") { "claude-effort" }
+                else if key.hasPrefix("grok-") { "grok-build" }
+                else { nil }
             fingerprints[key] = try Self.pricingFingerprint(
                 pricing,
                 ignoreReported: ignoredReported.contains(key),
-                isUserOverride: effectiveOverrideKeys.contains(key)
+                isUserOverride: effectiveOverrideKeys.contains(key),
+                lookupRevision: lookupRevision
             )
         }
         let persisted = try persistedPricingFingerprints()
@@ -200,12 +204,14 @@ public final class LocalAgentScanner {
         let pricing: ModelPricing
         let ignoreReported: Bool
         let isUserOverride: Bool
+        let lookupRevision: String?
     }
 
     private static func pricingFingerprint(
         _ pricing: ModelPricing,
         ignoreReported: Bool,
-        isUserOverride: Bool
+        isUserOverride: Bool,
+        lookupRevision: String?
     ) throws -> String {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -213,7 +219,8 @@ public final class LocalAgentScanner {
         let data = try encoder.encode(PricingFingerprintPayload(
             pricing: pricing,
             ignoreReported: ignoreReported,
-            isUserOverride: isUserOverride
+            isUserOverride: isUserOverride,
+            lookupRevision: lookupRevision
         ))
         return SHA256.hash(data: data).lowercaseHex
     }

@@ -15,6 +15,26 @@ import (
 	"time"
 )
 
+func TestAGYUsageCommandSharesStatusLineQuotaRules(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	data := []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+		{"name":"Gemini","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.49,"reset_time":"2026-12-08T06:04:05Z"}]},
+		{"name":"Claude/GPT","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}
+	]}}}`)
+	obs, err := parseAGYUsage(data, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	week := obs.Buckets["gemini-weekly"]
+	if len(obs.Buckets) != 2 || week.Fraction == nil || *week.Fraction != 0.49 ||
+		week.ResetAt != "2026-12-08T06:04:05Z" || obs.Buckets["3p-5h"].ResetAt != "" {
+		t.Fatalf("official quota output did not preserve its windows: %+v", obs.Buckets)
+	}
+	if _, err = parseAGYUsage([]byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`), now); err == nil {
+		t.Fatal("an empty usage response replaced the last usable data")
+	}
+}
+
 func TestAntigravityQuotaBucketsAndGrouping(t *testing.T) {
 	now := time.Date(2028, 3, 11, 3, 0, 0, 200_000_000, time.UTC)
 	payload := `{"email":"not-for-cache@example.invalid","conversation_title":"private",

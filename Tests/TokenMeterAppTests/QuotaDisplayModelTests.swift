@@ -105,7 +105,7 @@ final class QuotaDisplayModelTests: XCTestCase {
         let balance = try XCTUnwrap(AccountCredits.codex(.amount(amount)).displayBalance)
         XCTAssertEqual(balance.compact, "12,345.68 积分")
         XCTAssertEqual(balance.full, "12,345.67891234 积分")
-        XCTAssertEqual(AccountCredits.codex(.amount(0.003)).displayBalance?.compact, "0.003 积分")
+        XCTAssertEqual(AccountCredits.codex(.amount(0.003)).displayBalance?.compact, "<0.01 积分")
         XCTAssertEqual(AccountCredits.codex(.unlimited).displayBalance?.compact, "积分不限额")
         XCTAssertEqual(AccountCredits.codex(.available).displayBalance?.compact, "有可用积分")
         for absent in [CodexCreditBalance.amount(0), .amount(-1), .unavailable, .noCredits] {

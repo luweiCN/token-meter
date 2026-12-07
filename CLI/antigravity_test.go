@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,6 +82,54 @@ func TestLinuxAntigravityReplicatesCommittedUsage(t *testing.T) {
 		usage := r.Agents[0].Counts
 		if usage.Input != 7 || usage.Output != 5 || usage.CacheRead != 11 || usage.CacheWrite != 1 || usage.Events != 1 {
 			t.Fatalf("unexpected Antigravity generation: %+v", usage)
+		}
+	}
+}
+
+func TestAntigravityRepricesAnUnchangedLogAndReplicatesTheCorrection(t *testing.T) {
+	origin, receiver := testStore(t), testStore(t)
+	at := time.Now().UTC().Truncate(5 * time.Minute)
+	path := filepath.Join(origin.home, "6c5ba0bd-6933-43cb-a100-000000000019.db")
+	writeTestFile(t, path, nil)
+	log, err := sql.Open("sqlite", sqlitePath(path))
+	check(t, err)
+	defer log.Close()
+	_, err = log.Exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);
+		CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, metadata BLOB)`)
+	check(t, err)
+	const model = "claude-sonnet-5-5-medium"
+	usage := agyTestMessage(4, agyTestInteger(2, 2_000_000), agyTestMessage(11, []byte("response")))
+	generation := agyTestMessage(1, usage, agyTestMessage(19, []byte(model)))
+	stamp := agyTestMessage(1, agyTestInteger(1, uint64(at.Unix())))
+	step := append(stamp, agyTestMessage(9, agyTestMessage(11, []byte("response")))...)
+	_, err = log.Exec("INSERT INTO gen_metadata VALUES (1, ?)", generation)
+	check(t, err)
+	_, err = log.Exec("INSERT INTO steps VALUES (1, 15, ?)", step)
+	check(t, err)
+	check(t, log.Close())
+	_, err = origin.db.Exec(localActivitySchema)
+	check(t, err)
+
+	originServer, receiverServer := testPeerServer(t, origin), testPeerServer(t, receiver)
+	check(t, origin.addPeer(receiver.id, receiverServer.Listener.Addr().String(), "peer"))
+	check(t, receiver.addPeer(origin.id, originServer.Listener.Addr().String(), "peer"))
+	priceCard := []byte(`{"schemaVersion":2,"models":{"claude-sonnet-5-5":{"inputPerMTok":2,"outputPerMTok":10}}}`)
+	updated, err := decodeCatalog(priceCard)
+	check(t, err)
+	previous := catalog{Models: updated.Models, fingerprint: fmt.Sprintf("%x", sha256.Sum256(priceCard))}
+	for _, pass := range []struct {
+		catalog       catalog
+		cost, unknown int64
+	}{{previous, 0, 1}, {updated, 4_000_000, 0}, {updated, 4_000_000, 0}} {
+		check(t, origin.index(source{path: path, kind: antigravityAgent}, pass.catalog, nil, day(at)))
+		check(t, origin.projectHistory())
+		check(t, receiver.sync(t.Context()))
+		var input, cost, unknown, events int64
+		check(t, receiver.db.QueryRow(`SELECT sum(input), sum(cost), sum(unknown_cost), sum(events)
+			FROM fine_usage WHERE device=? AND model=?`, origin.id, model).Scan(&input, &cost, &unknown, &events))
+		if input != 2_000_000 || events != 1 || cost != pass.cost || unknown != pass.unknown {
+			t.Fatalf("replicated input=%d cost=%d unknown=%d events=%d, expected cost=%d unknown=%d",
+				input, cost, unknown, events, pass.cost, pass.unknown)
 		}
 	}
 }
@@ -163,8 +213,10 @@ func TestAntigravitySameUUIDMergesPartiallyOverlappingResponses(t *testing.T) {
 	if len(sources) != 2 {
 		t.Fatalf("expected 2 sources for same UUID across both directories, got %+v", sources)
 	}
+	_, err = s.db.Exec(localActivitySchema)
+	check(t, err)
 	for _, src := range sources {
-		check(t, s.index(src, catalog{}, nil))
+		check(t, s.index(src, catalog{}, nil, day(at)))
 	}
 	buckets, err := bucketRows(s.db, `WITH unique_events AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY `+samplePriority+`) AS n FROM samples)
 		SELECT day,agent,model,sum(input),sum(output),sum(hit),sum(written),sum(cost),sum(unknown_cost),0,sum(events),0 FROM unique_events WHERE n=1 GROUP BY day,agent,model`)

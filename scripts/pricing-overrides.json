@@ -1,6 +1,93 @@
 {
   "_comment": "litellm 上游缺失或滞后的模型在这里手动登记官方牌价。update-pricing.sh 会把它合并进快照（override 无条件优先）。上游后来收录同名模型时脚本会告警，届时应删掉对应条目改用上游价。note 字段仅作出处记录，不进快照。Muse Spark 等走官价，不跟 OpenCode Go 实付折扣价，保持与 GPT-5.6 等官价口径一致。",
   "models": {
+    "gpt-5.6-sol-pro": {
+      "aliasOf": "gpt-5.6-sol",
+      "note": "ChatGPT 的 Sol Pro 是同一模型的推理模式，按基础模型价计入 Token 估算。https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.6#pro-mode"
+    },
+    "deepseek-v4-flash-think-search": {
+      "aliasOf": "deepseek-flash",
+      "note": "网关的 Think+Search 是网页模式，V4 Flash 自 9 月 10 日迁移到 V4.1 Flash。估算模型 Token 成本。https://api-docs.deepseek.com/news/news260910/"
+    },
+    "deepseek-flash": {
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2,
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite5mPerMTok": 0.0,
+      "tiered": {
+        "effectiveAfter": "2026-09-10T04:00:00Z",
+        "peakHoursUTC": [1, 2, 3, 6, 7, 8, 9],
+        "weekdaysOnly": true,
+        "holidays": [
+          {"year": 2026, "month": 9, "day": 25},
+          {"year": 2026, "month": 9, "day": 26},
+          {"year": 2026, "month": 9, "day": 27},
+          {"year": 2026, "month": 10, "day": 1},
+          {"year": 2026, "month": 10, "day": 2},
+          {"year": 2026, "month": 10, "day": 3},
+          {"year": 2026, "month": 10, "day": 4},
+          {"year": 2026, "month": 10, "day": 5},
+          {"year": 2026, "month": 10, "day": 6},
+          {"year": 2026, "month": 10, "day": 7}
+        ],
+        "peak": {"inputPerMTok": 0.3, "outputPerMTok": 1.2, "cacheReadPerMTok": 0.006, "cacheWrite5mPerMTok": 0.0},
+        "offPeak": {"inputPerMTok": 0.15, "outputPerMTok": 0.6, "cacheReadPerMTok": 0.003, "cacheWrite5mPerMTok": 0.0}
+      },
+      "note": "V4.1 Flash 自 2026-09-10 04:00 UTC 起的官方峰谷价。https://api-docs.deepseek.com/quick_start/pricing/"
+    },
+    "glm-5-turbo": {
+      "inputPerMTok": 1.2,
+      "outputPerMTok": 4.0,
+      "cacheReadPerMTok": 0.24,
+      "cacheWrite5mPerMTok": 0.0,
+      "cacheWrite1hPerMTok": 0.0,
+      "note": "Z.AI 2026-07-22 官方价卡存档。模型下架前用量按该牌价补算。https://www.usagepricing.com/blueprint/activity/zhipu-ai-2026-09-07-glm-53-launch"
+    },
+    "minimax-m2.5-highspeed": {
+      "inputPerMTok": 0.6,
+      "outputPerMTok": 2.4,
+      "cacheReadPerMTok": 0.03,
+      "cacheWrite5mPerMTok": 0.375,
+      "note": "MiniMax 第一方历史费率。https://github.com/anomalyco/models.dev/blob/dev/providers/minimax/models/MiniMax-M2.5-highspeed.toml"
+    },
+    "qwen3.5-plus": {
+      "inputPerMTok": 0.115,
+      "outputPerMTok": 0.688,
+      "cacheReadPerMTok": 0.012,
+      "cacheWrite5mPerMTok": 0.143,
+      "longContext": [
+        {"thresholdTokens": 128000, "rate": {"inputPerMTok": 0.287, "outputPerMTok": 1.72, "cacheReadPerMTok": 0.029, "cacheWrite5mPerMTok": 0.358}},
+        {"thresholdTokens": 256000, "rate": {"inputPerMTok": 0.573, "outputPerMTok": 3.44, "cacheReadPerMTok": 0.057, "cacheWrite5mPerMTok": 0.717}}
+      ],
+      "note": "阿里云百炼北京区在线推理美元价。https://www.alibabacloud.com/help/en/model-studio/qwen3-5-plus"
+    },
+    "doubao-seed-2.0-pro": {
+      "inputPerMTok": 0.239498,
+      "outputPerMTok": 1.197492,
+      "cacheReadPerMTok": 0.095799,
+      "longContext": [
+        {"thresholdTokens": 32000, "rate": {"inputPerMTok": 0.359248, "outputPerMTok": 1.796238, "cacheReadPerMTok": 0.143699}},
+        {"thresholdTokens": 128000, "rate": {"inputPerMTok": 0.718495, "outputPerMTok": 3.592476, "cacheReadPerMTok": 0.287398}}
+      ],
+      "note": "火山方舟常规在线推理价，按 2026-12-05 记录的 1 USD = 6.68063 CNY 折美元等值。https://console.volcengine.com/ark/region:cn-beijing/docs/model-pricing"
+    },
+    "mimo-v2.5": {
+      "inputPerMTok": 0.14,
+      "outputPerMTok": 0.28,
+      "cacheReadPerMTok": 0.0028,
+      "cacheWrite5mPerMTok": 0.0,
+      "cacheWrite1hPerMTok": 0.0,
+      "note": "小米 MiMo V2.5 美元价。官方按量计费页记录缓存写入限时免费。https://mimo.mi.com/models/zh-CN/mimo-v2.5"
+    },
+    "grok-4.7-build-fast": {
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 12.0,
+      "cacheReadPerMTok": 1.0,
+      "longContext": [
+        {"thresholdTokens": 199999, "rate": {"inputPerMTok": 6.0, "outputPerMTok": 18.0, "cacheReadPerMTok": 1.5}}
+      ],
+      "note": "Grok 4.7 Fast 官方 Grok Build 费率，自 200,000 输入 Token 起使用长窗费率。https://docs.grok.com/developers/pricing#grok-47-fast-pricing-cursor-and-grok-build-only"
+    },
     "glm-5.2": {
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4,

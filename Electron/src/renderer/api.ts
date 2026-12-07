@@ -289,13 +289,77 @@ export interface QuotaValuation {
   samples: MeterSample[];
 }
 
+export interface QuotaWindowCycle {
+  readings: { at: string; remainingPercent: number }[];
+  samples?: MeterSample[];
+}
+
+export interface QuotaWindowBasis {
+  current: QuotaWindowCycle;
+  previous?: QuotaWindowCycle;
+  earlier?: { from: string; through: string; samples?: MeterSample[] }[];
+}
+
 export interface QuotaPlannerModel {
   id: string;
   label: string;
   usdPerMillion?: number;
+  apiPrice?: WindowPrice;
   mix?: { input: number; output: number; cacheRead: number; cacheWrite: number };
-  mixSource?: 'model' | 'pool';
+  mixSource?: 'model' | 'history' | 'pool';
+  promptCache?: PromptCacheHistory;
+  cacheReadShare?: number;
   unavailable?: 'usage' | 'price';
+}
+
+export interface PromptCacheHistory {
+  medianHitRate: number;
+  days: number;
+}
+
+export interface TokenPlanInput {
+  modelId: string;
+  mode: 'share' | 'tokens';
+  quantity?: number;
+  pool?: '' | 'gemini' | '3p' | 'other';
+}
+
+export interface ActiveTokenPlan {
+  id: string;
+  name: string;
+  entries: TokenPlanInput[];
+}
+
+export interface TokenPlanAllocation {
+  modelId: string;
+  label: string;
+  mode: TokenPlanInput['mode'];
+  tokens?: number;
+  costMicros?: number;
+  usdPerMillion?: number;
+  apiPrice?: WindowPrice;
+  cacheReadTokens?: number;
+  promptCache?: PromptCacheHistory;
+  issue?: string;
+}
+
+export interface TokenPlanEstimate {
+  budgetMicros?: number;
+  differenceMicros?: number;
+  totalTokens?: number;
+  totalCostMicros?: number;
+  allocations: TokenPlanAllocation[];
+  error?: string;
+}
+
+export interface TokenPlanResult extends TokenPlanEstimate {
+  id: string;
+  name: string;
+}
+
+export interface TokenPlanPreview {
+  entries: TokenPlanInput[];
+  scope: { budgetMicros?: number; models: readonly QuotaPlannerModel[] };
 }
 
 export interface WindowView {
@@ -317,7 +381,9 @@ export interface WindowView {
   readingAt?: string;
   resetAt?: string;
   valuation?: QuotaValuation;
+  basis?: QuotaWindowBasis;
   plannerModels?: QuotaPlannerModel[];
+  modelPlan?: TokenPlanResult;
   worthMedianMicros?: number;
   worthMeanMicros?: number;
   worthSlices?: number;
@@ -333,6 +399,7 @@ export interface WindowAmount {
   readingAt?: string;
   valuation?: QuotaValuation;
   plannerModels?: QuotaPlannerModel[];
+  modelPlan?: TokenPlanResult;
 }
 
 export interface WindowAccount {
@@ -365,7 +432,14 @@ export interface WindowReport {
   groups?: WindowAccount[];
   models: WindowDeviceModel[];
   prices?: WindowPrice[];
+  providerPlans?: WindowProviderPlan[];
   note?: string;
+}
+
+export interface WindowProviderPlan {
+  provider: string;
+  models: QuotaPlannerModel[];
+  modelPlan?: TokenPlanResult;
 }
 
 export interface WindowPreferences {
@@ -584,6 +658,8 @@ declare global {
         refresh?(provider?: string): Promise<void>;
         preferences(): Promise<WindowPreferences>;
         savePreferences(patch: WindowPreferencePatch): Promise<WindowPreferences>;
+        previewTokenPlans(requests: TokenPlanPreview[]): Promise<TokenPlanEstimate[]>;
+        saveActiveTokenPlan(provider: string, plan: ActiveTokenPlan | null): Promise<boolean>;
       };
       projects: {
         list(): Promise<ProjectCard[]>;

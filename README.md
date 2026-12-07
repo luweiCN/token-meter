@@ -82,13 +82,17 @@
 
 ## 命令行与多机同步
 
-Mac、Linux、Windows 可运行同一个命令行服务，采集 OpenClaw 和 Hermes Agent，在主界面「设备 → 添加设备」创建邀请，另一台可粘贴链接、输入配对码，或在兼容客户端扫码。配对支持不同网络。菜单栏按当天用量显示机器、Agent、费用和缓存命中率，两台及以上有用量才显示机器栏。安装、自启、自动更新和配对步骤见[设备与命令行](docs/device-sync.md)。
+Mac、Linux、Windows 可运行同一个命令行服务，采集 OpenClaw 和 Hermes Agent，在主界面「设备 → 添加设备」创建邀请，另一台输入或粘贴配对码。配对支持不同网络。菜单栏按当天用量显示机器、Agent、费用和缓存命中率，两台及以上有用量才显示机器栏。安装、自启、自动更新和配对步骤见[设备与命令行](docs/device-sync.md)。
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/luweiCN/token-meter/releases) 下载与你的 Mac 架构匹配的 ZIP，解压后把 TokenMeter 拖入「应用程序」。`arm64` 对应 Apple Silicon。命令行安装见[设备与命令行](docs/device-sync.md)。
+客户端规划见[产品任务列表](docs/roadmap.md)。iPhone / iPad 工程、设计稿和本地运行说明见[移动端实施方案](docs/mobile/implementation.md)。
 
-从源码构建需要 macOS 13+、带 macOS 15 或更新 SDK 的 Xcode、Node.js LTS，以及 `go.mod` 指定的 Go。
+安装包见 [GitHub Releases](https://github.com/luweiCN/token-meter/releases)。提供 DMG 的版本可打开磁盘映像，把 TokenMeter 拖入 Applications，再从「应用程序」启动；旧版本可解压 ZIP 后安装。仅下载与你的机器架构相符的产物，`arm64` 为 Apple Silicon，`x64` 为 Intel（以该版本实际提供的资产为准）。
+
+公开分发的签名、公证要求和本地打包方式见[分发说明](docs/distribution.md)。当前打包默认使用临时签名，不等同于 Apple 公证；Gatekeeper 可能阻止首次打开。
+
+从源码构建需要 macOS 13+、Xcode 命令行工具、Node.js LTS、go.mod 指定的 Go：
 
 ```bash
 git clone https://github.com/luweiCN/token-meter.git

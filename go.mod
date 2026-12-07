@@ -3,6 +3,7 @@ module github.com/luweiCN/token-meter
 go 1.27.4
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/aymanbagabas/go-pty v0.2.3
 	github.com/bytemare/opaque v0.18.0
 	github.com/coder/websocket v1.8.15

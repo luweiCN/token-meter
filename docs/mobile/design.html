@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TokenMeter 移动端设计稿</title>
+<link rel="stylesheet" href="mockup.css">
+<style>
+  .board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; max-width: 780px; margin: auto; }
+  .board .tablet { grid-column: 1 / -1; }
+  .board .phone { display: flex; flex-direction: column; }
+  .board .phone .screen { flex: 1; }
+  @media (max-width: 639px) { .board { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<main class="board">
+  <figure class="phone" aria-label="iPhone 账户额度"><div class="system">9:41 <b>◢ ▰</b></div><header class="toolbar">额度 <span class="control">↻</span></header><div class="screen" data-show="quota-details"></div><div class="tabbar" data-show="tabs-quotas"></div></figure>
+  <figure class="phone" aria-label="iPhone 设备用量"><div class="system">9:41 <b>◢ ▰</b></div><header class="toolbar">设备 <span class="control">↻</span></header><div class="screen" data-show="device-details"></div><div class="tabbar" data-show="tabs-devices"></div></figure>
+  <figure class="phone" aria-label="iPhone 深色总览"><div class="system">9:41 <b>◢ ▰</b></div><header class="toolbar">总览 <span class="control" aria-label="刷新">↻</span></header><div class="screen" data-overview></div><div class="tabbar" data-tabs></div></figure>
+  <figure class="phone light" aria-label="iPhone 浅色总览"><div class="system">9:41 <b>◢ ▰</b></div><header class="toolbar">总览 <span class="control" aria-label="刷新">↻</span></header><div class="screen" data-overview></div><div class="tabbar" data-tabs></div></figure>
+  <figure class="tablet" aria-label="iPad 深色总览"><aside class="sidebar"><b>TokenMeter</b><div data-tabs></div></aside><div class="tablet-body"><header class="toolbar">总览 <span class="control" aria-label="刷新">↻</span></header><div class="screen" data-overview></div></div></figure>
+</main>
+<template id="overview">
+  <div class="hero">
+    <p class="eyebrow">今日 Token</p>
+    <div class="metrics"><h1>20.42M</h1><div class="cost">估算费用<b>USD 6.78</b></div></div>
+    <div class="source"><span class="online">Studio Mac</span> <span>·</span> <span>2 台设备</span> <span>·</span> <span>读取于 14:32</span></div>
+  </div>
+  <div class="workspace">
+    <div><section>
+      <div class="section-title"><h2>近 7 天</h2><span class="link">周报　›</span></div>
+      <div class="plot">
+        <div class="readout"><span>11 月 25 日<strong>20.42M</strong></span><div class="toggle"><button aria-pressed="true">Token</button><button aria-pressed="false">费用</button></div></div>
+        <div class="chart"><div class="bars">
+          <div class="day" style="--value:31"><i></i><small>19</small></div>
+          <div class="day" style="--value:44"><i></i><small>20</small></div>
+          <div class="day" style="--value:24"><i></i><small>21</small></div>
+          <div class="day" style="--value:59"><i></i><small>22</small></div>
+          <div class="day" style="--value:54"><i></i><small>23</small></div>
+          <div class="day" style="--value:45"><i></i><small>24</small></div>
+          <div class="day" aria-pressed="true" style="--value:85"><i></i><small>25</small></div>
+        </div><div class="scale"><span>24M</span><span>16M</span><span>8M</span><span>0</span></div></div>
+        <div class="axis-room"></div>
+      </div>
+    </section></div>
+    <div><section>
+      <div class="section-title"><h2>账户额度</h2><span class="link">查看全部　›</span></div>
+      <div class="quota"><div class="quota-line">Claude Code <span class="figure low">24%</span></div><div class="track"><i class="low" style="--value:24"></i></div><div class="quota-meta"><span>5 小时窗口</span><span>16:00 重置</span></div></div>
+      <div class="quota"><div class="quota-line">Codex <span class="figure">68%</span></div><div class="track"><i style="--value:68"></i></div><div class="quota-meta"><span>每周窗口</span><span>11 月 28 日重置</span></div></div>
+    </section></div>
+  </div>
+</template>
+<template id="tabs"><span aria-current="page"><i>▥</i>总览</span><span><i>▣</i>设备</span><span><i>◴</i>额度</span><span><i>⚙︎</i>设置</span></template>
+
+<template id="quota-details">
+  <div class="source"><span class="online">Studio Mac</span> · <span>读取于 14:32</span></div>
+  <div class="detail-grid" style="margin-top: 14px">
+    <section class="plot reset-panel">
+      <div class="section-title"><h2>重置时间</h2></div>
+      <div class="state-note"><span>1 个窗口余量偏低</span><span>1 个窗口待更新</span></div>
+      <div class="reset-row reset-lead"><div class="countdown"><small>下一次</small>1小时28分钟<small>16:00</small></div><div><strong><i class="dot"></i>Claude Code　›</strong><small>5 小时 · 剩余 24%</small></div></div>
+      <div class="reset-row"><div><strong><i class="dot" style="--dot:var(--purple)"></i>Codex</strong><small>每周 · 剩余 68%</small></div><div class="countdown">3天4小时<small>11月28日 18:32</small></div></div>
+      <div class="reset-row"><div><strong><i class="dot"></i>Claude Code</strong><small>每周 · 剩余 70%</small></div><div class="countdown">3天9小时<small>11月29日 00:00</small></div></div>
+    </section>
+    <section>
+      <div class="section-title"><h2>所有账户</h2><span class="context-line">2 个</span></div>
+      <div class="quota-account"><h3><i class="dot"></i>Claude Code</h3><small>个人 · 额度读取于 14:31</small>
+        <div class="quota"><div class="quota-line">5 小时 <span class="figure low">24%</span></div><div class="track"><i class="low" style="--value:24"></i></div><div class="quota-meta"><span>余量偏低</span><span>今天 16:00 重置</span></div></div>
+        <div class="quota"><div class="quota-line">每周 <span class="figure">70%</span></div><div class="track"><i style="--value:70"></i></div><div class="quota-meta"><span>剩余</span><span>11 月 29 日重置</span></div></div>
+      </div>
+      <div class="quota-account" style="--provider:var(--purple)"><h3><i class="dot" style="--dot:var(--purple)"></i>Codex</h3><small>工作 · 额度读取于 14:29</small>
+        <div class="quota"><div class="quota-line">每周 <span class="figure">68%</span></div><div class="track"><i style="--value:68"></i></div><div class="quota-meta"><span>剩余</span><span>11 月 28 日重置</span></div></div>
+      </div>
+    </section>
+  </div>
+</template>
+<template id="device-details">
+  <div class="plot device-panel">
+    <div class="toggle periods"><button>今天</button><button aria-pressed="true">近 7 天</button><button>近 30 天</button></div>
+    <div class="panel-meta"><span>11月19日 – 11月25日</span><span>2 台设备</span></div>
+    <p class="eyebrow">Token 用量</p>
+    <div class="metrics"><h1>82.08M</h1><div class="cost">估算费用<b>USD 25.13</b></div></div>
+    <div class="source"><span class="online">Studio Mac</span> · <span>读取于 14:32</span></div>
+  </div>
+  <div class="detail-grid" style="margin-top: 17px">
+    <section><div class="section-title"><h2>设备排行</h2><span class="link">按 Token ﹀</span></div>
+      <div class="ranked-device"><div><strong>Studio Mac</strong><small>更新于 14:32</small></div><div class="reading">48.12M<small>USD 13.88</small></div><div class="rank-strip"><div class="track"><i style="--value:58.6"></i></div><span>59%</span></div></div>
+      <div class="ranked-device"><div><strong>MacBook Pro</strong><small>更新于 14:30</small></div><div class="reading">33.96M<small>USD 11.25</small></div><div class="rank-strip"><div class="track"><i style="--value:41.4"></i></div><span>41%</span></div></div>
+    </section>
+    <section><div class="section-title"><h2>我的连接</h2><span class="link">添加设备 ＋</span></div><div class="rank"><div><b>Studio Mac</b><small>当前读取 · 只读</small></div><span>···</span></div></section>
+  </div>
+</template>
+<template id="tabs-quotas"><span><i>▥</i>总览</span><span><i>▣</i>设备</span><span aria-current="page"><i>◴</i>额度</span><span><i>⚙︎</i>设置</span></template>
+<template id="tabs-devices"><span><i>▥</i>总览</span><span aria-current="page"><i>▣</i>设备</span><span><i>◴</i>额度</span><span><i>⚙︎</i>设置</span></template>
+<script>
+  document.querySelectorAll('[data-show]').forEach(element => {
+    element.append(document.getElementById(element.dataset.show).content.cloneNode(true));
+  });
+  for (const name of ['overview', 'tabs']) {
+    document.querySelectorAll('[data-' + name + ']').forEach(element => {
+      element.append(document.getElementById(name).content.cloneNode(true));
+    });
+  }
+</script>
+</html>

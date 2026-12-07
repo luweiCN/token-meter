@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -14,9 +15,18 @@ import (
 	"time"
 
 	assets "github.com/luweiCN/token-meter"
+	"github.com/luweiCN/token-meter/internal/account"
 )
 
 type rate struct{ InputPerMTok, OutputPerMTok, CacheReadPerMTok, CacheWrite5mPerMTok *float64 }
+
+func (r rate) windowPrice(model string) windowPrice {
+	return windowPrice{
+		Model: model, InputPerMTok: r.InputPerMTok, OutputPerMTok: r.OutputPerMTok,
+		CacheReadPerMTok: r.CacheReadPerMTok, CacheWritePerMTok: r.CacheWrite5mPerMTok,
+	}
+}
+
 type price struct {
 	rate
 	LongContext []struct {
@@ -45,18 +55,34 @@ func pricingCachePath(home string) string {
 
 func prices(home string) (catalog, error) {
 	data, e := os.ReadFile(pricingCachePath(home))
-	if os.IsNotExist(e) {
-		data = assets.BundledPricing
-	} else if e != nil {
+	if os.IsNotExist(e) || bytes.Equal(data, assets.BundledPricing) {
+		return decodeCatalog(assets.BundledPricing)
+	}
+	if e != nil {
 		return catalog{}, e
 	}
-	return decodeCatalog(data)
+	cached, err := decodeCatalog(data)
+	if err != nil {
+		return catalog{}, err
+	}
+	bundled, err := decodeCatalog(assets.BundledPricing)
+	if err != nil {
+		return catalog{}, err
+	}
+	for key, rate := range bundled.Models {
+		if _, present := cached.aliases[canonicalPriceKey(key)]; !present {
+			cached.Models[key] = rate
+		}
+	}
+	cached.indexPrices()
+	cached.fingerprint += ":" + bundled.fingerprint
+	return cached, nil
 }
 
 // The generator and the macOS calculator use the same official price prefixes.
 var pricingKeyPrefixes = []string{
 	"vertex_ai/", "bedrock/", "anthropic/", "openai/", "openai-codex/", "zai/",
-	"deepseek/", "gemini/", "meta/", "xai/",
+	"deepseek/", "gemini/", "meta/", "xai/", "minimax/",
 	"omniroute/", "9router/", "cx/", "opencode-go/", "ocg/",
 	"glm-cn/", "glm/", "antigravity/", "google-antigravity/", "zhipu-coding-plan/",
 }
@@ -90,7 +116,12 @@ func decodeCatalog(data []byte) (catalog, error) {
 		return c, fmt.Errorf("unsupported pricing catalog")
 	}
 	// Reprice cached sources when upgrading the model-key matching rule.
-	c.fingerprint = fmt.Sprintf("model-keys:%x", sha256.Sum256(data))
+	c.fingerprint = fmt.Sprintf("claude-effort:%x", sha256.Sum256(data))
+	c.indexPrices()
+	return c, nil
+}
+
+func (c *catalog) indexPrices() {
 	c.aliases = make(map[string]price, len(c.Models))
 	for _, key := range slices.Sorted(maps.Keys(c.Models)) {
 		canonical := canonicalPriceKey(key)
@@ -98,7 +129,6 @@ func decodeCatalog(data []byte) (catalog, error) {
 			c.aliases[canonical] = c.Models[key]
 		}
 	}
-	return c, nil
 }
 
 func (c catalog) modelPrice(model string) (price, bool) {
@@ -111,8 +141,26 @@ func (c catalog) modelPrice(model string) (price, bool) {
 			return p, true
 		}
 	}
-	p, ok := c.aliases[canonicalPriceKey(key)]
-	return p, ok
+	if p, ok := c.aliases[canonicalPriceKey(key)]; ok {
+		return p, true
+	}
+	if base := claudeEffortPriceKey(key); base != "" {
+		p, ok := c.aliases[base]
+		return p, ok
+	}
+	return price{}, false
+}
+
+func claudeEffortPriceKey(key string) string {
+	canonical := canonicalPriceKey(key)
+	if strings.Contains(strings.TrimPrefix(canonical, "agy/"), "/") {
+		return ""
+	}
+	base := strings.TrimSuffix(account.AntigravityBaseModel(key), "-tiered")
+	if !strings.HasPrefix(base, "claude-") || base == canonical {
+		return ""
+	}
+	return base
 }
 
 func (c catalog) estimate(m string, t time.Time, v Counts) (int64, bool) {
@@ -146,6 +194,25 @@ func (c catalog) estimate(m string, t time.Time, v Counts) (int64, bool) {
 			}
 		}
 	}
+	return r.costMicros(v)
+}
+
+func (c catalog) estimateUnpricedBucket(model string, tokens Counts) (int64, bool) {
+	p, ok := c.modelPrice(model)
+	// A bucket has no per-request time or cache-write TTL. Its total input is
+	// an upper bound on each request's context length.
+	if !ok || p.Tiered != nil || tokens.CacheWrite != 0 || tokens.Input < 0 {
+		return 0, false
+	}
+	for _, tier := range p.LongContext {
+		if tokens.Input > tier.ThresholdTokens || tokens.CacheRead > tier.ThresholdTokens-tokens.Input {
+			return 0, false
+		}
+	}
+	return p.rate.costMicros(tokens)
+}
+
+func (r rate) costMicros(v Counts) (int64, bool) {
 	var cost float64
 	for _, x := range []struct {
 		n int64
@@ -199,8 +266,11 @@ func (c catalog) quote(model string, custom map[string]customRate) (rate, bool) 
 	}
 	entry, has := custom[model]
 	if !has {
-		if canonical, found := custom[canonicalPriceKey(model)]; found {
-			entry, has = canonical, true
+		entry, has = custom[canonicalPriceKey(model)]
+	}
+	if !has {
+		if key := claudeEffortPriceKey(model); key != "" {
+			entry, has = custom[key]
 		}
 	}
 	if !has {

@@ -1,0 +1,348 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luweiCN/token-meter/internal/account"
+	"github.com/luweiCN/token-meter/internal/device"
+	"github.com/luweiCN/token-meter/internal/windowusage"
+)
+
+func TestViewerQuotaEstimatesMatchDesktopAndKeepLegacyUsage(t *testing.T) {
+	source, viewer := testStore(t), testStore(t)
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	first := now.Add(-25 * time.Minute)
+	read := now.Add(-10 * time.Minute)
+	reset := now.Add(4 * time.Hour)
+	const login = "viewer-fixture-login"
+	check(t, account.RememberIdentity(source.home, "codex", login, "viewer-fixture@example.com", first.Add(-time.Minute)))
+	duration := 300
+	sample := func(at time.Time, used float64) account.Snapshot {
+		left := 100 - used
+		return account.Snapshot{
+			ProviderID: "codex", DisplayName: "Codex", Status: "ok", FetchedAt: at.Format(time.RFC3339),
+			Groups: []account.Group{{Items: []account.Metric{{
+				ID: "5h", Label: "5 小时", Kind: "quota", UsedPercent: &used, RemainingPercent: &left,
+				ResetAt: reset.Format(time.RFC3339), WindowDurationMinutes: &duration,
+			}}}},
+		}
+	}
+	check(t, source.recordQuotaSnapshots([]account.Snapshot{sample(first, 60), sample(read, 65)}))
+	_, err := source.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
+		VALUES(?,?, 'codex','gpt-5',?,'test',4000000,0,0,0,2000000,0,1,0)`, source.id, first.Add(5*time.Minute).Unix(), login)
+	check(t, err)
+	_, err = source.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
+		VALUES(?,?, 'codex','gpt-5',?,'historical',100,0,400,0,0,0,1,0)`, source.id, now.AddDate(0, 0, -35).Unix(), login)
+	check(t, err)
+	plan := tokenPlan{ID: "daily", Name: "日常开发", Entries: []tokenPlanEntry{{ModelID: "gpt-5", Mode: "share", Quantity: new(int64(10_000))}}}
+	changed, err := source.writeActiveTokenPlan("codex", &plan)
+	check(t, err)
+	if !changed {
+		t.Fatal("active plan was not persisted")
+	}
+	remaining := 35.0
+	quota := Quota{Provider: "codex", Account: source.id, Observed: read.Format(time.RFC3339), Windows: []Window{
+		{ID: "5h", Label: "5 小时", Remaining: &remaining, ResetAt: reset.Format(time.RFC3339)},
+	}}
+	check(t, source.publish(nil, []Quota{quota}, 0))
+	server := testPeerServer(t, source)
+	check(t, source.addPeer(viewer.id, "", "viewer"))
+
+	route := device.Route{ID: source.id, Direct: server.Listener.Addr().String()}
+	client, err := device.PeerClient(viewer.key, route, 5*time.Second)
+	check(t, err)
+	defer client.CloseIdleConnections()
+	day := now.In(time.Local).Format(time.DateOnly)
+	readReport := func(host, from, to string, optIn bool) Report {
+		t.Helper()
+		var report Report
+		details := device.UsageSummary
+		if optIn {
+			details = device.UsageLegacyModelPlans
+		}
+		check(t, device.FetchUsage(context.Background(), client, route, host, from, to, details, &report))
+		return report
+	}
+
+	if report := readReport("", day, day, false); report.QuotaDetails != nil || len(report.Quotas) != 1 {
+		t.Fatalf("legacy report changed: %+v", report)
+	}
+	if report := readReport(source.id, day, day, true); report.QuotaDetails != nil {
+		t.Fatal("device-filtered requests exposed whole-source estimates")
+	}
+	if report := readReport("", "", day, true); report.QuotaDetails != nil {
+		t.Fatal("history requests calculated a latest quota estimate")
+	}
+	report := readReport("", day, day, true)
+	if len(report.QuotaDetails) != 1 || len(report.QuotaDetails[0].Windows) != 1 {
+		t.Fatalf("quota details: %+v", report.QuotaDetails)
+	}
+	got := report.QuotaDetails[0].Windows[0].Estimate
+	desktop, err := source.windowReport(windowFilter{details: true})
+	check(t, err)
+	want := desktop.Groups[0].Windows[0].Valuation
+	if got == nil || !reflect.DeepEqual(got, want) || got.FullTokens == nil || *got.FullTokens != 80_000_000 ||
+		got.Tokens == nil || *got.Tokens != 28_000_000 || got.CostMicros == nil || *got.CostMicros != 14_000_000 {
+		t.Fatalf("mobile estimate %+v, desktop estimate %+v", got, want)
+	}
+	gotPlan := report.QuotaDetails[0].Windows[0].ModelPlan
+	wantPlan := desktop.Groups[0].Windows[0].ModelPlan
+	if gotPlan == nil || !reflect.DeepEqual(gotPlan, wantPlan) || gotPlan.Name != "日常开发" ||
+		gotPlan.TotalTokens == nil || len(gotPlan.Allocations) != 1 ||
+		gotPlan.Allocations[0].APIPrice == nil || gotPlan.Allocations[0].USDPerMillion == nil ||
+		gotPlan.Allocations[0].PromptCache == nil || *gotPlan.Allocations[0].PromptCache != (windowusage.PromptCacheHistory{MedianHitRate: 0.4, Days: 2}) {
+		t.Fatalf("mobile plan %+v, desktop plan %+v", gotPlan, wantPlan)
+	}
+	var localPlans Report
+	check(t, device.FetchUsage(t.Context(), client, route, "", day, day, device.UsageQuotaDetails, &localPlans))
+	if len(localPlans.QuotaDetails) != 1 || localPlans.QuotaDetails[0].Windows[0].Estimate == nil ||
+		localPlans.QuotaDetails[0].Windows[0].ModelPlan != nil {
+		t.Fatal("a client that keeps plans locally should receive quota details without a desktop plan")
+	}
+	recorded := localPlans.QuotaDetails[0].Windows[0].RecordedUsage
+	if recorded == nil || !recorded.From.Equal(reset.Add(-5*time.Hour)) || recorded.Partial || len(recorded.Models) != 1 {
+		t.Fatalf("unexpected recorded usage: %+v", recorded)
+	}
+	model := recorded.Models[0]
+	if model.Model != "gpt-5" || model.Tokens != 4_000_000 || model.CostMicros != 2_000_000 ||
+		model.CacheHitRate == nil || *model.CacheHitRate != 0 {
+		t.Fatalf("unexpected model usage: %+v", model)
+	}
+	data, err := json.Marshal(report.QuotaDetails)
+	check(t, err)
+	for _, key := range []string{`"devices"`, `"plannerModels"`, `"quantity"`, `"entries"`, `"mix"`, `"input"`, `"output"`} {
+		if strings.Contains(string(data), key) {
+			t.Fatalf("unexpected desktop-only field %s", key)
+		}
+	}
+	_, err = source.writeActiveTokenPlan("codex", nil)
+	check(t, err)
+	if fresh := readReport("", day, day, true); fresh.QuotaDetails[0].Windows[0].ModelPlan != nil {
+		t.Fatal("cleared plan remained on a fresh read of the same quota observation")
+	}
+	query := viewerPlanRequest{Provider: "codex", Account: login, Window: "5h"}
+	body, err := json.Marshal(query)
+	check(t, err)
+	var choices viewerPlanResponse
+	check(t, device.FetchQuotaPlan(t.Context(), client, route, body, &choices))
+	if len(choices.Models) != 1 || choices.Models[0].ID != "gpt-5" || choices.Estimate != nil {
+		t.Fatalf("unexpected model choices: %+v", choices)
+	}
+	query.Plan = &tokenPlan{ID: "local-draft", Name: "手机方案", Entries: []tokenPlanEntry{{
+		ModelID: "gpt-5", Mode: "tokens", Quantity: new(int64(20_000_000)),
+	}}}
+	body, err = json.Marshal(query)
+	check(t, err)
+	var preview viewerPlanResponse
+	check(t, device.FetchQuotaPlan(t.Context(), client, route, body, &preview))
+	if preview.Estimate == nil || preview.Estimate.ID != "local-draft" || preview.Estimate.TotalTokens == nil ||
+		*preview.Estimate.TotalTokens != 20_000_000 || preview.Estimate.Allocations[0].PromptCache == nil {
+		t.Fatalf("draft was not calculated from the source ledger: %+v", preview.Estimate)
+	}
+	if len(source.activeTokenPlans()) != 0 {
+		t.Fatal("the viewer changed saved balances or desktop plans")
+	}
+
+	// The weekly quota has an official reading but no matching estimation samples.
+	quota.Windows = append(quota.Windows, Window{ID: "7d", Remaining: &remaining})
+	check(t, source.publish([]Bucket{{
+		Day:   now.AddDate(0, 0, -50).In(time.Local).Format(time.DateOnly),
+		Agent: "codex", Model: "gpt-5-mini", Counts: Counts{Input: 20, CacheRead: 80},
+	}}, []Quota{quota}, 0))
+	readPlan := func(window string) viewerPlanResponse {
+		t.Helper()
+		query.Window = window
+		query.Plan.Entries[0].ModelID = "gpt-5-mini"
+		body, err := json.Marshal(query)
+		check(t, err)
+		var result viewerPlanResponse
+		check(t, device.FetchQuotaPlan(t.Context(), client, route, body, &result))
+		return result
+	}
+	short, week := readPlan("5h"), readPlan("7d")
+	if !reflect.DeepEqual(short.Models, week.Models) || len(week.Models) != 2 {
+		t.Fatalf("provider history must be available for both quota windows: %+v / %+v", short.Models, week.Models)
+	}
+	if week.Estimate == nil || week.Estimate.BudgetMicros != nil || len(week.Estimate.Allocations) != 1 ||
+		week.Estimate.Allocations[0].CostMicros == nil || week.Estimate.Allocations[0].PromptCache == nil {
+		t.Fatalf("fixed token estimate requires pricing and usage, not a window budget: %+v", week.Estimate)
+	}
+
+	_, err = source.db.Exec(`UPDATE fine_usage SET cost=2500000, hit=1000000
+		WHERE device=? AND start=? AND agent='codex' AND model='gpt-5'`, source.id, first.Add(5*time.Minute).Unix())
+	check(t, err)
+	check(t, device.FetchUsage(t.Context(), client, route, "", day, day, device.UsageQuotaDetails, &localPlans))
+	refreshed := localPlans.QuotaDetails[0].Windows[0]
+	if refreshed.ObservedAt != read.Format(time.RFC3339) || refreshed.RecordedUsage == nil || len(refreshed.RecordedUsage.Models) != 1 {
+		t.Fatalf("ledger corrections should not require a new quota reading: %+v", refreshed)
+	}
+	model = refreshed.RecordedUsage.Models[0]
+	if model.Tokens != 5_000_000 || model.CostMicros != 2_500_000 || model.CacheHitRate == nil || *model.CacheHitRate != 0.2 {
+		t.Fatalf("corrected usage was not returned: %+v", model)
+	}
+
+	resetStart := now.Add(-5 * time.Minute)
+	reset = resetStart.Add(5 * time.Hour)
+	check(t, source.recordQuotaSnapshots([]account.Snapshot{sample(resetStart, 0)}))
+	quota.Observed = resetStart.Format(time.RFC3339)
+	quota.Windows[0].Remaining = new(float64(100))
+	quota.Windows[0].ResetAt = reset.Format(time.RFC3339)
+	check(t, source.publish(nil, []Quota{quota}, 0))
+	localPlans = Report{}
+	check(t, device.FetchUsage(t.Context(), client, route, "", day, day, device.UsageQuotaDetails, &localPlans))
+	newWindow := localPlans.QuotaDetails[0].Windows[0]
+	if newWindow.Estimate != nil || newWindow.Basis == nil || newWindow.Basis.Previous == nil {
+		t.Fatalf("the reset must clear the estimate and keep both cycles visible: %+v", newWindow)
+	}
+	current, previous := newWindow.Basis.Current, newWindow.Basis.Previous
+	if !reflect.DeepEqual(current.Readings, []windowusage.WindowObservation{{At: resetStart, Remaining: 100}}) ||
+		len(previous.Readings) != 2 || len(previous.Samples) != 1 || previous.Samples[0].Tokens == nil || *previous.Samples[0].Tokens != 5_000_000 {
+		t.Fatalf("the comparison must come from current readings and the corrected previous ledger: %+v", newWindow.Basis)
+	}
+
+	quota.Windows[0].ResetAt = reset.Add(time.Hour).Format(time.RFC3339)
+	check(t, source.publish(nil, []Quota{quota}, 0))
+	localPlans = Report{}
+	check(t, device.FetchUsage(t.Context(), client, route, "", day, day, device.UsageQuotaDetails, &localPlans))
+	if mismatch := localPlans.QuotaDetails[0].Windows[0]; mismatch.Basis != nil {
+		t.Fatalf("no basis should attach to an unmatched reset: %+v", mismatch)
+	}
+}
+
+func TestViewerPlanQuotesClaudeAndCodexWithoutAQuotaReading(t *testing.T) {
+	source, viewer := testStore(t), testStore(t)
+	server := testPeerServer(t, source)
+	check(t, source.addPeer(viewer.id, "", "viewer"))
+	route := device.Route{ID: source.id, Direct: server.Listener.Addr().String()}
+	client, err := device.PeerClient(viewer.key, route, 5*time.Second)
+	check(t, err)
+	defer client.CloseIdleConnections()
+	date := day(time.Now())
+	check(t, source.publish([]Bucket{
+		{Day: date, Agent: "claude-code", Model: "claude-sonnet-5-5", Counts: Counts{Input: 100, CacheRead: 900}},
+		{Day: date, Agent: "codex", Model: "gpt-6.2-sol", Counts: Counts{Input: 100, CacheRead: 900}},
+	}, nil, 0))
+	var report Report
+	check(t, device.FetchUsage(t.Context(), client, route, "", date, date, device.UsageQuotaDetails, &report))
+	if len(report.Quotas) != 0 || !reflect.DeepEqual(report.PlanningProviders, []string{"claude-code", "codex"}) {
+		t.Fatalf("model-only providers should be available without invented quotas: %+v", report)
+	}
+	for _, bucket := range report.Agents {
+		query := viewerPlanRequest{Provider: bucket.Agent, Plan: &tokenPlan{ID: "estimate", Name: "用量方案",
+			Entries: []tokenPlanEntry{{Mode: "tokens", ModelID: bucket.Model, Quantity: new(int64(1_000_000))}},
+		}}
+		body, err := json.Marshal(query)
+		check(t, err)
+		var result viewerPlanResponse
+		check(t, device.FetchQuotaPlan(t.Context(), client, route, body, &result))
+		if result.Estimate == nil || result.Estimate.BudgetMicros != nil || result.Estimate.TotalCostMicros == nil ||
+			*result.Estimate.TotalCostMicros <= 0 || len(result.Estimate.Allocations) != 1 {
+			t.Fatalf("%s estimate: %+v", bucket.Agent, result.Estimate)
+		}
+		row := result.Estimate.Allocations[0]
+		if row.ModelID != bucket.Model || row.APIPrice == nil || row.APIPrice.InputPerMTok == nil ||
+			row.USDPerMillion == nil || row.PromptCache == nil || row.PromptCache.MedianHitRate != 0.9 {
+			t.Fatalf("%s API price and cache history: %+v", bucket.Agent, row)
+		}
+		_, err = source.writeActiveTokenPlan(query.Provider, query.Plan)
+		check(t, err)
+	}
+	desktop, err := source.windowReport(windowFilter{details: true})
+	check(t, err)
+	if len(desktop.ProviderPlans) != 2 {
+		t.Fatalf("model-only desktop plans: %+v", desktop.ProviderPlans)
+	}
+	for _, plan := range desktop.ProviderPlans {
+		if plan.ModelPlan == nil || plan.ModelPlan.TotalCostMicros == nil || *plan.ModelPlan.TotalCostMicros <= 0 {
+			t.Fatalf("desktop provider plan did not have an API estimate: %+v", plan)
+		}
+	}
+}
+
+func TestQuotaReportPricesUnpricedAntigravityHistoryAtReadTime(t *testing.T) {
+	s := testStore(t)
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	first, last, reset := now.Add(-30*time.Minute), now.Add(-15*time.Minute), now.Add(3*time.Hour)
+	writeTestFile(t, pricingCachePath(s.home), []byte(`{"schemaVersion":2,"models":{
+		"claude-sonnet-5-5":{"inputPerMTok":2,"outputPerMTok":10,"cacheReadPerMTok":0.1}
+	}}`))
+	for index, at := range []time.Time{first, last} {
+		used := 20.0 + float64(5*index)
+		_, err := s.db.Exec(`INSERT INTO quota_read(provider,account_hash,device,window_id,observed,used_percent,remaining_percent,reset_at,duration_sec)
+			VALUES('antigravity','agy-login',?,'3p-5h',?,?,?,?,18000)`, s.id, at.Unix(), used, 100-used, reset.Unix())
+		check(t, err)
+	}
+	_, err := s.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events)
+		VALUES(?,?,'antigravity-cli','agy/claude-sonnet-5-5-medium','agy-login','replica',1000000,200000,1000000,0,0,2,2)`,
+		s.id, first.Add(5*time.Minute).Unix())
+	check(t, err)
+	report, err := s.windowReport(windowFilter{viewerQuotas: true, viewerDay: day(now)})
+	check(t, err)
+	if len(report.Groups) != 1 || len(report.Groups[0].Windows) != 1 {
+		t.Fatalf("missing Antigravity window: %+v", report.Groups)
+	}
+	window := report.Groups[0].Windows[0]
+	if window.Valuation == nil || window.Valuation.FullCostMicros == nil || *window.Valuation.FullCostMicros != 82_000_000 {
+		t.Fatalf("missing API budget for known Claude rate: %+v", window.Valuation)
+	}
+	usage := window.recordedUsage
+	if usage == nil || len(usage.Models) != 1 || usage.Models[0].Model != "claude-sonnet-5-5" ||
+		usage.Models[0].CostMicros != 4_100_000 || usage.Models[0].UnknownCost != 0 || usage.Models[0].Tokens != 2_200_000 {
+		t.Fatalf("model total did not use the same price match: %+v", usage)
+	}
+	var cost, unknown int64
+	check(t, s.db.QueryRow("SELECT cost, unknown_cost FROM fine_usage").Scan(&cost, &unknown))
+	if cost != 0 || unknown != 2 {
+		t.Fatal("the report changed replicated ledger rows")
+	}
+}
+
+func TestViewerQuotaUsesHistoricalIdentityForOlderLinkedReading(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Second)
+	remaining := 40.0
+	quota := Quota{Provider: "codex", Account: "other-device", Observed: at.Format(time.RFC3339),
+		Windows: []Window{{ID: "5h", Remaining: &remaining}}}
+	groups := []windowAccount{
+		{Provider: "codex", Hash: "same-login", Devices: []windowDevice{{ID: "other-device"}}},
+		{Provider: "codex", Hash: "different-login", Devices: []windowDevice{{ID: "other-device"}}},
+	}
+	readings := []windowusage.Reading{
+		{Provider: "codex", Device: "other-device", AccountHash: "same-login", At: at, WindowID: "5h", Remaining: remaining, HasPercent: true},
+	}
+	if got := viewerQuotaGroup(quota, groups, readings); got != 0 {
+		t.Fatalf("older reading resolved to group %d", got)
+	}
+	readings = append(readings, windowusage.Reading{
+		Provider: "codex", Device: "other-device", AccountHash: "different-login", At: at, WindowID: "5h",
+		Remaining: remaining, HasPercent: true,
+	})
+	if got := viewerQuotaGroup(quota, groups, readings); got != -1 {
+		t.Fatalf("ambiguous reading attached to group %d", got)
+	}
+}
+
+func TestViewerQuotaOmitsAnOlderUnassignedCodexReplicaOnly(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	current := windowAccount{Provider: "codex", Hash: "verified-login", Windows: []windowView{{
+		ID: "codex-primary", ReadingAt: now.Format(time.RFC3339), ResetAt: now.AddDate(0, 0, 7).Format(time.RFC3339),
+	}}}
+	old := Quota{Provider: "codex", Account: "older-laptop", Observed: now.Add(-72 * time.Hour).Format(time.RFC3339),
+		Windows: []Window{{ID: "codex-primary", ResetAt: now.AddDate(0, 0, 3).Format(time.RFC3339)}}}
+	if !olderUnassignedCodex(old, current, nil) {
+		t.Fatal("the older, unassigned copy of the verified window should not be rendered")
+	}
+	if olderUnassignedCodex(old, current, []windowusage.Reading{{
+		Provider: "codex", Device: old.Account, AccountHash: "different-login",
+	}}) {
+		t.Fatal("a separately identified account must retain its own window")
+	}
+	old.Provider = "grok"
+	if olderUnassignedCodex(old, current, nil) {
+		t.Fatal("the Codex fallback must not conflate Grok accounts")
+	}
+}

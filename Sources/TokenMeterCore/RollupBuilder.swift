@@ -4,6 +4,7 @@ import Foundation
 /// 时区变更后重建即可，不必重扫源文件。
 public final class RollupBuilder {
     private let database: SQLiteDatabase
+    private static let missingDollarPrice = "e.cost_source = 'unknown' AND (e.tokens_reported != 0 OR e.credits_picos IS NULL)"
 
     public init(database: SQLiteDatabase) {
         self.database = database
@@ -60,7 +61,7 @@ public final class RollupBuilder {
                 -- 显得"精确"但其实偏低。cost_unknown_events 记下有多少行未定价，
                 -- 让调用方能察觉这个总额不完整。
                 coalesce(sum(e.cost_usd_micros), 0),
-                sum(CASE WHEN e.cost_source = 'unknown' THEN 1 ELSE 0 END),
+                sum(CASE WHEN \(Self.missingDollarPrice) THEN 1 ELSE 0 END),
                 sum(CASE WHEN e.tokens_reported = 0 THEN 1 ELSE 0 END),
                 coalesce(sum(e.credits_picos), 0),
                 count(e.credits_picos)
@@ -117,7 +118,7 @@ public final class RollupBuilder {
                 count(*),
                 coalesce(sum(e.tokens_total), 0),
                 coalesce(sum(e.cost_usd_micros), 0),
-                sum(CASE WHEN e.cost_source = 'unknown' THEN 1 ELSE 0 END),
+                sum(CASE WHEN \(Self.missingDollarPrice) THEN 1 ELSE 0 END),
                 sum(CASE WHEN e.tokens_reported = 0 THEN 1 ELSE 0 END),
                 coalesce(sum(e.credits_picos), 0),
                 count(e.credits_picos),

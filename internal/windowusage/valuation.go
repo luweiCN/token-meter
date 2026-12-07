@@ -14,8 +14,6 @@ const (
 	regimeRatio       = 2.0
 	regimeMajorityNum = 3
 	regimeMajorityDen = 4
-	crossCycleMinObs  = 2
-	cycleGraduateObs  = 5
 	inCycleMinObs     = 3
 )
 
@@ -107,12 +105,16 @@ func extractObservations(samples []MeterSample, value func(MeterSample) *int64) 
 }
 
 func medianObservations(obs []observation) float64 {
-	if len(obs) == 0 {
-		return 0
-	}
 	values := make([]float64, len(obs))
 	for i, item := range obs {
 		values[i] = item.value
+	}
+	return median(values)
+}
+
+func median(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
 	}
 	sort.Float64s(values)
 	mid := values[len(values)/2]
@@ -162,72 +164,6 @@ func shiftedDirection(obs []observation, baseline float64, minObs int) int {
 		return 0
 	}
 	return dir
-}
-
-func countIndependentObservations(samples []MeterSample) int {
-	count := 0
-	for i := 0; i < len(samples); {
-		j := i + 1
-		if samples[i].ToAt != "" {
-			for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
-				j++
-			}
-		}
-		hasMetric := false
-		for k := i; k < j; k++ {
-			if samples[k].CostMicros != nil || samples[k].Tokens != nil {
-				hasMetric = true
-				break
-			}
-		}
-		if hasMetric {
-			count++
-		}
-		i = j
-	}
-	return count
-}
-
-func shouldStopBeforeOlder(kept, older []MeterSample) bool {
-	if countIndependentObservations(kept) >= cycleGraduateObs {
-		return true
-	}
-	keptCost := extractObservations(kept, costValue)
-	olderCost := extractObservations(older, costValue)
-	if len(keptCost) >= crossCycleMinObs && len(olderCost) > 0 {
-		return shiftedDirection(keptCost, medianObservations(olderCost), crossCycleMinObs) != 0
-	}
-	keptTok := extractObservations(kept, tokenValue)
-	olderTok := extractObservations(older, tokenValue)
-	if len(keptTok) >= crossCycleMinObs && len(olderTok) > 0 {
-		return shiftedDirection(keptTok, medianObservations(olderTok), crossCycleMinObs) != 0
-	}
-	return false
-}
-
-// selectWindowSamples walks eligible cycles from newest to oldest, skipping
-// empty cycles, stopping once newer cycles graduate (>= 5 independent
-// observations) or show a cross-cycle regime shift (>= 2 independent
-// observations shifted >= 2x / <= 0.5x), then trims any mid-cycle trailing shift.
-func selectWindowSamples(cycles [][]MeterSample) []MeterSample {
-	var kept []MeterSample
-	for i := len(cycles) - 1; i >= 0; i-- {
-		cycle := cycles[i]
-		if len(cycle) == 0 {
-			continue
-		}
-		if len(kept) > 0 && shouldStopBeforeOlder(kept, cycle) {
-			break
-		}
-		next := make([]MeterSample, 0, len(cycle)+len(kept))
-		next = append(next, cycle...)
-		next = append(next, kept...)
-		kept = next
-	}
-	if len(kept) == 0 {
-		return nil
-	}
-	return trimTrailingRegimeShift(kept)
 }
 
 func withinRegime(value, median float64) bool {
@@ -322,10 +258,19 @@ func estimateValue(step, remaining float64, samples []MeterSample, percent bool)
 	if len(samples) == 0 {
 		return nil
 	}
+	costs, tokens := costsInSamples(samples), measureSamples(samples, tokenValue)
+	if !percent {
+		costs = typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
+			return sample.CostMicros, &sample.CostExcluded
+		})
+		tokens = typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
+			return sample.Tokens, &sample.TokenExcluded
+		})
+	}
+	if costs.count == 0 && tokens.count == 0 {
+		return nil
+	}
 	result := &Valuation{Step: step, Samples: samples}
-	costs := typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
-		return sample.CostMicros, &sample.CostExcluded
-	})
 	if costs.count > 0 {
 		result.StepCostMicros = roundedCount(costs.median)
 		result.CostMicros = roundedCount(costs.median * remaining / step)
@@ -333,9 +278,6 @@ func estimateValue(step, remaining float64, samples []MeterSample, percent bool)
 			result.FullCostMicros = roundedCount(costs.median * 100 / step)
 		}
 	}
-	tokens := typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
-		return sample.Tokens, &sample.TokenExcluded
-	})
 	if tokens.count > 0 {
 		result.StepTokens = roundedCount(tokens.median)
 		result.Tokens = roundedCount(tokens.median * remaining / step)
@@ -344,6 +286,27 @@ func estimateValue(step, remaining float64, samples []MeterSample, percent bool)
 		}
 	}
 	return result
+}
+
+func completePercentageSamples(samples []MeterSample) []MeterSample {
+	if n := len(samples); n > 0 && samples[n-1].To-samples[n-1].From < percentStep-1e-6 {
+		return samples[:n-1]
+	}
+	return samples
+}
+
+func currentWindowValuation(remaining float64, samples []MeterSample) *Valuation {
+	complete := completePercentageSamples(samples)
+	if value := estimateValue(percentStep, remaining, complete, true); value != nil {
+		return value
+	}
+	if len(complete) < len(samples) {
+		tail := samples[len(complete)]
+		if span := tail.To - tail.From; span >= minSpan-1e-6 {
+			return estimateValue(span, remaining, samples[len(complete):], true)
+		}
+	}
+	return nil
 }
 
 func roundedCount(value float64) *int64 {
@@ -420,6 +383,18 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 	epsilon := step * 1e-9
 	var progress, cost, tokens float64
 	unpriced := false
+	appendSample := func(end float64) {
+		sample := MeterSample{
+			From: sampleStart, To: end, Tokens: pricedValue(tokens),
+			FromAt: sampleStartAt.UTC().Format(time.RFC3339), ToAt: cursor.At.UTC().Format(time.RFC3339),
+		}
+		if !unpriced {
+			sample.CostMicros = pricedValue(cost)
+		}
+		if percent || sample.CostMicros != nil || sample.Tokens != nil {
+			samples = append(samples, sample)
+		}
+	}
 
 	for _, next := range points[1:] {
 		if next.Used < cursor.Used {
@@ -441,20 +416,14 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 			if progress < step-epsilon {
 				continue
 			}
-			sample := MeterSample{
-				From: sampleStart, To: sampleStart + step, Tokens: pricedValue(tokens),
-				FromAt: sampleStartAt.UTC().Format(time.RFC3339), ToAt: next.At.UTC().Format(time.RFC3339),
-			}
-			if !unpriced {
-				sample.CostMicros = pricedValue(cost)
-			}
-			if sample.CostMicros != nil || sample.Tokens != nil {
-				samples = append(samples, sample)
-			}
+			appendSample(sampleStart + step)
 			sampleStart += step
 			sampleStartAt = next.At
 			progress, cost, tokens, unpriced = 0, 0, 0, false
 		}
+	}
+	if percent && progress > epsilon {
+		appendSample(sampleStart + progress)
 	}
 	return samples
 }

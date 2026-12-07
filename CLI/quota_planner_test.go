@@ -21,17 +21,19 @@ func TestPlannerReusesCatalogAndScopedObservedMix(t *testing.T) {
 			"gpt-old":    {rate: rate{InputPerMTok: &input, OutputPerMTok: &output}},
 		}},
 	}
-	window := windowusage.Estimate{RecentModels: []windowusage.ModelUsage{
-		{Model: "gpt-first", Mix: windowusage.TokenMix{Input: 100, CacheRead: 100}},
-		{Model: "gpt-old", Mix: windowusage.TokenMix{Output: 100}},
+	window := windowusage.Estimate{Models: []windowusage.ModelUsage{
+		{Model: "gpt-first", RecentMix: windowusage.TokenMix{Input: 100, CacheRead: 100},
+			PromptCache: &windowusage.PromptCacheHistory{MedianHitRate: 0.65, Days: 10}},
+		{Model: "gpt-old", RecentMix: windowusage.TokenMix{Output: 100}},
 	}}
 	models := p.models(windowusage.Account{Provider: "codex", Hash: "same-login"}, window)
 	if len(models) != 2 || models[0].Label != "First" || models[0].MixSource != "model" ||
-		models[0].USDPerMillion == nil || *models[0].USDPerMillion != 1.05 {
+		models[0].USDPerMillion == nil || *models[0].USDPerMillion != 1.05 || models[0].PromptCache == nil || models[0].PromptCache.Days != 10 ||
+		models[0].CacheReadShare == nil || *models[0].CacheReadShare != 0.5 {
 		t.Fatalf("wrong cached picker or model price: %+v", models)
 	}
 	if models[1].MixSource != "pool" || models[1].Mix.Output != 100 || models[1].USDPerMillion != nil ||
-		models[1].Unavailable != "price" {
+		models[1].Unavailable != "price" || models[1].PromptCache != nil {
 		t.Fatalf("missing cache price was not surfaced: %+v", models[1])
 	}
 	other := p.models(windowusage.Account{Provider: "codex", Hash: "other-login"}, window)
@@ -58,9 +60,9 @@ func TestPlannerOffersOfficialAGYModelsBeforeUsage(t *testing.T) {
 	if len(models) != 1 || models[0].ID != "claude-opus-5-5" || models[0].Unavailable != "usage" || models[0].USDPerMillion != nil {
 		t.Fatalf("wrong third-party options before usage: %+v", models)
 	}
-	window.RecentModels = []windowusage.ModelUsage{{Model: "claude-opus-5-5-medium", Mix: windowusage.TokenMix{Input: 1, Output: 1}}}
+	window.Models = []windowusage.ModelUsage{{Model: "claude-opus-5-5", HistoricalMix: windowusage.TokenMix{Input: 1, Output: 1}}}
 	models = p.models(account, window)
-	if len(models) != 1 || models[0].MixSource != "model" || models[0].USDPerMillion == nil || *models[0].USDPerMillion != 9 {
+	if len(models) != 1 || models[0].MixSource != "history" || models[0].USDPerMillion == nil || *models[0].USDPerMillion != 9 {
 		t.Fatalf("third-party usage was not associated with the base model: %+v", models)
 	}
 }

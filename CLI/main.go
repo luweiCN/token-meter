@@ -120,6 +120,19 @@ func (s *Store) command(ctx context.Context, args []string) error {
 		return s.usage(ctx, args[1:])
 	case "windows", "_quota-report":
 		return s.windowsCommand(args[1:], args[0] == "_quota-report")
+	case "_active-token-plan":
+		if len(args) != 2 {
+			break
+		}
+		var plan *tokenPlan
+		if err := readTokenPlanPayload(os.Stdin, &plan); err != nil {
+			return err
+		}
+		changed, err := s.writeActiveTokenPlan(args[1], plan)
+		if err != nil {
+			return err
+		}
+		return printJSON(changed)
 	case "sync":
 		return s.sync(ctx)
 	case "pair":
@@ -223,6 +236,9 @@ func entry() error {
 	if len(os.Args) == 2 && os.Args[1] == "_check" {
 		return selfCheck()
 	}
+	if len(os.Args) == 4 && os.Args[1] == "_check-replacement" {
+		return verifyRuntimeSignature(context.Background(), os.Args[2], os.Args[3])
+	}
 	home, e := os.UserHomeDir()
 	if e != nil {
 		if owner, err := user.Current(); err == nil {
@@ -242,6 +258,20 @@ func entry() error {
 	if len(args) == 0 || args[0] == "help" {
 		fmt.Println(help)
 		return nil
+	}
+	if len(args) == 1 && args[0] == "_token-plan-preview" {
+		var requests []struct {
+			Entries []tokenPlanEntry `json:"entries"`
+			Scope   tokenPlanScope   `json:"scope"`
+		}
+		if err := readTokenPlanPayload(os.Stdin, &requests); err != nil {
+			return err
+		}
+		results := make([]tokenPlanEstimate, len(requests))
+		for i, request := range requests {
+			results[i] = estimateTokenPlan(request.Entries, request.Scope)
+		}
+		return printJSON(results)
 	}
 	if *homeDir == "" {
 		return errors.New("supply --home for the agent account")

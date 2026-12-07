@@ -238,12 +238,17 @@ func collectCodex(ctx context.Context, e Environment, p Provider) (Snapshot, err
 	s := NewSnapshot(p)
 	s.AccountCredits = codexWallet("unavailable", nil)
 	program, err := findCodex(e)
-	if err != nil {
-		return s, err
+	if err == nil {
+		var state codexState
+		state, err = program.read(ctx)
+		if err == nil {
+			s, err = state.snapshot(p)
+		}
 	}
-	state, err := program.read(ctx)
-	if err != nil {
-		return s, err
+	if err != nil && codexIdentity(codexAuthHome(e.Home)) == "" {
+		if snapshot, hermesErr := collectHermesCodex(ctx, e, p); !errors.Is(hermesErr, errHermesCodexNotConfigured) {
+			return snapshot, hermesErr
+		}
 	}
-	return state.snapshot(p)
+	return s, err
 }

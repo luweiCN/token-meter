@@ -1,0 +1,53 @@
+/* Connection management uses the same stable surfaces as the device list. */
+.source-overview {
+  min-height:68px; width:100%; padding:10px 0; text-align:start;
+}
+.source-overview + .source-overview {border-top:1px solid var(--line)}
+.source-overview .source-name {display:grid; flex:1; gap:2px; min-width:0; overflow-wrap:anywhere}
+.source-overview .source-name strong {font-size:.875rem; color:var(--strong)}
+.source-overview > .icon,.route-line > .icon {color:var(--muted)}
+.source-overview[aria-current=true] {background:var(--tint); border-radius:9px; padding-inline:5px}
+.source-overview .badge {border-radius:8px; text-align:center}
+.route-peer-list {display:none}
+.route-workspace, .route-main {min-width:0}
+.route-main {gap:14px}
+.route-hero {gap:10px}
+.route-health {font-size:.8125rem}
+.route-health.live,.route-live {color:var(--ok)}
+.route-read {align-items:end}
+.route-read h2 {font-size:1.1875rem}
+.route-delay {flex:none; font-weight:650; font-size:1.625rem; line-height:1; white-space:nowrap}
+.route-line {width:100%; min-height:62px; padding:9px 0; text-align:start}
+.route-line + .route-line,.route-line + .setting,.route-order-line + .route-order-line {border-top:1px solid var(--line)}
+.route-label {flex:1; display:grid; gap:3px; min-width:0}
+.route-label b {color:var(--strong); font-size:.8125rem; line-height:1.3}
+.route-label .num {font-size:.68rem; overflow-wrap:anywhere}
+.route-result {flex:none; text-align:end; display:grid; gap:2px}
+.route-result .num {font-size:.94rem; line-height:1.2}
+.route-result small {font-size:.67rem}
+.route-mark {width:34px; height:34px; background:var(--raised); color:var(--muted)}
+.route-mark.on {background:var(--tint); color:var(--token)}
+.route-form-controls {gap:8px}
+.route-form-controls label {font-size:.875rem}
+.route-type {min-height:48px; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px; background:var(--raised); border-radius:10px}
+.route-type select {max-width:70%; height:auto; min-height:44px; color:var(--token); background:transparent; border:0}
+.route-form-controls input {min-height:48px; min-width:0; width:100%; border-radius:10px; border:1px solid var(--edge); background:var(--bg); padding:8px 10px; font-size:1rem}
+.route-form-controls input[aria-invalid=true] {border-color:var(--danger)}
+.route-option {display:grid; width:100%; gap:7px; padding:13px; min-height:44px; text-align:start; border:1px solid var(--line); border-radius:14px; background:var(--panel); color:var(--strong)}
+.route-option[aria-pressed=true] {background:var(--tint); border-color:var(--edge)}
+.route-option b {flex:1; min-width:0}
+.route-order {margin:0; list-style:none; padding-block:0}
+.route-order-line {min-height:65px; padding:7px 0}
+.route-order-controls {flex:none; gap:5px}
+.route-order-controls [aria-disabled=true] {opacity:.55; cursor:default}
+@media (max-width:350px) {
+  .source-overview,.route-line {gap:6px}
+  .route-mark {width:28px; height:28px}
+  .route-order-controls {gap:3px}
+}
+@media (min-width:960px) {
+  [data-page=routes] .route-workspace {display:grid; grid-template-columns:minmax(250px,.8fr) minmax(0,1.4fr); gap:18px; align-items:start}
+  .route-peer-list {display:block}
+  [data-page=route-order] .content,[data-page=route-form] .content {max-width:710px; width:100%}
+}
+EOF

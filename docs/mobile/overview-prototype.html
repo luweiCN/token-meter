@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TokenMeter · 移动端总览</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      --canvas: #00111e;
+      --surface: #02182a;
+      --inset: #032138;
+      --text: #e6f1fb;
+      --muted: #a9b1d6;
+      --line: #1c354c;
+      --token: #5cc4e6;
+      --chart: #0fc5ed;
+      --fee: #a6a1ff;
+      --purple: #a277ff;
+      --green: #44ffb1;
+      --warning: #ffe073;
+      --heat-0: #032138;
+      --heat-1: #4d7c97;
+      --heat-2: #4c8dd8;
+      --heat-3: #2ba2b5;
+      --heat-4: #45b68b;
+      --heat-5: #d0ad48;
+      --heat-6: #f4a5a0;
+      --glass: color-mix(in srgb, #08243a 85%, transparent);
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --canvas: #f2f7fb;
+      --surface: #fff;
+      --inset: #e9f1f7;
+      --text: #071b30;
+      --muted: #3d5a78;
+      --line: #d8e6f0;
+      --token: #0b6e93;
+      --chart: #0895bd;
+      --fee: #514cc0;
+      --purple: #7549d2;
+      --green: #087559;
+      --warning: #866200;
+      --heat-0: #e9f1f7;
+      --heat-1: #5289ac;
+      --heat-2: #3476be;
+      --heat-3: #00798f;
+      --heat-4: #087559;
+      --heat-5: #866200;
+      --heat-6: #b82f39;
+      --glass: color-mix(in srgb, #fff 83%, transparent);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; }
+    h1, h2, p { margin: 0; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    button:focus-visible { outline: 2px solid var(--token); outline-offset: 3px; }
+    svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.65;
+      stroke-linecap: round; stroke-linejoin: round; }
+    .numeric { font-variant-numeric: tabular-nums; }
+    .format { display: flex; justify-content: center; gap: 10px; padding: 0 0 12px; }
+    .segmented {
+      display: inline-flex; align-items: center; padding: 3px; gap: 2px; border-radius: 100px;
+      background: var(--canvas); border: 1px solid var(--line); color: var(--muted);
+    }
+    .segmented button {
+      border: 0; background: transparent; border-radius: 100px; padding: 0 11px;
+      min-height: 44px; font-size: 12px; font-weight: 650;
+    }
+    .segmented button[aria-pressed="true"] { color: var(--text); background: var(--inset); }
+    .frame {
+      background: var(--canvas); color: var(--text); margin-inline: auto; width: min(100%, 402px);
+      border-radius: 28px; border: 1px solid var(--line); overflow: clip;
+      container: device / inline-size; --page-padding: 20px;
+    }
+    .frame[data-device="tablet"] { width: min(100%, 1194px); }
+    .shell { position: relative; min-width: 0; }
+    .body { min-width: 0; }
+    .status-line {
+      display: flex; justify-content: space-between; align-items: center; padding: 15px 24px 0;
+      font-size: 13px; font-weight: 700; height: 38px;
+    }
+    .status-icons { display: flex; align-items: center; gap: 5px; }
+    .status-icons svg { width: 16px; height: 15px; }
+    .toolbar {
+      padding: 13px var(--page-padding) 12px; display: flex; align-items: center;
+      justify-content: space-between; gap: 12px;
+    }
+    .toolbar h1 { font-size: 25px; font-weight: 710; letter-spacing: -.035em; }
+    .toolbar time { color: var(--muted); font-size: 12px; flex: none; }
+    main { padding: 0 var(--page-padding); }
+    .hero {
+      padding: 18px 17px 14px; background: linear-gradient(117deg, var(--surface) 46%,
+        color-mix(in srgb, var(--fee) 15%, var(--inset))); border: 1px solid var(--line);
+      border-radius: 23px; display: grid; gap: 12px;
+    }
+    .summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; }
+    .label { color: var(--muted); font-weight: 550; font-size: 12px; }
+    .big {
+      color: var(--token); font-size: clamp(36px, 13.8cqi, 58px); line-height: 1.08;
+      font-weight: 680; letter-spacing: -.045em; display: block; margin-top: 3px;
+    }
+    .price { padding-bottom: 4px; white-space: nowrap; text-align: right; }
+    .price strong { color: var(--fee); display: block; margin-top: 5px; font-size: 18px; font-weight: 650; }
+    .source {
+      border-top: 1px solid var(--line); padding-top: 10px; display: flex; align-items: center;
+      gap: 7px; font-size: 12px; color: var(--muted); flex-wrap: wrap;
+    }
+    .source .dot { background: var(--green); height: 6px; width: 6px; border-radius: 50%; }
+    .source time { margin-left: auto; }
+    .dashboard { display: grid; gap: 20px; padding-top: 20px; }
+    .section { min-width: 0; scroll-margin-top: 16px; }
+    .head { display: flex; align-items: center; justify-content: space-between; min-height: 31px; gap: 9px; margin-bottom: 8px; }
+    .head h2 { font-size: 17px; font-weight: 680; letter-spacing: -.03em; }
+    .head time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 19px; padding: 13px; }
+    .trend {
+      --metric: var(--chart);
+      --metric-ink: var(--token);
+      background: linear-gradient(150deg, color-mix(in srgb, var(--metric) 10%, var(--surface)), var(--surface) 80%);
+      border-color: color-mix(in srgb, var(--metric) 19%, var(--line));
+    }
+    .trend[data-metric="cost"] { --metric: var(--fee); --metric-ink: var(--fee); }
+    .plot-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .plot-value { display: grid; gap: 3px; line-height: 1.15; min-width: 0; }
+    .plot-value strong { font-size: 20px; font-weight: 680; letter-spacing: -.025em; color: var(--metric-ink); }
+    .plot-layout { position: relative; padding-right: 24px; margin-top: 12px; }
+    .gridlines { position: absolute; left: 0; right: 0; top: 8px; bottom: 27px; pointer-events: none; }
+    .gridline { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 6px; transform: translateY(-50%); }
+    .gridline::before { content: ""; flex: 1; border-top: 1px solid var(--line); }
+    .gridline span { width: 22px; color: var(--muted); text-align: right; font-size: 10px; }
+    .bars { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    .bar { display: grid; grid-template-rows: 116px 30px; min-width: 0; border: 0; background: transparent; padding: 0 2px; }
+    .bar-area { position: relative; margin: 8px 0 0; border-radius: 6px 6px 0 0; display: grid; align-items: end; justify-items: center; }
+    .bar[aria-pressed="true"] .bar-area { background: color-mix(in srgb, var(--metric) 13%, transparent); }
+    .fill {
+      width: 59%; max-width: 31px; min-height: 3px; height: var(--height); border-radius: 4px 4px 0 0;
+      background: color-mix(in srgb, var(--metric) 55%, var(--surface));
+      transition: height .18s ease-out, background .18s ease-out;
+    }
+    .bar[aria-pressed="true"] .fill { background: var(--metric); }
+    .bar-name { display: grid; align-items: center; font-size: 11px; color: var(--muted); }
+    .bar[aria-pressed="true"] .bar-name { color: var(--metric-ink); font-weight: 700; }
+    #quotas { grid-area: quotas; }
+    #history { grid-area: history; }
+    #devices { grid-area: devices; }
+    #recent { grid-area: recent; }
+    .dashboard { grid-template-areas: "recent" "quotas" "history" "devices"; }
+    .quota-panel { padding-top: 11px; padding-bottom: 10px; }
+    .next-reset { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding-bottom: 11px; }
+    .next-reset time { color: var(--warning); font-size: 12px; font-weight: 620; }
+    .quota { border-top: 1px solid var(--line); padding-top: 9px; padding-bottom: 8px; display: grid; gap: 5px; }
+    .quota-line { display: flex; justify-content: space-between; align-items: center; gap: 5px; font-size: 13px; }
+    .quota-line span { color: var(--quota); font-weight: 650; }
+    .quota-line small { color: var(--muted); font-size: 11px; padding-left: 4px; }
+    .track { background: var(--inset); height: 4px; border-radius: 5px; }
+    .track > span { background: var(--quota); display: block; width: var(--remain); height: 100%; border-radius: inherit; }
+    .week, .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    .week span { text-align: center; color: var(--muted); font-size: 11px; margin: 1px 0 4px; }
+    .cell {
+      min-width: 0; min-height: 44px; display: grid; place-items: stretch; padding: 2px; border: 0; background: transparent;
+      font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums;
+    }
+    .cell span { display: grid; align-content: center; justify-items: center; border-radius: 8px; }
+    .cell[data-kind="known"] span { color: var(--day-ink); background: var(--day-fill); }
+    .cell[data-kind="unread"] span { color: var(--muted); border: 1px dashed var(--muted); }
+    .cell[data-kind="unknown"] span { color: var(--fee); background: var(--inset); }
+    .cell[data-kind="unknown"] b { font-size: 9px; font-weight: 650; }
+    .cell[data-kind="future"] { color: var(--muted); opacity: .66; cursor: default; }
+    .cell[aria-pressed="true"] span { outline: 2px solid var(--text); outline-offset: -2px; }
+    .calendar-detail {
+      border-top: 1px solid var(--line); margin-top: 9px; padding-top: 10px;
+      min-height: 55px; display: grid; gap: 4px;
+    }
+    .calendar-readouts { display: flex; justify-content: space-between; align-items: baseline; gap: 5px; flex-wrap: wrap; }
+    .calendar-readouts strong { font-size: 16px; color: var(--token); }
+    .calendar-readouts span { color: var(--fee); font-weight: 610; font-size: 13px; }
+    .calendar-readouts span:empty { display: none; }
+    .device-row { display: flex; gap: 10px; align-items: center; min-height: 49px; }
+    .device-row + .device-row { border-top: 1px solid var(--line); }
+    .device-row svg { color: var(--token); flex: none; }
+    .device-row p { display: grid; gap: 2px; font-size: 13px; font-weight: 600; }
+    .device-row small { color: var(--muted); font-size: 11px; font-weight: 450; }
+    .device-row > strong { margin-left: auto; font-size: 13px; font-weight: 620; color: var(--token); }
+    .nav {
+      position: sticky; z-index: 2; bottom: 9px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      margin: 14px 11px 10px; border-radius: 31px; padding: 4px; background: var(--glass);
+      border: 1px solid var(--line); box-shadow: 0 5px 22px #0003; backdrop-filter: blur(16px);
+    }
+    .nav button { min-height: 47px; display: grid; align-content: center; justify-items: center; gap: 3px;
+      font-size: 10px; font-weight: 650; border: 0; background: transparent; border-radius: 26px; color: var(--muted); }
+    .nav button[aria-current] { color: var(--token); background: color-mix(in srgb, var(--chart) 11%, var(--surface)); }
+    .sidebar { display: none; }
+    dialog {
+      max-width: calc(100% - 40px); background: var(--surface); border: 1px solid var(--line);
+      border-radius: 20px; padding: 19px; width: 320px; color: var(--text);
+    }
+    dialog::backdrop { background: #0008; }
+    dialog .head { margin-bottom: 11px; }
+    .close { color: var(--token); border: 0; background: none; min-height: 44px; }
+    @container device (max-width: 375px) {
+      .toolbar, main { --page-padding: 13px; }
+      .panel { padding-inline: 9px; }
+      .hero { padding-inline: 13px; }
+      .price strong { font-size: 16px; }
+    }
+    @container device (min-width: 710px) {
+      .shell { display: grid; grid-template-columns: 166px minmax(0, 1fr); min-height: 834px; }
+      .sidebar { display: block; border-right: 1px solid var(--line); background: var(--surface); padding: 30px 11px; }
+      .brand { margin: 0 8px 23px; font-size: 18px; font-weight: 700; letter-spacing: -.035em; }
+      .sidebar .nav { position: static; margin: 0; padding: 0; box-shadow: none; background: none; border: 0; display: grid;
+        grid-template-columns: 1fr; border-radius: 0; gap: 5px; }
+      .sidebar .nav button { grid-template-columns: 22px 1fr; justify-items: start; align-items: center; padding-inline: 10px;
+        font-size: 13px; border-radius: 10px; }
+      .status-line, .bottom-nav { display: none; }
+      .toolbar { padding-top: 22px; --page-padding: 24px; }
+      main { --page-padding: 24px; padding-bottom: 24px; }
+    }
+    @container device (min-width: 955px) {
+      .shell { grid-template-columns: 180px minmax(0, 1fr); }
+      .dashboard { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); align-items: start;
+        grid-template-areas: "recent quotas" "history devices"; column-gap: 21px; row-gap: 13px; }
+      .hero { padding-inline: 21px; }
+      .summary { grid-template-columns: minmax(0, 1fr) auto; }
+      .price strong { font-size: 25px; }
+      .bar { grid-template-rows: 112px 26px; }
+      .gridlines { bottom: 23px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition-duration: 0s !important; }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v15h16M7 14l4-5 4 3 5-7"/><circle cx="11" cy="9" r="1"/><circle cx="15" cy="12" r="1"/></symbol>
+    <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8m-4-3.5V20"/></symbol>
+    <symbol id="i-quota" viewBox="0 0 24 24"><path d="M4 17a9 9 0 1 1 16 0M12 6v2m-5 0 1 2m9-2-1 2m-4 5 3-4"/><circle cx="12" cy="15" r="1.5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><path d="M9.5 3h5l.6 2.4 2 .9 2.2-1.2 3 3-1.2 2.2.9 2L24 13v2l-2.9.7-.9 2 1.2 2.1-3 3-2.2-1.2-2 .9-.5 2.5h-5l-.6-2.5-2-.9-2.2 1.2-3-3L3 17.7l-.9-2L0 15v-2l2.1-.7.9-2-1.1-2.2 3-3L7 6.3l2-.9z" transform="translate(2 0) scale(.83)"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M4 17h16l2 2H2z"/></symbol>
+  </svg>
+  <div class="format" aria-label="原型预览选项">
+    <div class="segmented" role="group" aria-label="设备尺寸">
+      <button type="button" data-device-mode="phone">iPhone</button>
+      <button type="button" data-device-mode="tablet">iPad</button>
+    </div>
+    <div id="theme-control" class="segmented" role="group" aria-label="外观">
+      <button type="button" data-theme-mode="dark">深色</button>
+      <button type="button" data-theme-mode="light">浅色</button>
+    </div>
+  </div>
+  <div id="frame" class="frame" data-device="phone">
+    <div class="shell">
+      <aside class="sidebar" aria-label="侧栏">
+        <p class="brand">TokenMeter</p>
+        <nav class="nav" aria-label="主导航"></nav>
+      </aside>
+      <div class="body">
+        <div class="status-line numeric" aria-hidden="true">
+          <span>9:41</span>
+          <div class="status-icons">
+            <svg viewBox="0 0 20 16"><path d="M2 5a12 12 0 0 1 16 0m-13 3a7 7 0 0 1 10 0m-7 3a3 3 0 0 1 4 0"/><circle cx="10" cy="13.5" r=".35"/></svg>
+            <svg viewBox="0 0 22 16"><rect x="1" y="4" width="18" height="8" rx="2"/><path d="M21 6.5v3M4 8h12" stroke-width="2.5"/></svg>
+          </div>
+        </div>
+        <header class="toolbar" id="overview">
+          <h1>总览</h1>
+          <time datetime="2026-11-25">11月25日 · 周三</time>
+        </header>
+        <main>
+          <section class="hero" aria-label="今日用量">
+            <div class="summary">
+              <div><p class="label">今日 Token</p><strong class="big numeric">28.54M</strong></div>
+              <div class="price"><p class="label">估算费用</p><strong class="numeric">USD 19.18</strong></div>
+            </div>
+            <div class="source">
+              <span class="dot" aria-label="在线"></span><span>演示 Mac</span><span>·</span><span>2 台设备</span>
+              <time class="numeric" datetime="2026-11-25T22:03:00+08:00">读取于 22:03</time>
+            </div>
+          </section>
+          <div class="dashboard">
+            <section class="section" id="recent">
+              <div class="head"><h2>近 7 天</h2><time>11月19日 – 25日</time></div>
+              <div class="panel trend" id="plot" data-metric="token">
+                <div class="plot-top">
+                  <p class="plot-value numeric" aria-live="polite">
+                    <span class="label" id="trend-date"></span><strong id="trend-value"></strong>
+                  </p>
+                  <div class="segmented" role="group" aria-label="趋势统计口径">
+                    <button type="button" data-metric-mode="token">Token</button>
+                    <button type="button" data-metric-mode="cost">费用</button>
+                  </div>
+                </div>
+                <div class="plot-layout">
+                  <div class="gridlines" id="gridlines" aria-hidden="true"></div>
+                  <div class="bars" id="bars" role="group" aria-label="近七日用量"></div>
+                </div>
+              </div>
+            </section>
+            <section class="section" id="quotas">
+              <div class="head"><h2>账户额度</h2></div>
+              <div class="panel quota-panel">
+                <div class="next-reset"><p class="label">下一次重置 · Claude Code</p><time datetime="2026-11-26T02:30:00+08:00">11月26日 02:30</time></div>
+                <div class="quota" style="--quota:var(--warning);--remain:24%">
+                  <div class="quota-line"><b>Claude Code</b><span class="numeric">24%<small>余量偏低</small></span></div>
+                  <div class="track" aria-hidden="true"><span></span></div>
+                </div>
+                <div class="quota" style="--quota:var(--purple);--remain:68%">
+                  <div class="quota-line"><b>Codex</b><span class="numeric">68%<small>剩余</small></span></div>
+                  <div class="track" aria-hidden="true"><span></span></div>
+                </div>
+              </div>
+            </section>
+            <section class="section" id="history">
+              <div class="head"><h2>用量日历</h2><time datetime="2026-11">2026年11月</time></div>
+              <div class="panel">
+                <div class="week" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+                <div class="calendar" id="calendar" role="group" aria-label="按每日 Token 用量着色"></div>
+                <div class="calendar-detail numeric" aria-live="polite">
+                  <p class="label" id="calendar-date"></p>
+                  <p class="calendar-readouts"><strong id="calendar-value"></strong><span id="calendar-cost"></span></p>
+                </div>
+              </div>
+            </section>
+            <section class="section" id="devices">
+              <div class="head"><h2>设备用量</h2><span class="label">今天</span></div>
+              <div class="panel">
+                <div class="device-row">
+                  <svg aria-hidden="true"><use href="#i-device"></use></svg>
+                  <p>演示 Mac<small>当前来源</small></p><strong class="numeric">20.42M</strong>
+                </div>
+                <div class="device-row">
+                  <svg aria-hidden="true"><use href="#i-laptop"></use></svg>
+                  <p>MacBook Pro<small>读取于 21:57</small></p><strong class="numeric">8.12M</strong>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+        <nav class="nav bottom-nav" aria-label="底部标签栏"></nav>
+      </div>
+    </div>
+  </div>
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="head"><h2 id="settings-title">设置 · 外观</h2><form method="dialog"><button class="close">完成</button></form></div>
+    <div class="segmented" role="group" aria-label="原型外观">
+      <button type="button" data-theme-mode="dark">深色</button>
+      <button type="button" data-theme-mode="light">浅色</button>
+    </div>
+  </dialog>
+  <script>
+    const today = 25;
+    const values = new Map([
+      [1, [0, 0]], [2, [9200000, 6.42]], [3, [125000000, 13.45]], [4, [0, 0]], [5, [2120000000, 212]],
+      [6, [0, 0]], [7, [350000000, 32.70]], [8, [0, 0]], [9, [760000000, 76]], [10, [9100000, 7.32]],
+      [11, [0, 0]], [12, [315000000, 31.50]], [13, [0, 0]], [14, [1100000000, 110]], [15, [0, 0]],
+      [16, [null, 4.28]], [17, [420000000, 41.96]], [19, [6900000, 3.14]], [20, [210000000, 21]],
+      [21, [8800000, 6.32]], [22, [1250000000, 125]], [23, [36200000, 7.98]], [24, [2310000000, 231]],
+      [25, [28540000, 19.18]]
+    ]);
+    const bands = [0, 1, 1e8, 3e8, 6e8, 1e9, 2e9];
+    const inks = { dark: ['var(--text)', '#000', '#000', '#000', '#000', '#000', '#000'],
+      light: ['var(--text)', '#000', '#fff', '#fff', '#fff', '#fff', '#fff'] };
+    const state = { theme: document.documentElement.dataset.theme, metric: 'token', trendDay: today,
+      calendarDay: today, active: 'overview' };
+    const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+    const exact = new Intl.NumberFormat('en-US');
+    const usd = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const el = id => document.getElementById(id);
+    const date = day => '11月' + day + '日';
+    const currency = value => 'USD ' + usd.format(value);
+    function token(value) {
+      if (value >= 1e9) return amount.format(value / 1e9) + 'B';
+      if (value >= 1e6) return amount.format(value / 1e6) + 'M';
+      return exact.format(value);
+    }
+    function pressed(attribute, value) {
+      document.querySelectorAll('button[' + attribute + ']').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.getAttribute(attribute) === value));
+      });
+    }
+    function paintTrend() {
+      const isFee = state.metric === 'cost';
+      const total = values.get(state.trendDay);
+      const ceiling = isFee ? 300 : 3e9;
+      el('plot').dataset.metric = state.metric;
+      el('trend-date').textContent = date(state.trendDay);
+      el('trend-value').textContent = isFee ? currency(total[1]) : token(total[0]) + ' Token';
+      pressed('data-metric-mode', state.metric);
+      for (const button of el('bars').querySelectorAll('button')) {
+        const day = Number(button.dataset.trendDay);
+        const info = values.get(day);
+        const reading = isFee ? info[1] : info[0];
+        button.style.setProperty('--height', (100 * reading / ceiling) + '%');
+        button.setAttribute('aria-pressed', String(day === state.trendDay));
+        button.setAttribute('aria-label', date(day) + '，' + (isFee ? currency(reading) : exact.format(reading) + ' Token'));
+      }
+      const labels = isFee ? ['$300', '$200', '$100', '$0'] : ['3B', '2B', '1B', '0'];
+      el('gridlines').innerHTML = labels.map((label, index) => '<div class="gridline" style="top:' +
+        (index / 3 * 100) + '%"><span>' + label + '</span></div>').join('');
+    }
+    function paintCalendar() {
+      const info = values.get(state.calendarDay);
+      el('calendar-date').textContent = date(state.calendarDay);
+      el('calendar-value').textContent = !info ? '尚未读取' :
+        info[0] === null ? 'Token 未知' : token(info[0]) + ' Token';
+      el('calendar-cost').textContent = info ? currency(info[1]) : '';
+      for (const button of el('calendar').querySelectorAll('button')) {
+        const day = Number(button.dataset.calendarDay);
+        const sample = values.get(day);
+        button.setAttribute('aria-pressed', String(day === state.calendarDay));
+        if (sample && sample[0] !== null) {
+          const level = bands.findLastIndex(bound => sample[0] >= bound);
+          button.style.setProperty('--day-fill', 'var(--heat-' + level + ')');
+          button.style.setProperty('--day-ink', inks[state.theme][level]);
+        }
+      }
+    }
+    function mount() {
+      for (let day = 19; day <= today; day += 1) {
+        el('bars').insertAdjacentHTML('beforeend', '<button type="button" class="bar" data-trend-day="' +
+          day + '"><span class="bar-area"><span class="fill"></span></span><span class="bar-name numeric">' + day + '</span></button>');
+      }
+      el('calendar').innerHTML = '<span class="cell" aria-hidden="true"></span>'.repeat(6);
+      for (let day = 1; day <= 30; day += 1) {
+        if (day > today) {
+          el('calendar').insertAdjacentHTML('beforeend', '<div class="cell" data-kind="future" aria-label="' +
+            date(day) + '，未来日期"><span>' + day + '</span></div>');
+          continue;
+        }
+        const info = values.get(day);
+        const kind = !info ? 'unread' : info[0] === null ? 'unknown' : 'known';
+        const description = !info ? '尚未读取' : info[0] === null ? 'Token 未知' : exact.format(info[0]) + ' Token';
+        el('calendar').insertAdjacentHTML('beforeend', '<button class="cell" type="button" data-kind="' + kind +
+          '" data-calendar-day="' + day + '" aria-label="' + date(day) + '，' + description + '"><span>' + day +
+          (kind === 'unknown' ? '<b aria-hidden="true">?</b>' : '') + '</span></button>');
+      }
+      const links = [['overview', 'chart', '总览'], ['devices', 'device', '设备'], ['quotas', 'quota', '额度'], ['settings', 'settings', '设置']];
+      document.querySelectorAll('nav').forEach(nav => {
+        nav.innerHTML = links.map(([target, icon, label]) => '<button type="button" data-nav="' + target +
+          '"><svg aria-hidden="true"><use href="#i-' + icon + '"></use></svg>' + label + '</button>').join('');
+      });
+    }
+    function navigate(target) {
+      if (target === 'settings') { el('settings').showModal(); return; }
+      state.active = target;
+      document.querySelectorAll('[data-nav]').forEach(button => {
+        if (button.dataset.nav === state.active) button.setAttribute('aria-current', 'location');
+        else button.removeAttribute('aria-current');
+      });
+      el(target).scrollIntoView({ block: 'start' });
+    }
+    const setDevice = mode => {
+      el('frame').dataset.device = mode;
+      pressed('data-device-mode', mode);
+    };
+    const setTheme = mode => {
+      state.theme = mode;
+      document.documentElement.dataset.theme = mode;
+      pressed('data-theme-mode', mode);
+      paintCalendar();
+    };
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const data = button.dataset;
+      if (data.nav) navigate(data.nav);
+      if (data.deviceMode) setDevice(data.deviceMode);
+      if (data.themeMode) setTheme(data.themeMode);
+      if (data.metricMode) { state.metric = data.metricMode; paintTrend(); }
+      if (data.trendDay) { state.trendDay = Number(data.trendDay); paintTrend(); }
+      if (data.calendarDay) { state.calendarDay = Number(data.calendarDay); paintCalendar(); }
+    });
+    mount();
+    setDevice(matchMedia('(min-width: 955px)').matches ? 'tablet' : 'phone');
+    setTheme(state.theme);
+    paintTrend();
+    document.querySelectorAll('[data-nav="overview"]').forEach(button => button.setAttribute('aria-current', 'location'));
+  </script>
+</body>
+</html>

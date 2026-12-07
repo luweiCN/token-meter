@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TokenMeter 移动端交互原型</title>
+<link rel="stylesheet" href="mockup.css">
+<style>
+  .demo { max-width: 760px; margin-inline: auto; }
+  .sample-controls { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 14px; padding: 2px 0 12px; font-size: 12px; }
+  .sample-controls button { color: var(--foreground, inherit); background: var(--card, transparent); border: 1px solid var(--border, #5b748a); border-radius: 8px; padding: 7px 10px; }
+  .phone .screen { height: 600px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  @media (max-width: 375px) { .phone .screen { height: 540px; } }
+  .tablet .screen { min-height: 420px; }
+  .tablet .tabbar { display: none; }
+  @media (max-width: 655px) { .tablet .tabbar { display: grid; } }
+  .detail h1 { font-size: 31px; }
+  .detail p { margin-top: 8px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .detail section { margin-top: 22px; }
+  .status { color: var(--warning); margin-top: 7px; font-size: 11px; }
+  [data-action="pair"], [data-action="verify"], [data-action="approve"] { padding: 10px 15px; border: 0; border-radius: 30px; background: var(--accent); color: var(--canvas); font-weight: 700; margin-top: 14px; }
+  .detail input { display: block; width: 100%; color: var(--ink); background: var(--inset); border: 1px solid var(--line); border-radius: 11px; padding: 12px; margin-top: 17px; }
+  .choice { padding: 10px 0; color: var(--muted); }
+  .case { color: var(--axis); font-size: 11px; }
+  .sort { border: 1px solid var(--line); border-radius: 10px; background: var(--inset); color: var(--accent); padding: 5px 7px; font-size: 11px; }
+  .detail-grid { margin-top: 14px; }
+</style>
+<main class="demo">
+  <div class="sample-controls"><span>交互原型 · 演示数据</span><button data-action="wide" aria-pressed="false">iPad 布局</button><button data-action="offline" aria-pressed="false">模拟离线</button></div>
+  <div id="app"></div>
+</main>
+<script>
+  const days = [
+    { day: 19, tokens: 7.42, cost: 2.40 }, { day: 20, tokens: 10.56, cost: 3.02 },
+    { day: 21, tokens: 5.76, cost: 1.61 }, { day: 22, tokens: 14.16, cost: 4.84 },
+    { day: 23, tokens: 12.96, cost: 4.32 }, { day: 24, tokens: 10.80, cost: 3.54 },
+    { day: 25, tokens: 20.42, cost: 6.78 }
+  ];
+  const pages = [['overview', '总览', '▥'], ['devices', '设备', '▣'], ['quotas', '额度', '◴'], ['settings', '设置', '⚙︎']];
+  const state = { page: 'overview', returnPage: 'settings', metric: 'tokens', day: 25, period: 'today', deviceSort: 'tokens', quotaWindow: null, theme: 'dark', wide: false, offline: false };
+  const quotas = [
+    { name: 'Claude Code', left: 24, window: '5 小时窗口', reset: '16:00 重置' },
+    { name: 'Codex', left: 68, window: '每周窗口', reset: '11 月 28 日重置' }
+  ];
+
+  const devicePeriods = [
+    ['today', '今天', '11 月 25 日', [[12.30, 4.20], [8.12, 2.58]]],
+    ['week', '近 7 天', '11 月 19 日 – 25 日', [[48.12, 13.88], [33.96, 11.25]]],
+    ['month', '近 30 天', '10 月 27 日 – 11 月 25 日', [[153.12, 40.62], [87.16, 29.08]]]
+  ];
+  const deviceNames = ['Studio Mac', 'MacBook Pro'];
+  const quotaAccounts = [
+    { name: 'Claude Code', account: '个人', color: 'var(--plot)', observed: '14:31', windows: [
+      { label: '5 小时', left: 24, reset: '今天 16:00', countdown: '1 小时 28 分', minutes: 88 },
+      { label: '每周', left: 70, reset: '11 月 29 日', countdown: '3 天 9 小时', minutes: 4888 }
+    ] },
+    { name: 'Codex', account: '工作', color: 'var(--purple)', observed: '14:29', windows: [
+      { label: '每周', left: 68, reset: '11 月 28 日 18:32', countdown: '3 天 4 小时', minutes: 4560 },
+      { label: '5 小时', left: 8, reset: '今天 14:00', minutes: -32 }
+    ] }
+  ];
+  const modelRows = [
+    ['Claude Sonnet', 'Claude Code', '12.30M', 'var(--plot)'],
+    ['GPT Codex', 'Codex', '8.12M', 'var(--purple)']
+  ];
+  const app = document.querySelector('#app');
+  const tabs = () => pages.map(([page, name, icon]) =>
+    `<button data-page="${page}" ${state.page === page ? 'aria-current="page"' : ''}><i aria-hidden="true">${icon}</i>${name}</button>`
+  ).join('');
+  const time = () => state.offline ? '缓存 · 11 月 25 日 14:32' : '读取于 14:32';
+  const link = (label, action) => `<button class="link" data-action="${action}">${label}　›</button>`;
+  const section = (title, body, action = '') => `<section><div class="section-title"><h2>${title}</h2>${action}</div>${body}</section>`;
+  const quotaRows = () => quotas.map(({name, left, window, reset}) => {
+    const low = left < 30 ? ' low' : '';
+    return `<div class="quota"><div class="quota-line">${name}<span class="figure${low}">${left}%</span></div><div class="track"><i class="${low}" style="--value:${left}"></i></div><div class="quota-meta"><span>${window}</span><span>${reset}</span></div></div>`;
+  }).join('');
+  const ranks = rows => rows.map(([name, detail, value, color]) =>
+    `<div class="rank"><div><b>${color ? `<i class="dot" style="--dot:${color}"></i>` : ''}${name}</b><small>${detail}</small></div><span>${value}</span></div>`
+  ).join('');
+
+  function plot() {
+    const cost = state.metric === 'cost';
+    const active = days.find(({day}) => day === state.day);
+    const format = item => cost ? 'USD ' + item.cost.toFixed(2) : item.tokens.toFixed(2) + 'M';
+    const toggles = [['tokens', 'Token'], ['cost', '费用']].map(([metric, label]) =>
+      `<button data-metric="${metric}" aria-pressed="${metric === state.metric}">${label}</button>`
+    ).join('');
+    const bars = days.map(item =>
+      `<button class="day" style="--value:${100 * item[state.metric] / (cost ? 9 : 24)}" data-day="${item.day}" aria-label="11 月 ${item.day} 日，${format(item)}" aria-pressed="${item.day === active.day}"><i></i><small>${item.day}</small></button>`
+    ).join('');
+    const axis = (cost ? ['$9', '$6', '$3', '$0'] : ['24M', '16M', '8M', '0']).map(value => `<span>${value}</span>`).join('');
+    return `<div class="plot"><div class="readout"><span aria-live="polite">11 月 ${active.day} 日<strong>${format(active)}</strong></span><div class="toggle" aria-label="趋势口径">${toggles}</div></div><div class="chart" ${cost ? 'style="--plot:var(--fee)"' : ''}><div class="bars">${bars}</div><div class="scale">${axis}</div></div><div class="axis-room"></div></div>`;
+  }
+
+  function overview() {
+    return `<div class="hero"><p class="eyebrow">今日 Token</p><div class="metrics"><h1>20.42M</h1><div class="cost">估算费用<b>USD 6.78</b></div></div><div class="source"><span class="online ${state.offline ? 'offline' : ''}">Studio Mac</span> · <span>2 台设备</span> · <span>${time()}</span></div></div>
+      <div class="workspace"><div>${section('近 7 天', plot(), link('周报', 'weekly'))}${section('今日主要模型', ranks(modelRows))}</div>
+      <div>${section('账户额度', quotaRows(), link('查看全部', 'quotas'))}${section('设备用量', deviceRows(), link('全部设备', 'devices'))}</div></div>`;
+  }
+
+  const deviceRows = () => `<button class="rank" data-action="device"><div><b>Studio Mac</b><small>读取于 14:32</small></div><span>12.30M　›</span></button>
+    <button class="rank" data-action="device-second"><div><b>MacBook Pro</b><small>读取于 14:30</small></div><span>8.12M　›</span></button>`;
+
+  const selectedRange = () => devicePeriods.find(([key]) => key === state.period);
+  const tokenValue = amount => amount === 0 ? '0' : amount.toFixed(2) + 'M';
+  const costValue = amount => 'USD ' + amount.toFixed(2);
+  const periodControls = () => '<div class="toggle periods" aria-label="日期范围">' + devicePeriods.map(([key, label]) =>
+    `<button data-period="${key}" aria-pressed="${state.period === key}">${label}</button>`).join('') + '</div>';
+
+  function fullDevices() {
+    const [, , dates, totals] = selectedRange();
+    const costIsPrimary = state.deviceSort === 'cost';
+    const column = costIsPrimary ? 1 : 0;
+    const allTokens = totals.reduce((sum, item) => sum + item[0], 0);
+    const allCosts = totals.reduce((sum, item) => sum + item[1], 0);
+    const rows = totals.map((data, index) => ({data, index})).sort((a, b) => b.data[column] - a.data[column]);
+    const listings = rows.map(({data: [tokens, cost], index}) => {
+      const share = 100 * (costIsPrimary ? cost / allCosts : tokens / allTokens);
+      const primary = costIsPrimary ? costValue(cost) : tokenValue(tokens);
+      const secondary = costIsPrimary ? tokenValue(tokens) + ' Token' : costValue(cost);
+      return `<button class="ranked-device" data-action="${index === 0 ? 'device' : 'device-second'}"><div><strong>${deviceNames[index]}　›</strong><small>更新于 ${index === 0 ? '14:32' : '14:30'}</small></div><div class="reading">${primary}<small>${secondary}</small></div><div class="rank-strip" ${costIsPrimary ? 'style="--series:var(--fee)"' : ''}><div class="track"><i style="--value:${share}"></i></div><span>${Math.round(share)}%</span></div></button>`;
+    }).join('');
+    const sort = `<select class="sort" aria-label="设备排行顺序" data-device-sort><option value="tokens" ${!costIsPrimary ? 'selected' : ''}>按 Token</option><option value="cost" ${costIsPrimary ? 'selected' : ''}>按费用</option></select>`;
+    const sources = '<div class="rank"><div><b>Studio Mac</b><small>当前读取 · 只读</small></div><span>···</span></div>';
+    return `<div class="plot device-panel">${periodControls()}<div class="panel-meta"><span>${dates}</span><span>2 台设备</span></div><p class="eyebrow">Token 用量</p><div class="metrics"><h1>${tokenValue(allTokens)}</h1><div class="cost">估算费用<b>${costValue(allCosts)}</b></div></div><div class="source"><span class="online ${state.offline ? 'offline' : ''}">Studio Mac</span> · <span>${time()}</span></div></div><div class="detail-grid">${section('设备排行', listings, sort)}${section('我的连接', sources, link('添加设备', 'pair'))}</div>`;
+  }
+
+  function quotaAccountMarkup(account, windows) {
+    const readings = windows.map(window => {
+      const low = window.minutes > 0 && window.left < 30 ? ' low' : '';
+      const bar = window.minutes <= 0 ? 'expired' : low;
+      return `<div class="quota"><div class="quota-line">${window.label}<span class="figure${low}">剩余 ${window.left}%</span></div><div class="track"><i class="${bar}" style="--value:${window.left}"></i></div><div class="quota-meta"><span>${low ? '余量偏低' : ''}</span><span>${window.minutes <= 0 ? '已到重置时间，待读取' : window.reset + ' 重置'}</span></div></div>`;
+    }).join('');
+    return `<div class="quota-account" style="--provider:${account.color}"><h3><i class="dot" style="--dot:${account.color}"></i>${account.name}</h3><small>${account.account} · 额度读取于 ${account.observed}</small>${readings}</div>`;
+  }
+
+  function fullQuotas() {
+    const windows = quotaAccounts.flatMap((account, index) => account.windows.map((window, windowIndex) => ({account, index, windowIndex, ...window})));
+    const watch = windows.filter(item => item.minutes > 0 && item.left < 30).length;
+    const expired = windows.filter(item => item.minutes <= 0).length;
+    const upcoming = windows.filter(item => item.minutes > 0).sort((a, b) => a.minutes - b.minutes).slice(0, 3);
+    const resets = upcoming.map((item, index) => {
+      const name = `<div><strong><i class="dot" style="--dot:${item.account.color}"></i>${item.account.name}</strong><small>${item.label} · 剩余 ${item.left}%</small></div>`;
+      const stamp = `<div class="countdown">${index === 0 ? '<small>下一次</small>' : ''}${item.countdown}<small>${item.reset}</small></div>`;
+      return `<button class="reset-row${index === 0 ? ' reset-lead' : ''}" data-open-window="${item.index}:${item.windowIndex}" style="--provider:${item.account.color}">${index === 0 ? stamp + name : name + stamp}</button>`;
+    }).join('');
+    const accounts = quotaAccounts.map(account => quotaAccountMarkup(account, account.windows)).join('');
+    return `<div class="source"><span class="online ${state.offline ? 'offline' : ''}">Studio Mac</span> · <span>${time()}</span></div><div class="detail-grid"><section class="plot reset-panel" style="--provider:${upcoming[0]?.account.color ?? 'var(--plot)'}"><div class="section-title"><h2>重置时间</h2></div><div class="state-note"><span>${watch} 个窗口余量偏低</span><span>${expired} 个窗口待更新</span></div>${resets}</section>${section('所有账户', accounts, '<span class="context-line">2 个</span>')}</div>`;
+  }
+  const weekly = () => `<div class="detail"><p class="eyebrow">本周至今</p><h1>11 月 23 日 – 25 日</h1><p>上周同期 11 月 16 日 – 18 日</p><p>Studio Mac · ${time()}</p>${section('44.18M Token', '<p>已知估算费用 USD 14.64</p>')}${section('主要模型', ranks(modelRows))}</div>`;
+  const settings = () => `<div class="detail">${section('外观', '<div class="choice">主题 <div class="toggle">' + [['dark','深色'], ['light','浅色'], ['system','系统']].map(([theme,label]) => `<button data-theme="${theme}" aria-pressed="${state.theme === theme}">${label}</button>`).join('') + '</div></div>')}${section('数据连接', ranks([['当前来源', 'Studio Mac', time()]]) + link('管理设备', 'devices') + '<button data-action="pair">添加设备</button>')}</div>`;
+  const pairing = () => `<div class="detail"><h1>添加设备</h1><p>在电脑上的 TokenMeter 打开「设备 → 添加设备」，输入邀请中的配对码。</p><input aria-label="配对码或邀请链接" placeholder="配对码或邀请链接"><button data-action="verify">继续</button><p class="case">可输入任意演示配对码</p></div>`;
+  const verify = () => `<div class="detail"><p>在电脑核对校验码，确认只读授权</p><h1>518 204</h1><p>等待 Studio Mac 授权</p><button data-action="approve">模拟电脑授权</button></div>`;
+
+  function render(focusSelector) {
+    const previousScroll = app.dataset.page === state.page ? app.querySelector('.screen')?.scrollTop ?? 0 : 0;
+    const page = pages.find(item => item[0] === state.page);
+    const title = page?.[1] ?? {weekly:'用量周报', pair:'连接邀请', verify:'核对校验码', 'quota-window':'额度窗口', device:'Studio Mac', 'device-second':'MacBook Pro'}[state.page];
+    let body;
+    switch (state.page) {
+      case 'overview': body = overview(); break;
+      case 'weekly': body = weekly(); break;
+      case 'settings': body = settings(); break;
+      case 'quotas': body = fullQuotas(); break;
+      case 'quota-window': {
+        const [accountIndex, windowIndex] = state.quotaWindow;
+        const account = quotaAccounts[accountIndex];
+        body = quotaAccountMarkup(account, [account.windows[windowIndex]]);
+        break;
+      }
+      case 'devices': body = fullDevices(); break;
+      case 'pair': body = pairing(); break;
+      case 'verify': body = verify(); break;
+      default: {
+        const index = state.page === 'device' ? 0 : 1;
+        const [, label, dates, totals] = selectedRange();
+        body = `${periodControls()}<div class="detail"><p class="eyebrow">${label} Token · ${dates}</p><h1>${tokenValue(totals[index][0])}</h1><p>估算费用 ${costValue(totals[index][1])}</p>${section('主要模型', ranks([[...modelRows[index].slice(0, 2), tokenValue(totals[index][0]), modelRows[index][3]]]))}</div>`;
+      }
+    }
+    const light = state.theme === 'light' || (state.theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+    app.className = `${state.wide ? 'tablet' : 'phone'}${light ? ' light' : ''}`;
+    app.dataset.page = state.page;
+    app.innerHTML = `${state.wide ? '<aside class="sidebar"><b>TokenMeter</b>' + tabs() + '</aside>' : ''}
+      <div class="tablet-body">${state.wide ? '' : '<div class="system">9:41 <b>◢ ▰</b></div>'}
+      <header class="toolbar">${title}${page ? '<button data-action="refresh" aria-label="刷新">↻</button>' : '<button data-action="back" aria-label="返回">‹</button>'}</header>
+      <div class="screen">${body}</div><nav class="tabbar" aria-label="主导航">${tabs()}</nav></div>`;
+    app.querySelector('.screen').scrollTop = previousScroll;
+    if (focusSelector) app.querySelector(focusSelector)?.focus({preventScroll:true});
+    document.querySelector('[data-action="wide"]').setAttribute('aria-pressed', state.wide);
+    document.querySelector('[data-action="offline"]').setAttribute('aria-pressed', state.offline);
+  }
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const {page, metric, day, action, theme, period, openWindow} = button.dataset;
+    if (openWindow !== undefined) {
+      state.quotaWindow = openWindow.split(':').map(Number);
+      state.page = 'quota-window';
+      render('.toolbar button');
+      return;
+    }
+    let focus;
+    if (page) { state.page = page; focus = `[data-page="${page}"]`; }
+    if (metric) { state.metric = metric; focus = `[data-metric="${metric}"]`; }
+    if (day) { state.day = Number(day); focus = `[data-day="${day}"]`; }
+    if (period) { state.period = period; focus = `[data-period="${period}"]`; }
+    if (theme) { state.theme = theme; focus = `[data-theme="${theme}"]`; }
+    switch (action) {
+      case 'wide': state.wide = !state.wide; break;
+      case 'offline': state.offline = !state.offline; break;
+      case 'refresh': if (!state.offline) button.animate([{rotate:'0deg'},{rotate:'360deg'}], matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 220); return;
+      case 'back':
+        if (state.page === 'weekly') state.page = 'overview';
+        else if (state.page === 'quota-window') state.page = 'quotas';
+        else if (state.page.startsWith('device')) state.page = 'devices';
+        else state.page = state.returnPage;
+        break;
+      case 'approve': state.offline = false; state.page = 'overview'; break;
+      case 'verify': if (!app.querySelector('input')?.value.trim()) { app.querySelector('input')?.focus(); return; } state.page = 'verify'; break;
+      case 'pair': state.returnPage = state.page; state.page = action; break;
+      case 'weekly': case 'quotas': case 'devices': case 'device': case 'device-second': state.page = action;
+    }
+    render(focus);
+  });
+  app.addEventListener('change', event => {
+    if (!event.target.matches('[data-device-sort]')) return;
+    state.deviceSort = event.target.value;
+    render('[data-device-sort]');
+  });
+  render();
+</script>
+</html>

@@ -5,7 +5,10 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
-import type { ModelDevicesResult, WindowPreferencePatch, WindowPreferences, WindowReport } from '../renderer/api.js';
+import type {
+  ActiveTokenPlan, ModelDevicesResult, TokenPlanEstimate, TokenPlanPreview, WindowPreferencePatch,
+  WindowPreferences, WindowReport,
+} from '../renderer/api.js';
 import { deviceCLI } from './deviceUsage.js';
 
 const exec = promisify(execFile);
@@ -44,6 +47,36 @@ async function readWindowReport(query: WindowQuery, command: 'windows' | '_quota
   args[0] = command;
   const result = await exec(deviceCLI(), args, { timeout: 20_000, maxBuffer: 32 * 1024 * 1024 });
   return JSON.parse(result.stdout) as WindowReport;
+}
+
+function runTokenPlanCommand<T>(args: string[], input: unknown): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(deviceCLI(), args, { timeout: 5_000, maxBuffer: 512 * 1024 }, (error, stdout) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout) as T);
+      } catch (failure) {
+        reject(failure);
+      }
+    });
+    child.stdin?.on('error', reject);
+    child.stdin?.end(JSON.stringify(input));
+  });
+}
+
+export function previewTokenPlans(requests: TokenPlanPreview[]): Promise<TokenPlanEstimate[]> {
+  return runTokenPlanCommand(['_token-plan-preview'], requests);
+}
+
+let activePlanWrites = Promise.resolve();
+
+export function saveActiveTokenPlan(provider: string, plan: ActiveTokenPlan | null): Promise<boolean> {
+  const next = activePlanWrites.then(() => runTokenPlanCommand<boolean>(['_active-token-plan', provider], plan));
+  activePlanWrites = next.then(() => {}, () => {});
+  return next;
 }
 
 export function quotaRefreshCLIArgs(provider?: string): string[] {

@@ -200,12 +200,6 @@ func (s *Store) applyRelease(ctx context.Context, c *http.Client, rel release) (
 		if n > 128<<20 || hex.EncodeToString(h.Sum(nil)) != sha {
 			return false, errors.New("release SHA-256 mismatch")
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		probe, e := exec.CommandContext(probeCtx, f.Name(), "_check").Output()
-		if e != nil || strings.TrimSpace(string(probe)) != v {
-			return false, errors.New("candidate failed CLI and SQLite self-test")
-		}
 		updated := false
 		e = s.withRuntimeLock(func() error {
 			current, err := s.active()
@@ -215,6 +209,22 @@ func (s *Store) applyRelease(ctx context.Context, c *http.Client, rel release) (
 			if current.Version != "" && !newer(v, current.Version) {
 				return nil
 			}
+			if err = s.verifyRuntimeReplacement(ctx, current, f.Name()); err != nil {
+				return err
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			if err = verifyRuntimeSignature(ctx, exe, f.Name()); err != nil {
+				return err
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			probe, err := exec.CommandContext(probeCtx, f.Name(), "_check").Output()
+			if err != nil || strings.TrimSpace(string(probe)) != v {
+				return errors.New("candidate failed CLI and SQLite self-test")
+			}
 			if err = os.Rename(f.Name(), s.buildPath(v)); err != nil {
 				return err
 			}
@@ -223,10 +233,6 @@ func (s *Store) applyRelease(ctx context.Context, c *http.Client, rel release) (
 				previous = version
 			}
 			if _, err := os.Stat(s.buildPath(previous)); os.IsNotExist(err) && previous == version {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
 				if err = copyBinary(exe, s.buildPath(previous)); err != nil {
 					return err
 				}
@@ -267,7 +273,8 @@ func (s *Store) supervise(ctx context.Context) error {
 		if latest.Version != a.Version {
 			continue
 		}
-		if e != nil && time.Since(started) < 20*time.Second && versionPattern.MatchString(a.Previous) {
+		if e != nil && time.Since(started) < 20*time.Second && versionPattern.MatchString(a.Previous) &&
+			s.verifyRuntimeReplacement(ctx, a, s.buildPath(a.Previous)) == nil {
 			if err = s.activate(activeBuild{Version: a.Previous}); err != nil {
 				return err
 			}

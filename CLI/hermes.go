@@ -80,7 +80,7 @@ func hermesRows(db *sql.DB, table string, visit func(hermesUsage) error) error {
 	}
 	return rows.Err()
 }
-func hermesFile(path string, emit emitSample) error {
+func (c catalog) hermesFile(path string, emit emitSample) error {
 	db, e := readDB(path)
 	if e != nil {
 		return e
@@ -99,7 +99,14 @@ func hermesFile(path string, emit emitSample) error {
 		if h.at <= 0 {
 			return fmt.Errorf("Hermes session missing start time")
 		}
-		return emit(sample{id: digest("hermes", h.session, id), day: time.Unix(int64(h.at), 0).In(time.Local).Format(time.DateOnly), agent: "hermes", model: h.model, at: time.Unix(int64(h.at), 0), Counts: v})
+		if v.UnknownCost > 0 && v.CostMicros == 0 {
+			if cost, ok := c.estimateUnpricedBucket(h.model, v); ok {
+				v.CostMicros, v.UnknownCost = cost, 0
+			}
+		}
+		at := time.Unix(int64(h.at), 0)
+		return emit(sample{id: digest("hermes", h.session, id), day: day(at),
+			agent: "hermes", model: h.model, at: at, Counts: v, conversation: h.session})
 	}
 	e = hermesRows(db, "session_model_usage", func(h hermesUsage) error {
 		v := h.value()

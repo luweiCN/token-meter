@@ -1,14 +1,12 @@
 import Foundation
 
 public enum UsageFormatter {
-    /// token 数缩写（775 / 3.4K / 512.4M / 2398.5M），菜单栏标题与弹窗大数字共用。
-    /// 这两处显示的都是【今日】用量——单日数字永远停在 M 单位：升到 1 位小数的 B
-    /// 会把百万级变化吞掉，十亿级也就四位数 M，完全排得下。
+    /// 单日用量在百万以上用 M，低于百万按 K 或整数显示。
     public static func compactTokens(_ value: Int64) -> String {
-        let v = Double(value)
-        if v >= 1_000_000 { return String(format: "%.1fM", v / 1_000_000) }
-        if v >= 1_000 { return String(format: "%.1fK", v / 1_000) }
-        return String(Int(v))
+        guard value >= 1_000_000 else { return compactTokensAggregated(value) }
+        return (Double(value) / 1_000_000).formatted(
+            .number.grouping(.never).precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US_POSIX"))
+        ) + "M"
     }
 
     /// 多天聚合口径（总计/本月/本周卡片，与主界面 formatTokens 非单日分支一致）：
@@ -19,7 +17,24 @@ public enum UsageFormatter {
         if v >= 1_000_000_000 { return String(format: "%.2fB", v / 1_000_000_000) }
         if v >= 1_000_000 { return String(format: "%.2fM", v / 1_000_000) }
         if v >= 1_000 { return String(format: "%.2fK", v / 1_000) }
-        return String(Int(v))
+        return String(value)
+    }
+
+    public static func isCreditUnit(_ unit: String?) -> Bool {
+        ["credit", "credits", "point", "points", "积分"].contains(unit?.lowercased() ?? "")
+    }
+
+    public static func creditAmount(_ raw: String) -> String? {
+        Decimal(string: raw.replacingOccurrences(of: ",", with: ""), locale: Locale(identifier: "en_US_POSIX"))
+            .map(creditAmount)
+    }
+
+    public static func creditAmount(_ value: Decimal) -> String {
+        if value != 0 && value.magnitude < Decimal(1) / 100 {
+            return value < 0 ? ">-0.01" : "<0.01"
+        }
+        return value.formatted(.number.precision(.fractionLength(0...2))
+            .rounded(rule: .toNearestOrAwayFromZero).locale(Locale(identifier: "en_US")))
     }
 
     public static func numberText(_ value: Double) -> String {

@@ -14370,7 +14370,86 @@
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.3,
-      "outputPerMTok": 1.2
+      "outputPerMTok": 1.2,
+      "tiered": {
+        "effectiveAfter": "2026-09-10T04:00:00Z",
+        "holidays": [
+          {
+            "day": 25,
+            "month": 9,
+            "year": 2026
+          },
+          {
+            "day": 26,
+            "month": 9,
+            "year": 2026
+          },
+          {
+            "day": 27,
+            "month": 9,
+            "year": 2026
+          },
+          {
+            "day": 1,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 2,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 3,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 4,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 5,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 6,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 7,
+            "month": 10,
+            "year": 2026
+          }
+        ],
+        "offPeak": {
+          "cacheReadPerMTok": 0.003,
+          "cacheWrite1hPerMTok": null,
+          "cacheWrite5mPerMTok": 0.0,
+          "inputPerMTok": 0.15,
+          "outputPerMTok": 0.6
+        },
+        "peak": {
+          "cacheReadPerMTok": 0.006,
+          "cacheWrite1hPerMTok": null,
+          "cacheWrite5mPerMTok": 0.0,
+          "inputPerMTok": 0.3,
+          "outputPerMTok": 1.2
+        },
+        "peakHoursUTC": [
+          1,
+          2,
+          3,
+          6,
+          7,
+          8,
+          9
+        ],
+        "weekdaysOnly": true
+      }
     },
     "deepseek-reasoner": {
       "cacheReadPerMTok": 0.028,
@@ -14567,6 +14646,92 @@
           "cacheWrite5mPerMTok": 0.0,
           "inputPerMTok": 0.44,
           "outputPerMTok": 1.32
+        },
+        "peakHoursUTC": [
+          1,
+          2,
+          3,
+          6,
+          7,
+          8,
+          9
+        ],
+        "weekdaysOnly": true
+      }
+    },
+    "deepseek-v4-flash-think-search": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2,
+      "tiered": {
+        "effectiveAfter": "2026-09-10T04:00:00Z",
+        "holidays": [
+          {
+            "day": 25,
+            "month": 9,
+            "year": 2026
+          },
+          {
+            "day": 26,
+            "month": 9,
+            "year": 2026
+          },
+          {
+            "day": 27,
+            "month": 9,
+            "year": 2026
+          },
+          {
+            "day": 1,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 2,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 3,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 4,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 5,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 6,
+            "month": 10,
+            "year": 2026
+          },
+          {
+            "day": 7,
+            "month": 10,
+            "year": 2026
+          }
+        ],
+        "offPeak": {
+          "cacheReadPerMTok": 0.003,
+          "cacheWrite1hPerMTok": null,
+          "cacheWrite5mPerMTok": 0.0,
+          "inputPerMTok": 0.15,
+          "outputPerMTok": 0.6
+        },
+        "peak": {
+          "cacheReadPerMTok": 0.006,
+          "cacheWrite1hPerMTok": null,
+          "cacheWrite5mPerMTok": 0.0,
+          "inputPerMTok": 0.3,
+          "outputPerMTok": 1.2
         },
         "peakHoursUTC": [
           1,
@@ -14878,6 +15043,35 @@
       "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.32,
       "outputPerMTok": 3.96
+    },
+    "doubao-seed-2.0-pro": {
+      "cacheReadPerMTok": 0.095799,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.239498,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.143699,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": null,
+            "inputPerMTok": 0.359248,
+            "outputPerMTok": 1.796238
+          },
+          "thresholdTokens": 32000
+        },
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.287398,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": null,
+            "inputPerMTok": 0.718495,
+            "outputPerMTok": 3.592476
+          },
+          "thresholdTokens": 128000
+        }
+      ],
+      "outputPerMTok": 1.197492
     },
     "empiriolabs/deepseek-v4-1-flash-1017": {
       "cacheReadPerMTok": 0.02,
@@ -19362,6 +19556,13 @@
       "inputPerMTok": 3.0,
       "outputPerMTok": 15.0
     },
+    "glm-5-turbo": {
+      "cacheReadPerMTok": 0.24,
+      "cacheWrite1hPerMTok": 0.0,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 1.2,
+      "outputPerMTok": 4.0
+    },
     "glm-5.2": {
       "cacheReadPerMTok": 0.26,
       "cacheWrite1hPerMTok": 0.0,
@@ -21469,6 +21670,25 @@
       ],
       "outputPerMTok": 40.0
     },
+    "gpt-5.6-sol-pro": {
+      "cacheReadPerMTok": 0.4,
+      "cacheWrite1hPerMTok": 5.0,
+      "cacheWrite5mPerMTok": 5.0,
+      "inputPerMTok": 4.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.8,
+            "cacheWrite1hPerMTok": 10.0,
+            "cacheWrite5mPerMTok": 10.0,
+            "inputPerMTok": 8.0,
+            "outputPerMTok": 30.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 20.0
+    },
     "gpt-5.6-terra": {
       "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": 2.5,
@@ -21988,6 +22208,25 @@
       "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 2.0,
       "outputPerMTok": 6.0
+    },
+    "grok-4.7-build-fast": {
+      "cacheReadPerMTok": 1.0,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 4.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 1.5,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": null,
+            "inputPerMTok": 6.0,
+            "outputPerMTok": 18.0
+          },
+          "thresholdTokens": 199999
+        }
+      ],
+      "outputPerMTok": 12.0
     },
     "groq/meta-llama/llama-prompt-guard-2-22m": {
       "cacheReadPerMTok": null,
@@ -23839,12 +24078,26 @@
       "inputPerMTok": 4.0,
       "outputPerMTok": 20.0
     },
+    "mimo-v2.5": {
+      "cacheReadPerMTok": 0.0028,
+      "cacheWrite1hPerMTok": 0.0,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.14,
+      "outputPerMTok": 0.28
+    },
     "mimo-v2.5-pro": {
       "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": 2.0,
       "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.0,
       "outputPerMTok": 3.0
+    },
+    "minimax-m2.5-highspeed": {
+      "cacheReadPerMTok": 0.03,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.375,
+      "inputPerMTok": 0.6,
+      "outputPerMTok": 2.4
     },
     "minimax-m2.7": {
       "cacheReadPerMTok": 0.06,
@@ -27662,6 +27915,35 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.53,
       "outputPerMTok": 2.66
+    },
+    "qwen3.5-plus": {
+      "cacheReadPerMTok": 0.012,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.143,
+      "inputPerMTok": 0.115,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.029,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 0.358,
+            "inputPerMTok": 0.287,
+            "outputPerMTok": 1.72
+          },
+          "thresholdTokens": 128000
+        },
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.057,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 0.717,
+            "inputPerMTok": 0.573,
+            "outputPerMTok": 3.44
+          },
+          "thresholdTokens": 256000
+        }
+      ],
+      "outputPerMTok": 0.688
     },
     "qwen_ai_platform/deepseek-v4-flash": {
       "cacheReadPerMTok": 0.04,
@@ -34207,6 +34489,6 @@
     }
   },
   "schemaVersion": 2,
-  "snapshotVersion": "83c584820e24",
+  "snapshotVersion": "5c31343b4a22",
   "source": "litellm"
 }

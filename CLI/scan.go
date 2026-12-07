@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -142,7 +144,7 @@ func fingerprint(path, revision string) (string, error) {
 	}
 	return result, nil
 }
-func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error {
+func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, firstActivityDay string) error {
 	compressed := src.kind == "claw" && filepath.Ext(src.path) == ".zst"
 	revision := "v1:" + cat.fingerprint
 	switch src.kind {
@@ -160,7 +162,11 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 		}
 	case "hermes":
 	default:
-		revision = "claw-turns:" + revision
+		if filepath.Ext(src.path) == ".sqlite" {
+			revision = "claw-cold-archives:" + revision
+		} else {
+			revision = "claw-turns:" + revision
+		}
 	}
 	if compressed {
 		// Older builds could cache a binary frame as an incomplete JSONL line.
@@ -178,11 +184,19 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 	}
 	var old string
 	e = s.db.QueryRow("SELECT fingerprint FROM indexed_sources WHERE file=?", src.path).Scan(&old)
-	if e == nil && old == fp {
-		return nil
-	}
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
+	}
+	var activityBackfill bool
+	if old != "" {
+		err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM samples s WHERE s.file=? AND s.day>=?
+			AND NOT EXISTS(SELECT 1 FROM local_activity a WHERE a.file=s.file AND a.id=s.id AND a.day=s.day))`, src.path, firstActivityDay).Scan(&activityBackfill)
+		if err != nil {
+			return err
+		}
+		if old == fp && !activityBackfill {
+			return nil
+		}
 	}
 	tx, e := s.db.Begin()
 	if e != nil {
@@ -198,6 +212,9 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 			return e
 		}
 		if _, e = tx.Exec("DELETE FROM samples WHERE file=?", src.path); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("DELETE FROM local_activity WHERE file=?", src.path); e != nil {
 			return e
 		}
 	}
@@ -241,6 +258,11 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 		return e
 	}
 	defer identity.Close()
+	activity, e := tx.Prepare(saveLocalActivity)
+	if e != nil {
+		return e
+	}
+	defer activity.Close()
 	var delta *clawAggregateDelta
 	var unchanged *sql.Stmt
 	if !changed && repair == nil {
@@ -268,6 +290,20 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 		}
 	}
 	emit := func(x sample) error {
+		if x.day >= firstActivityDay {
+			conversation := ""
+			if x.conversation != "" {
+				conversation = digest("activity", x.agent, x.conversation)
+			}
+			project, label := "", ""
+			if x.project != "" {
+				path := filepath.Clean(x.project)
+				project, label = digest("project", path), activityProjectName(path)
+			}
+			if _, err := activity.Exec(src.path, x.id, x.day, conversation, project, label); err != nil {
+				return err
+			}
+		}
 		cost := int64(0)
 		if x.sourceCost {
 			cost = x.CostMicros
@@ -325,7 +361,11 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 		return err
 	}
 	if lines {
-		e = s.indexLines(tx, src, cat, old, revision, emit, repair)
+		cursorVersion := old
+		if activityBackfill {
+			cursorVersion = ""
+		}
+		e = s.indexLines(tx, src, cat, cursorVersion, revision, emit, repair)
 	} else if src.kind == antigravityAgent {
 		e = cat.antigravityFile(src.path, emit)
 	} else if src.kind == "grok" {
@@ -364,10 +404,20 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins) error
 	} else if src.kind == "claw" {
 		e = cat.clawFile(src.path, emit, repair)
 	} else {
-		e = hermesFile(src.path, emit)
+		e = cat.hermesFile(src.path, emit)
 	}
 	if e != nil {
 		return e
+	}
+	if activityBackfill {
+		// Retained requests can outlive the source records that identified their sessions.
+		_, e = tx.Exec(`INSERT INTO local_activity
+			SELECT file,id,day,'','','' FROM samples WHERE file=? AND day>=?
+			ON CONFLICT(file,id) DO UPDATE SET (day,conversation,project,label)=(excluded.day,'','','')
+			WHERE local_activity.day!=excluded.day`, src.path, firstActivityDay)
+		if e != nil {
+			return e
+		}
 	}
 	if old == "" {
 		_, e = tx.Exec("INSERT INTO indexed_sources VALUES(?,?)", src.path, fp)
@@ -410,17 +460,23 @@ func readCachedBuckets(row *sql.Row) ([]Bucket, error) {
 	return buckets, nil
 }
 
-func bucketRows(db *sql.DB, query string) ([]Bucket, error) {
+func bucketRows(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, query string) ([]Bucket, error) {
 	rows, e := db.Query(query)
 	if e != nil {
 		return nil, e
 	}
+	return scanBucketRows(rows)
+}
+
+func scanBucketRows(rows *sql.Rows) ([]Bucket, error) {
 	defer rows.Close()
 	out := []Bucket{}
 	for rows.Next() {
 		var b Bucket
-		if e = rows.Scan(&b.Day, &b.Agent, &b.Model, &b.Input, &b.Output, &b.CacheRead, &b.CacheWrite, &b.CostMicros, &b.UnknownCost, &b.UnknownTokens, &b.Events, &b.Credits); e != nil {
-			return nil, e
+		if err := rows.Scan(&b.Day, &b.Agent, &b.Model, &b.Input, &b.Output, &b.CacheRead, &b.CacheWrite, &b.CostMicros, &b.UnknownCost, &b.UnknownTokens, &b.Events, &b.Credits); err != nil {
+			return nil, err
 		}
 		out = append(out, b)
 	}
@@ -446,6 +502,15 @@ func (s *Store) scan() error {
 		return e
 	}
 	defer unlock()
+	now := time.Now().In(time.Local)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	first := today.AddDate(0, 0, -29)
+	if _, e = s.db.Exec(localActivitySchema); e != nil {
+		return e
+	}
+	if _, e = s.db.Exec("DELETE FROM local_activity WHERE day < ?", day(first)); e != nil {
+		return e
+	}
 	cat, e := prices(s.home)
 	if e != nil {
 		return e
@@ -459,7 +524,7 @@ func (s *Store) scan() error {
 	var imports clawImportOrigins
 	for _, src := range sources {
 		present[src.path] = true
-		if e = s.index(src, cat, &imports); e != nil {
+		if e = s.index(src, cat, &imports, day(first)); e != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", filepath.Base(src.path), e))
 		}
 	}
@@ -520,6 +585,9 @@ func (s *Store) scan() error {
 			return e
 		}
 	}
+	if e = s.repriceOpenClaw(cat); e != nil {
+		return e
+	}
 	// A restored or rotated conversation and the 2.0 SQLite mirror can contain the same generation.
 	b, e := readCachedBuckets(s.db.QueryRow("SELECT buckets FROM local_aggregate WHERE id=1"))
 	if e != nil {
@@ -554,6 +622,11 @@ func (s *Store) scan() error {
 			return e
 		}
 	}
+	members, missingActivity, activityError := localActivity(s.db, day(first), day(today))
+	incompleteActivity := len(failures) > 0 || activityError != nil
+	if activityError != nil {
+		log.Printf("local device activity: %v", activityError)
+	}
 	path := filepath.Join(s.home, ".token-meter", "tokenmeter.sqlite")
 	if _, err := os.Stat(path); err == nil {
 		local, err := readDB(path)
@@ -561,11 +634,25 @@ func (s *Store) scan() error {
 			return err
 		}
 		defer local.Close()
-		legacy, err := bucketRows(local, `SELECT usage_date,provider_id,model_canonical,sum(tokens_input),sum(tokens_output),sum(tokens_cache_read),sum(tokens_cache_write_5m+tokens_cache_write_1h),sum(cost_usd_micros),sum(cost_unknown_events),sum(token_unreported_events),sum(events_count),sum(credits_picos) FROM daily_rollup WHERE provider_id NOT IN ('openclaw','hermes') GROUP BY usage_date,provider_id,model_canonical`)
+		tx, err := local.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		legacy, err := bucketRows(tx, `SELECT usage_date,provider_id,model_canonical,sum(tokens_input),sum(tokens_output),sum(tokens_cache_read),sum(tokens_cache_write_5m+tokens_cache_write_1h),sum(cost_usd_micros),sum(cost_unknown_events),sum(token_unreported_events),sum(events_count),sum(credits_picos) FROM daily_rollup WHERE provider_id NOT IN ('openclaw','hermes') GROUP BY usage_date,provider_id,model_canonical`)
 		if err != nil {
 			return fmt.Errorf("desktop usage ledger: %w", err)
 		}
 		b = append(b, legacy...)
+		desktopMembers, err := desktopActivity(context.Background(), tx, first, today.AddDate(0, 0, 1))
+		if err != nil {
+			log.Printf("desktop device activity: %v", err)
+			incompleteActivity = true
+		}
+		members = append(members, desktopMembers...)
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -585,6 +672,7 @@ func (s *Store) scan() error {
 			return err
 		}
 		snap.Buckets, snap.Quotas, snap.PartialSources = b, quotas, len(failures)
+		snap.Activity = activityWindows(today, members, b, missingActivity, incompleteActivity)
 		return nil
 	}); e != nil {
 		return e

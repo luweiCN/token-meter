@@ -64,6 +64,19 @@
   line-height: 1.2;
 }
 
+.device-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.device-provider .quota-provider-mark {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
 .device-missing {
   display: block;
   margin-top: 3px;

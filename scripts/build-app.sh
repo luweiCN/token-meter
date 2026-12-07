@@ -9,7 +9,6 @@ BUILD_APP_DIR="$ROOT_DIR/build/TokenMeter.app"
 CONTENTS_DIR="$BUILD_APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-BUNDLE_ID="com.luwei.tokenmeter"
 
 cd "$ROOT_DIR"
 swift build -c release
@@ -49,9 +48,7 @@ node "$RESOURCES_DIR/Electron/node_modules/electron/cli.js" --version >/dev/null
 # 桌面 App 和采集器都从签名覆盖的标准 Resources 目录加载数据。
 cp -R "$SWIFT_BIN_DIR/TokenMeter_TokenMeterApp.bundle" "$RESOURCES_DIR/TokenMeter_TokenMeterApp.bundle"
 cp -R "$SWIFT_BIN_DIR/TokenMeter_TokenMeterCore.bundle" "$RESOURCES_DIR/TokenMeter_TokenMeterCore.bundle"
-codesign --remove-signature "$BUILD_APP_DIR" 2>/dev/null || true
-codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$BUILD_APP_DIR" >/dev/null
-codesign --verify --deep --strict "$BUILD_APP_DIR"
+bash "$ROOT_DIR/scripts/sign-mac-app.sh" "$BUILD_APP_DIR"
 "$MACOS_DIR/TokenMeterApp" _check-resources
 "$MACOS_DIR/TokenMeterIndex" _check-resources
 

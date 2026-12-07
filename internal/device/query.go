@@ -1,6 +1,7 @@
 package device
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
@@ -22,6 +23,20 @@ type Route struct {
 	Direct string
 	Relay  string
 }
+
+type HTTPStatusError int
+
+const QuotaPlanPath = "/v1/quota-plan-preview"
+
+type UsageDetails uint8
+
+const (
+	UsageSummary UsageDetails = iota
+	UsageQuotaDetails
+	UsageLegacyModelPlans
+)
+
+func (e HTTPStatusError) Error() string { return fmt.Sprintf("HTTP %d", int(e)) }
 
 func (p Route) BaseURL() string {
 	// HTTP uses the pinned device identity as its authority on both routes.
@@ -97,13 +112,26 @@ func FetchJSON(ctx context.Context, c *http.Client, u string, limit int64, v any
 	if e != nil {
 		return e
 	}
+	return fetchJSON(c, req, limit, v)
+}
+
+func FetchQuotaPlan(ctx context.Context, client *http.Client, route Route, body []byte, result any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, route.BaseURL()+QuotaPlanPath, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return fetchJSON(client, req, 512<<10, result)
+}
+
+func fetchJSON(c *http.Client, req *http.Request, limit int64, v any) error {
 	res, e := c.Do(req)
 	if e != nil {
 		return e
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d", res.StatusCode)
+		return HTTPStatusError(res.StatusCode)
 	}
 	data, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if e != nil {
@@ -126,19 +154,41 @@ func ValidRange(from, to string) bool {
 	return from == "" || to == "" || from <= to
 }
 
+// TimedRange accepts both inclusive endpoint seconds and returns a half-open interval.
+func TimedRange(from, to string) (start, end time.Time, ok bool) {
+	if (len(from) != len("2006-01-02T15:04:05Z") && len(from) != len("2006-01-02T15:04:05+00:00")) ||
+		(len(to) != len("2006-01-02T15:04:05Z") && len(to) != len("2006-01-02T15:04:05+00:00")) {
+		return time.Time{}, time.Time{}, false
+	}
+	start, firstErr := time.Parse(time.RFC3339, from)
+	last, lastErr := time.Parse(time.RFC3339, to)
+	if firstErr != nil || lastErr != nil || start.Nanosecond() != 0 || last.Nanosecond() != 0 || last.Before(start) {
+		return time.Time{}, time.Time{}, false
+	}
+	return start, last.Add(time.Second), true
+}
+
 func QueryUsage(ctx context.Context, key ed25519.PrivateKey, route Route, host, from, to string, report any) error {
 	client, err := PeerClient(key, route, 15*time.Second)
 	if err != nil {
 		return err
 	}
 	defer client.CloseIdleConnections()
-	return FetchUsage(ctx, client, route, host, from, to, report)
+	return FetchUsage(ctx, client, route, host, from, to, UsageSummary, report)
 }
 
-func FetchUsage(ctx context.Context, client *http.Client, route Route, host, from, to string, report any) error {
+func FetchUsage(ctx context.Context, client *http.Client, route Route, host, from, to string, details UsageDetails, report any) error {
 	if !ValidRange(from, to) {
-		return errors.New("invalid usage date range")
+		if _, _, ok := TimedRange(from, to); !ok {
+			return errors.New("invalid usage date range")
+		}
 	}
 	values := url.Values{"host": {host}, "from": {from}, "to": {to}}
+	if details != UsageSummary {
+		values.Set("include", "quota-estimates")
+	}
+	if details == UsageQuotaDetails {
+		values.Set("exclude", "model-plans")
+	}
 	return FetchJSON(ctx, client, route.BaseURL()+"/v1/usage?"+values.Encode(), 16<<20, report)
 }
