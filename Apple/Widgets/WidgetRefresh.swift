@@ -67,7 +67,7 @@ actor WidgetRefresh {
         return !old.quotaAccounts.elementsEqual(new.quotaAccounts) { a, b in
             a.id == b.id && a.observedAt == b.observedAt && a.todayUsage == b.todayUsage &&
             (a.windows ?? []).elementsEqual(b.windows ?? []) {
-                $0.id == $1.id && $0.observedAt == $1.observedAt && $0.resetAt == $1.resetAt &&
+                $0.id == $1.id && $0.label == $1.label && $0.observedAt == $1.observedAt && $0.resetAt == $1.resetAt &&
                 $0.remainingPercent == $1.remainingPercent && $0.remainingAmount == $1.remainingAmount && $0.unit == $1.unit
             }
         }

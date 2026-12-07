@@ -122,8 +122,8 @@ struct QuotaOrderSheet: View {
             }
             Spacer(minLength: 4)
             if let window = quota.summaryWindow(at: .now) {
-                Text(quota.shortWindow(window)).font(.caption.monospaced()).foregroundStyle(MeterColors.muted)
-                    .lineLimit(1)
+                Text(quota.displayName(for: window)).font(.caption.monospacedDigit()).foregroundStyle(MeterColors.muted)
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 Text(quotaAmount(window)).font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(quotaTone(window, at: .now).ink)
                     .lineLimit(1)

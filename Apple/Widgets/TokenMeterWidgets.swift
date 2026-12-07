@@ -71,7 +71,7 @@ struct UsageConfiguration: WidgetConfigurationIntent {
 
 struct QuotaConfiguration: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "剩余额度"
-    static let description = IntentDescription("选择账户，或显示余量最少的额度窗口。")
+    static let description = IntentDescription("选择账户，或自动显示额度较紧的账户。")
 
     @Parameter(title: "账户")
     var account: AccountChoice?

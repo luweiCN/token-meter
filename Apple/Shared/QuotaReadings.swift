@@ -1,5 +1,20 @@
 import Foundation
 
+enum AntigravityQuotaPool: String, CaseIterable, Hashable {
+    case gemini
+    case thirdParty = "3p"
+
+    init?(window: String?) {
+        switch window {
+        case "gemini-5h", "gemini-weekly": self = .gemini
+        case "3p-5h", "3p-weekly": self = .thirdParty
+        default: return nil
+        }
+    }
+
+    var title: String { self == .gemini ? "Gemini" : "Claude/GPT" }
+}
+
 extension UsageReport.Quota {
     func observed(_ window: Window) -> Date? { window.observation ?? observation }
 
@@ -9,6 +24,9 @@ extension UsageReport.Quota {
     }
 
     func displayName(for window: Window) -> String {
+        if provider == "antigravity", let pool = AntigravityQuotaPool(window: window.id) {
+            return pool.title + " · " + shortWindow(window)
+        }
         var label = window.label.trimmingCharacters(in: .whitespaces)
         let separators = CharacterSet(charactersIn: " ·-:：")
         let prefixes = provider == "antigravity" ? [name, "Anti Gravity", ProviderNames.shortLabel(provider)]
@@ -30,11 +48,13 @@ extension UsageReport.Quota {
     }
 
     func preferredWindow(in windows: [Window]) -> Window? {
-        windows.first { shortWindow($0) == "7d" } ?? windows.first
+        let gemini = provider == "antigravity" ? windows.filter { AntigravityQuotaPool(window: $0.id) == .gemini } : []
+        let preferred = gemini.isEmpty ? windows : gemini
+        return preferred.first { shortWindow($0) == "7d" } ?? preferred.first
     }
 
-    func summaryWindow(at date: Date) -> Window? {
-        let windows = windows ?? []
+    func summaryWindow(at date: Date, in readable: [Window]? = nil) -> Window? {
+        let windows = readable ?? windows ?? []
         return preferredWindow(in: windows.filter { !$0.hasReset(at: date) }) ?? preferredWindow(in: windows)
     }
 
@@ -89,6 +109,24 @@ private struct QuotaWindowReading {
 }
 
 extension UsageReport {
+    func widgetQuotaWindow(on date: Date, account: String? = nil, percentOnly: Bool = false)
+        -> (quota: Quota, window: Quota.Window)? {
+        let accounts = account.map { [quotaAccount(matching: $0)].compactMap { $0 } } ?? quotaAccounts
+        let windows = accounts.flatMap { quota -> [(quota: Quota, window: Quota.Window)] in
+            let readable = (quota.windows ?? []).filter {
+                $0.remainingPercent != nil || (!percentOnly && $0.remainingAmount != nil)
+            }
+            if quota.provider == "antigravity", let primary = quota.summaryWindow(at: date, in: readable) {
+                return [(quota: quota, window: primary)]
+            }
+            return readable.map { (quota: quota, window: $0) }
+        }
+        let active = windows.filter { !$0.window.hasReset(at: date) }
+        return (active.isEmpty ? windows : active).min {
+            ($0.window.remainingPercent ?? .infinity) < ($1.window.remainingPercent ?? .infinity)
+        }
+    }
+
     func quotaLabel(_ quota: Quota, among accounts: [Quota]) -> String? {
         let peers = accounts.filter { $0.provider == quota.provider }
         let devices = Set(devices.flatMap { [$0.id, $0.name] })

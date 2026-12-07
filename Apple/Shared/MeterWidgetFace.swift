@@ -52,7 +52,7 @@ enum MeterWidgetKind: String {
         case .quota where !compact:
             return MobileRoute.url(page: "quotas")
         case .quota, .circular, .rectangular:
-            let next = snapshot.report.tightestWindow(on: date, account: item, percentOnly: self == .circular)
+            let next = snapshot.report.widgetQuotaWindow(on: date, account: item, percentOnly: self == .circular)
             return MobileRoute.url(page: "quotas", item: next?.quota.id, window: next?.window.id)
         }
     }
@@ -368,12 +368,12 @@ struct MeterWidgetFace: View {
         let accounts = item.map { [report.quotaAccount(matching: $0)].compactMap { $0 } } ?? allAccounts
         let rows: [AccountReading]
         if compact {
-            rows = report.tightestWindow(on: date, account: item).map {
+            rows = report.widgetQuotaWindow(on: date, account: item).map {
                 [AccountReading(quota: $0.quota, window: $0.window)]
             } ?? []
         } else {
             rows = Array(accounts.compactMap { quota in
-                report.tightestWindow(on: date, account: quota.id).map { AccountReading(quota: $0.quota, window: $0.window) }
+                report.widgetQuotaWindow(on: date, account: quota.id).map { AccountReading(quota: $0.quota, window: $0.window) }
             }.prefix(5))
         }
         return VStack(alignment: .leading, spacing: 7) {
@@ -520,7 +520,7 @@ struct MeterWidgetFace: View {
     }
 
     private func circular(_ snapshot: UsageSnapshot) -> some View {
-        let next = snapshot.report.tightestWindow(on: date, account: item, percentOnly: true)
+        let next = snapshot.report.widgetQuotaWindow(on: date, account: item, percentOnly: true)
         let percent = next?.window.remainingPercent ?? 0
         return Gauge(value: min(100, max(0, percent)), in: 0...100) {
             EmptyView()
@@ -529,7 +529,7 @@ struct MeterWidgetFace: View {
             else { Text("—") }
         }
         .gaugeStyle(.accessoryCircular)
-        .accessibilityLabel(next.map { "\($0.quota.name) \($0.window.label) \(value($0.window))" } ?? "余量未知")
+        .accessibilityLabel(next.map { "\($0.quota.name) \($0.quota.displayName(for: $0.window)) \(value($0.window))" } ?? "余量未知")
         .accessibilityValue(next.map {
             let row = AccountReading(quota: $0.quota, window: $0.window)
             return quotaReadStatus(row, in: snapshot)
@@ -538,13 +538,14 @@ struct MeterWidgetFace: View {
 
     private func rectangular(_ snapshot: UsageSnapshot) -> some View {
         Group {
-            if let next = snapshot.report.tightestWindow(on: date, account: item) {
+            if let next = snapshot.report.widgetQuotaWindow(on: date, account: item) {
                 let row = AccountReading(quota: next.quota, window: next.window)
                 HStack(alignment: .center, spacing: 7) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(next.quota.name).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                         HStack(spacing: 4) {
-                            Text(next.quota.shortWindow(next.window)).font(.caption2.monospacedDigit())
+                            Text(next.quota.displayName(for: next.window)).font(.caption2.monospacedDigit())
+                                .lineLimit(1).minimumScaleFactor(0.75)
                             if row.isCached(in: snapshot, at: date) { Text("缓存").font(.caption2) }
                         }
                         .foregroundStyle(.secondary)
@@ -572,12 +573,23 @@ struct MeterWidgetFace: View {
     }
 
     private func account(_ quota: UsageReport.Quota, window: UsageReport.Quota.Window) -> some View {
-        HStack(spacing: 4) {
+        let provider = HStack(spacing: 4) {
             if !monochrome { AgentBrandMark(providerId: quota.provider, size: 12) }
             Text(quota.name)
                 .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.77)
-            Text(quota.shortWindow(window))
-                .font(.caption2.monospacedDigit()).foregroundStyle(secondary).lineLimit(1).fixedSize()
+        }
+        let scope = Text(quota.displayName(for: window))
+            .font(.caption2.monospacedDigit()).foregroundStyle(secondary).lineLimit(1).minimumScaleFactor(0.75)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                provider
+                scope
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 2) {
+                provider
+                scope
+            }
         }
         .accessibilityElement(children: .combine)
     }
