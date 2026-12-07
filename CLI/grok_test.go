@@ -45,6 +45,8 @@ func TestLinuxGrokScanReplacesLegacyCounts(t *testing.T) {
 		t.Skip("standalone Grok uses the Linux collector")
 	}
 	s := testStore(t)
+	writeTestFile(t, pricingCachePath(s.home),
+		[]byte(`{"schemaVersion":2,"models":{"grok-4.7-build-fast":{"inputPerMTok":4,"outputPerMTok":12,"cacheReadPerMTok":1}}}`))
 	grokHome := t.TempDir()
 	t.Setenv("GROK_HOME", grokHome)
 	dir := filepath.Join(grokHome, "sessions", "project", "legacy")
@@ -72,7 +74,18 @@ func TestLinuxGrokScanReplacesLegacyCounts(t *testing.T) {
 	check(t, s.scan())
 	r, err = s.report("local", day(at), day(at))
 	check(t, err)
-	if r.Tokens != 24 || r.UnknownCost != 1 || len(r.Agents) != 1 || r.Agents[0].Events != 1 || r.Agents[0].CacheRead != 7 {
+	want := Counts{Input: 15, Output: 2, CacheRead: 7, CostMicros: 91, Events: 1}
+	if r.Tokens != 24 || len(r.Agents) != 1 || r.Agents[0].Model != "grok-4.7-build-fast" || r.Agents[0].Counts != want {
 		t.Fatalf("completed Grok turn should replace the legacy estimate: %+v", r)
+	}
+
+	const unpricedModel = "grok-unpriced-fixture"
+	writeTestFile(t, filepath.Join(dir, "summary.json"), []byte(fmt.Sprintf(`{"current_model_id":%q}`, unpricedModel)))
+	check(t, s.scan())
+	r, err = s.report("local", day(at), day(at))
+	check(t, err)
+	want.CostMicros, want.UnknownCost = 0, 1
+	if r.Tokens != 24 || len(r.Agents) != 1 || r.Agents[0].Model != unpricedModel || r.Agents[0].Counts != want {
+		t.Fatalf("completed Grok turn without a price should retain the unknown cost: %+v", r)
 	}
 }
