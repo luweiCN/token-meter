@@ -28,6 +28,8 @@ struct QuotaPlanResponse: Decodable, Sendable {
 }
 
 struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
+    static let storageKey = "mobile-quota-plans"
+
     struct Definition: Codable, Sendable {
         let id: UUID
         let name: String
@@ -56,21 +58,24 @@ struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     let name: String
     let configurations: [Configuration]
+    var isDefault: Bool
 
     var provider: String? { configurations.first?.target.provider }
 
-    init(source: String, id: UUID, name: String, configurations: [Configuration]) {
+    init(source: String, id: UUID, name: String, configurations: [Configuration], isDefault: Bool = false) {
         self.source = source
         self.id = id
         self.name = name
         self.configurations = configurations
+        self.isDefault = isDefault
     }
 
-    private enum CodingKeys: String, CodingKey { case source, id, name, configurations, target, definition }
+    private enum CodingKeys: String, CodingKey { case source, id, name, configurations, isDefault, target, definition }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         source = try values.decode(String.self, forKey: .source)
+        isDefault = try values.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         if let configurations = try values.decodeIfPresent([Configuration].self, forKey: .configurations) {
             id = try values.decode(UUID.self, forKey: .id)
             name = try values.decode(String.self, forKey: .name)
@@ -89,6 +94,22 @@ struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
         try values.encode(id, forKey: .id)
         try values.encode(name, forKey: .name)
         try values.encode(configurations, forKey: .configurations)
+        if isDefault { try values.encode(isDefault, forKey: .isDefault) }
+    }
+
+    static func read(_ data: Data) -> [Self] {
+        (try? JSONDecoder().decode([Self].self, from: data)) ?? []
+    }
+
+    func configuration(for quota: UsageReport.Quota, window: UsageReport.Quota.Window) -> Configuration? {
+        let target = QuotaPlanTarget(provider: quota.provider, account: quota.account, window: window.id,
+                                     title: quota.displayName(for: window))
+        let config = configurations.first { config in
+            let saved = config.target
+            return saved.provider == target.provider && saved.window != nil && saved.pool == target.pool &&
+                (saved.account == target.account || quota.legacyAccounts?.contains(saved.account) == true)
+        }
+        return config.map { Configuration(target: target, entries: $0.entries) }
     }
 }
 
@@ -177,12 +198,12 @@ private struct QuotaPlanChoice: Identifiable {
     }
 }
 
-private enum QuotaPlanPreviewResult {
+enum QuotaPlanPreviewResult {
     case estimate(QuotaModelPlan)
     case unavailable(String)
 }
 
-private extension MobileModel {
+extension MobileModel {
     func estimateQuotaPlan(source: String, id: UUID, name: String, configuration: LocalQuotaPlan.Configuration) async throws -> QuotaModelPlan? {
         let definition = LocalQuotaPlan.Definition(id: id, name: name, entries: configuration.entries)
         let response = try await previewQuotaPlan(source: source, request: QuotaPlanRequest(configuration.target, plan: definition))
@@ -208,7 +229,8 @@ struct QuotaPlanningPage: View {
 
     let model: MobileModel
     let layout: MobileLayout
-    @AppStorage("mobile-quota-plans") private var data = Data()
+    @AppStorage(LocalQuotaPlan.storageKey) private var data = Data()
+    @Environment(\.dynamicTypeSize) private var type
     @State private var selectedProvider: String?
     @State private var selection: UUID?
     @State private var editor: Editor?
@@ -218,11 +240,12 @@ struct QuotaPlanningPage: View {
     @State private var retry = 0
 
     var body: some View {
-        let plans = (try? JSONDecoder().decode([LocalQuotaPlan].self, from: data)) ?? []
+        let plans = LocalQuotaPlan.read(data)
         let providers = Array(Set(plans.compactMap(\.provider))).sorted()
         let provider = selectedProvider.flatMap { providers.contains($0) ? $0 : nil } ?? plans.first?.provider
         let providerPlans = plans.filter { $0.provider == provider }
-        let plan = providerPlans.first { $0.id == selection } ?? providerPlans.first
+        let plan = providerPlans.first { $0.id == selection } ??
+            providerPlans.first { $0.isDefault && $0.source == model.snapshot?.sourceID } ?? providerPlans.first
         let choices = QuotaPlanChoice.available(in: model.snapshot)
         let online = plan?.source == model.snapshot?.sourceID && model.snapshot?.offlineSince == nil
         let choice = plan.map { QuotaPlanChoice.forPlan($0, choices: choices, online: online) }
@@ -244,33 +267,7 @@ struct QuotaPlanningPage: View {
                     .accessibilityIdentifier("quota-plan-new")
                 }
                 if let plan, let provider, let choice, let request {
-                    if providers.count > 1 {
-                        MeterMenuChoice(title: "供应商", choices: providers,
-                                        selection: Binding(get: { provider }, set: { selectedProvider = $0 }),
-                                        label: ProviderNames.label)
-                            .accessibilityIdentifier("quota-plan-provider-filter")
-                    }
-                    HStack(spacing: 8) {
-                        if providerPlans.count > 1 {
-                            MeterMenuChoice(title: "模型方案", choices: providerPlans.map(\.id),
-                                            selection: Binding(get: { plan.id }, set: { selection = $0 }),
-                                            label: { id in providerPlans.first { $0.id == id }?.name ?? "" })
-                                .accessibilityIdentifier("quota-plan-saved-filter")
-                        } else {
-                            Text(plan.name).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.title)
-                        }
-                        Spacer(minLength: 4)
-                        Menu {
-                            Button("编辑", systemImage: "pencil") {
-                                editor = Editor(plan: plan, choices: [choice], isNew: false)
-                            }
-                            Button("删除方案", systemImage: "trash", role: .destructive) { removing = plan }
-                        } label: {
-                            Image(systemName: "ellipsis.circle").font(.title3)
-                        }
-                        .accessibilityLabel("方案操作")
-                        .modifier(MeterAction(.link))
-                    }
+                    planControls(plan, provider: provider, providers: providers, providerPlans: providerPlans, choice: choice, plans: plans)
                     let account = choice.account(for: plan)
                     let singleReference = choice.isAntigravity ? nil : request.configurations.first?.target.windowTitle
                     HStack(spacing: 6) {
@@ -359,6 +356,45 @@ struct QuotaPlanningPage: View {
             Button("删除方案", role: .destructive) { if let removing { save(plans.filter { $0.id != removing.id }) } }
         }
         .refreshable { await model.refresh() }
+    }
+
+    private func planControls(_ plan: LocalQuotaPlan, provider: String, providers: [String],
+                              providerPlans: [LocalQuotaPlan], choice: QuotaPlanChoice, plans: [LocalQuotaPlan]) -> some View {
+        let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+        return row {
+            MeterMenuChoice(title: "供应商", choices: providers,
+                            selection: Binding(get: { provider }, set: {
+                selectedProvider = $0
+                selection = nil
+            }),
+                            label: ProviderNames.label, expands: true)
+                .accessibilityIdentifier("quota-plan-provider-filter")
+            MeterMenuChoice(title: "方案", choices: providerPlans.map(\.id),
+                            selection: Binding(get: { plan.id }, set: { selection = $0 }), label: { id in
+                guard let saved = providerPlans.first(where: { $0.id == id }) else { return "" }
+                return saved.isDefault ? saved.name + " · 默认" : saved.name
+            }, expands: true)
+            .accessibilityIdentifier("quota-plan-saved-filter")
+            Menu {
+                Button(plan.isDefault ? "取消默认" : "设为默认", systemImage: plan.isDefault ? "star.slash" : "star") {
+                    save(plans.map { saved in
+                        guard saved.source == plan.source, saved.provider == plan.provider else { return saved }
+                        var updated = saved
+                        updated.isDefault = saved.id == plan.id && !plan.isDefault
+                        return updated
+                    })
+                }
+                .accessibilityIdentifier("quota-plan-set-default")
+                Button("编辑", systemImage: "pencil") {
+                    editor = Editor(plan: plan, choices: [choice], isNew: false)
+                }
+                Button("删除方案", systemImage: "trash", role: .destructive) { removing = plan }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+            }
+            .accessibilityLabel("方案操作")
+            .modifier(MeterAction(.link))
+        }
     }
 
     private func form(_ editor: Editor, choice: QuotaPlanChoice, plans: [LocalQuotaPlan]) -> some View {
@@ -591,7 +627,8 @@ private struct QuotaPlanEditor: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") {
                     guard let configurations else { return }
-                    save(LocalQuotaPlan(source: seed.source, id: seed.id, name: cleanName, configurations: configurations))
+                    save(LocalQuotaPlan(source: seed.source, id: seed.id, name: cleanName,
+                                        configurations: configurations, isDefault: seed.isDefault))
                 }
                 .disabled(cleanName.isEmpty || cleanName.utf8.count > 240 || configurations == nil)
                 .accessibilityIdentifier("quota-plan-save")
@@ -837,6 +874,11 @@ struct QuotaModelPlan: Codable, Sendable {
     let totalCostMicros: Int64?
     let allocations: [Allocation]
     let error: String?
+
+    var windowTokens: Int64? {
+        guard let budgetMicros, budgetMicros > 0, let totalCostMicros, totalCostMicros <= budgetMicros else { return nil }
+        return totalTokens
+    }
 }
 
 private struct QuotaModelPlanReport: View {

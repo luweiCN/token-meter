@@ -180,7 +180,7 @@ func TestFixturesDoNotReadOtherUserKeychain(t *testing.T) {
 	}
 }
 
-func TestStatusLineObservationAdvancesScheduledRefresh(t *testing.T) {
+func TestAntigravityRefreshUsesStatusUpdatesAndAccountDeadline(t *testing.T) {
 	home := engineHome(t)
 	p := engineProvider("test-agy")
 	p.Type = "antigravity"
@@ -205,6 +205,24 @@ func TestStatusLineObservationAdvancesScheduledRefresh(t *testing.T) {
 	poll()
 	if calls.Load() != 2 {
 		t.Fatalf("got %d checks for 2 observations", calls.Load())
+	}
+
+	now := time.Now()
+	if err := agyWritePrivate(agyAccountPath(home), agyAccountCheck{CheckedAt: now.Add(-31 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteFile(filepath.Join(agyCache(home), "account-refresh.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE attempts SET finished = ? WHERE provider = ?", now.Add(-2*time.Minute).UnixNano(), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	poll()
+	if calls.Load() != 3 {
+		t.Fatalf("the account check deadline should advance the next scheduled refresh once, got %d calls", calls.Load())
 	}
 }
 

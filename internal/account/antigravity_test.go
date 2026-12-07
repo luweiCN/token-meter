@@ -35,6 +35,53 @@ func TestAGYUsageCommandSharesStatusLineQuotaRules(t *testing.T) {
 	}
 }
 
+func TestAntigravityChecksLoginAtNewWindowsAndKeepsTiersWithTheirAccounts(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(agyCache(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agyConnectionPath(home), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	firstReset := start.Add(10 * time.Minute)
+	first := &agyObservation{ObservedAt: start, LoginHash: "first", planTier: "Google AI Ultra",
+		Buckets: map[string]agyBucket{"gemini-5h": {ResetAt: firstReset.Format(time.RFC3339)}}}
+	if !readAGYAccount(home).needsCheck(first, start) {
+		t.Fatal("missing initial account check")
+	}
+	if err := recordAGYAccount(home, first, start); err != nil {
+		t.Fatal(err)
+	}
+	account := readAGYAccount(home)
+	deadline := start.Add(30 * time.Minute)
+	if account.planFor(first) != "Google AI Ultra" || account.needsCheck(first, deadline.Add(-time.Second)) ||
+		!account.needsCheck(first, deadline) {
+		t.Fatal("confirmation should apply to this login and schedule the periodic check")
+	}
+	next := *first
+	next.ObservedAt = firstReset
+	next.Buckets = map[string]agyBucket{"gemini-5h": {ResetAt: next.ObservedAt.Add(5 * time.Hour).Format(time.RFC3339)}}
+	if !account.needsCheck(&next, next.ObservedAt) {
+		t.Fatal("new quota window did not trigger a login check")
+	}
+	if err := recordAGYAccount(home, nil, next.ObservedAt); err != nil {
+		t.Fatal(err)
+	}
+	account = readAGYAccount(home)
+	if account.needsCheck(&next, next.ObservedAt) || !account.needsCheck(&next, next.ObservedAt.Add(agyAccountRetry)) {
+		t.Fatal("failed checks should retry without probing on every refresh")
+	}
+	next.LoginHash, next.planTier = "second", ""
+	if err := recordAGYAccount(home, &next, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	account = readAGYAccount(home)
+	if account.LoginHash != "second" || account.planFor(&next) != "" || account.planFor(first) != "" {
+		t.Fatal("the new login inherited an earlier account's subscription")
+	}
+}
+
 func TestAntigravityQuotaBucketsAndGrouping(t *testing.T) {
 	now := time.Date(2028, 3, 11, 3, 0, 0, 200_000_000, time.UTC)
 	payload := `{"email":"not-for-cache@example.invalid","conversation_title":"private",
@@ -359,7 +406,14 @@ func agyFixture(mode string, args []string) int {
 		if err := json.Unmarshal([]byte(args[3]), &settings); err != nil || settings.StatusLine.Command == "" {
 			return 27
 		}
-		for _, payload := range []string{`{"agent_state":"initializing","quota":{}}`, `{"email":"private@example.invalid","quota":{"gemini-5h":{"remaining_fraction":0},"3p-weekly":{"remaining_fraction":0.8}}}`} {
+		for i, payload := range []string{
+			`{"agent_state":"initializing","quota":{}}`,
+			`{"email":"private@example.invalid","quota":{"gemini-5h":{"remaining_fraction":0},"3p-weekly":{"remaining_fraction":0.8}}}`,
+			`{"email":"private@example.invalid","plan_tier":"Google AI Ultra","quota":{"gemini-5h":{"remaining_fraction":0},"3p-weekly":{"remaining_fraction":0.8}}}`,
+		} {
+			if i == 2 {
+				time.Sleep(200 * time.Millisecond)
+			}
 			cmd := agyShell(settings.StatusLine.Command)
 			cmd.Stdin = strings.NewReader(payload)
 			if err := cmd.Run(); err != nil {
@@ -399,7 +453,7 @@ func TestAntigravityBackgroundPTY(t *testing.T) {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	env := Environment{Home: home}
 	obs, err := agyBackground(context.Background(), env, exe, exe, 6*time.Second)
-	if err != nil || len(obs.Buckets) != 2 {
+	if err != nil || len(obs.Buckets) != 2 || obs.planTier != "Google AI Ultra" {
 		t.Fatal(obs, err)
 	}
 	log, _ := os.ReadFile(filepath.Join(home, "observed-log"))

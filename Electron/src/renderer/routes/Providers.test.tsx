@@ -425,6 +425,7 @@ it('switches plans for every window and credits and assigns the actual remainder
   expect(week.getByRole('combobox', { name: 'Token 方案' }).textContent).toBe('各半预算');
   expect(await week.findByText('100.00B Token')).toBeTruthy();
   expect(week.getByText('200.00B Token')).toBeTruthy();
+  expect(week.getByText('整窗估算').closest('dl')?.textContent).toContain('300.00B Token');
   expect(week.getByText('30.00B')).toBeTruthy();
   expect(week.queryByText('700.00M')).toBeNull();
   expect(screen.queryByText('7.00B')).toBeNull();

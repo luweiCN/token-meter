@@ -1,0 +1,120 @@
+package account
+
+import (
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	agyAccountInterval = 30 * time.Minute
+	agyAccountRetry    = 5 * time.Minute
+)
+
+// The login history owns hashes and email addresses. This cache tracks when
+// the live CLI last confirmed the login and which quota windows it confirmed.
+type agyAccountCheck struct {
+	CheckedAt   time.Time         `json:"checkedAt,omitempty"`
+	AttemptedAt time.Time         `json:"attemptedAt,omitempty"`
+	LoginHash   string            `json:"loginHash,omitempty"`
+	PlanTier    string            `json:"planTier,omitempty"`
+	Resets      map[string]string `json:"resets,omitempty"`
+}
+
+func agyAccountPath(home string) string {
+	return filepath.Join(agyCache(home), "antigravity-account.json")
+}
+
+func readAGYAccount(home string) agyAccountCheck {
+	var account agyAccountCheck
+	if err := agyReadJSON(agyAccountPath(home), &account, 64<<10); err != nil {
+		return agyAccountCheck{}
+	}
+	return account
+}
+
+func (a agyAccountCheck) planFor(obs *agyObservation) string {
+	if obs == nil || len(obs.Buckets) == 0 || obs.LoginHash != a.LoginHash {
+		return ""
+	}
+	return a.PlanTier
+}
+
+func (a agyAccountCheck) needsCheck(obs *agyObservation, now time.Time) bool {
+	if now.Sub(a.AttemptedAt) < agyAccountRetry {
+		return false
+	}
+	return now.Sub(a.CheckedAt) >= agyAccountInterval || a.windowChanged(obs)
+}
+
+// Advance the scheduled refresh once per deadline. If the CLI cannot run, the regular refresh cadence handles the retry.
+func (a agyAccountCheck) checkBecameDue(lastRefresh, now time.Time) bool {
+	return !a.CheckedAt.IsZero() && !a.needsCheck(nil, lastRefresh) && a.needsCheck(nil, now)
+}
+
+func (a agyAccountCheck) windowChanged(obs *agyObservation) bool {
+	if obs == nil {
+		return false
+	}
+	for id, bucket := range obs.Buckets {
+		previous := a.Resets[id]
+		if bucket.ResetAt == previous {
+			continue
+		}
+		oldReset, _ := time.Parse(time.RFC3339, previous)
+		newReset, _ := time.Parse(time.RFC3339, bucket.ResetAt)
+		if newReset.After(obs.ObservedAt) && newReset.Sub(oldReset).Abs() > time.Minute {
+			return true
+		}
+		if newReset.IsZero() && !oldReset.IsZero() && !oldReset.After(obs.ObservedAt) &&
+			bucket.Fraction != nil && *bucket.Fraction == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) error {
+	return agyWithLock(home, func() error {
+		if _, err := os.Stat(agyConnectionPath(home)); err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		account := readAGYAccount(home)
+		changed := attempted.After(account.AttemptedAt)
+		if changed {
+			account.AttemptedAt = attempted
+		}
+		if obs != nil && obs.LoginHash != "" && !obs.ObservedAt.Before(account.CheckedAt) {
+			switched := account.LoginHash != obs.LoginHash
+			if obs.email != "" || obs.LoginHash != agyLogin(home) {
+				if err := RememberIdentity(home, "antigravity", obs.LoginHash, obs.email, obs.ObservedAt); err != nil {
+					return err
+				}
+			}
+			tierChanged := obs.planTier != "" && obs.planTier != account.PlanTier
+			if switched || tierChanged || account.windowChanged(obs) || obs.ObservedAt.Sub(account.CheckedAt) >= agyAccountRetry {
+				account.CheckedAt = obs.ObservedAt
+				if switched {
+					account.LoginHash, account.PlanTier, account.Resets = obs.LoginHash, "", nil
+				}
+				if obs.planTier != "" {
+					account.PlanTier = obs.planTier
+				}
+				if len(obs.Buckets) > 0 {
+					account.Resets = make(map[string]string, len(obs.Buckets))
+					for id, bucket := range obs.Buckets {
+						account.Resets[id] = bucket.ResetAt
+					}
+				}
+				changed = true
+			}
+		}
+		if changed {
+			return agyWritePrivate(agyAccountPath(home), account)
+		}
+		return nil
+	})
+}

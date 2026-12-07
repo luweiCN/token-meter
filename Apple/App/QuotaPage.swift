@@ -380,7 +380,7 @@ private struct QuotaProviderCard: View {
         }
         .buttonStyle(MeterCardPressStyle())
         .accessibilityElement(children: .combine)
-        .accessibilityHint("查看重置时间和采集记录")
+        .accessibilityHint("查看额度估算和采集记录")
         .accessibilityIdentifier("quota-account-" + quota.id)
     }
 
@@ -390,8 +390,13 @@ private struct QuotaProviderCard: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(quota.displayName(for: window)).font(.subheadline.weight(.medium))
-                    .foregroundStyle(MeterColors.title)
+                    .foregroundStyle(MeterColors.title).lineLimit(1).minimumScaleFactor(0.75)
                 Spacer(minLength: 1)
+                if let reset = window.resetDate, reset > date {
+                    Text(MeterDate.shortStamp(reset, relativeTo: date) + " 重置")
+                        .font(.caption2).foregroundStyle(MeterColors.muted).lineLimit(1).minimumScaleFactor(0.8)
+                        .accessibilityLabel("下次重置 " + MeterDate.absolute(reset))
+                }
                 Text(amount).font(.system(.subheadline, design: .monospaced, weight: .semibold))
                     .foregroundStyle(tone.ink).fixedSize(horizontal: true, vertical: false)
                     .modifier(MeterNumberMotion(value: amount))
@@ -469,6 +474,7 @@ struct QuotaDetailSheet: View {
     @State private var scope: Scope?
     @State private var detent: PresentationDetent = .fraction(0.8)
     @AppStorage(QuotaDisplayOrder.key) private var preferences = Data()
+    @AppStorage(LocalQuotaPlan.storageKey) private var plans = Data()
 
     var body: some View {
         Group {
@@ -494,6 +500,9 @@ struct QuotaDetailSheet: View {
         let initial = choices.contains(requested) ? requested : preferred
         let current = scope.flatMap { choices.contains($0) ? $0 : nil } ?? initial
         let item = windows.first { current == .window($0.id) }.map { QuotaItem(quota: account, window: $0) }
+        let plan = LocalQuotaPlan.read(plans).first {
+            $0.isDefault && $0.source == model.snapshot?.sourceID && $0.provider == account.provider
+        }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 13) {
                 if choices.count > 1 {
@@ -501,7 +510,7 @@ struct QuotaDetailSheet: View {
                 }
                 if let item {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
-                        QuotaWindowDetails(item: item, date: context.date,
+                        QuotaWindowDetails(model: model, item: item, plan: plan, date: context.date,
                                            device: report.quotaDeviceName(account, window: item.window))
                     }
                 } else if current == .balance, let balance = account.balance {
@@ -561,7 +570,9 @@ struct QuotaDetailSheet: View {
 }
 
 private struct QuotaWindowDetails: View {
+    let model: MobileModel
     let item: QuotaItem
+    let plan: LocalQuotaPlan?
     let date: Date
     let device: String?
 
@@ -580,6 +591,9 @@ private struct QuotaWindowDetails: View {
             }
         }
         .modifier(MeterCard(hero: true))
+        if let plan, let config = plan.configuration(for: item.quota, window: item.window), !item.window.hasReset(at: date) {
+            DefaultQuotaWindowEstimate(model: model, plan: plan, config: config, observed: item.quota.observed(item.window))
+        }
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("重置与读数").font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.title)
@@ -612,6 +626,57 @@ private struct QuotaWindowDetails: View {
             QuotaWindowModels(usage: usage)
         }
         QuotaWindowActivity(window: item.window, now: date)
+    }
+}
+
+private struct DefaultQuotaWindowEstimate: View {
+    private struct Request: Equatable {
+        let plan: LocalQuotaPlan
+        let config: LocalQuotaPlan.Configuration
+        let observed: Date?
+        let online: Bool
+    }
+
+    let model: MobileModel
+    let plan: LocalQuotaPlan
+    let config: LocalQuotaPlan.Configuration
+    let observed: Date?
+    @State private var loaded: (Request, QuotaPlanPreviewResult)?
+
+    var body: some View {
+        let request = Request(plan: plan, config: config, observed: observed, online: model.snapshot?.offlineSince == nil)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                MeterSection("整窗估算")
+                Spacer(minLength: 8)
+                MeterMeta(plan.name, icon: "star.fill").lineLimit(1)
+            }
+            switch loaded?.0 == request ? loaded?.1 : nil {
+            case .estimate(let estimate):
+                if let tokens = estimate.windowTokens {
+                    MeterValue(label: "预计可用 Token", value: UsageText.tokens(tokens), color: MeterColors.token,
+                               font: .system(.title2, design: .monospaced, weight: .semibold))
+                } else {
+                    MeterMeta(estimate.error ?? "当前方案暂无可用的整窗估算")
+                }
+            case .unavailable(let message):
+                MeterMeta(message)
+            case nil:
+                MeterSkeleton(shape: .summary, label: "正在读取整窗估算")
+            }
+        }
+        .modifier(MeterCard())
+        .accessibilityIdentifier("quota-default-window-estimate")
+        .task(id: request) {
+            do {
+                let estimate = try await model.estimateQuotaPlan(source: plan.source, id: plan.id, name: plan.name, configuration: config)
+                try Task.checkCancellation()
+                loaded = (request, estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable("当前方案暂无可用的整窗估算"))
+            } catch {
+                guard !Task.isCancelled else { return }
+                loaded = (request, .unavailable(error.localizedDescription))
+            }
+        }
     }
 }
 

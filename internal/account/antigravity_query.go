@@ -102,8 +102,7 @@ func agyDrainTerminal(terminal io.ReadWriter) {
 	}
 }
 
-// AGY publishes quota through a controlling terminal. No prompt is sent. The
-// temporary callback extracts only quota and the account keyring stays with AGY.
+// AGY publishes quota and login information through its status-line callback.
 func agyBackground(ctx context.Context, e Environment, executable, helper string, timeout time.Duration) (*agyObservation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -163,12 +162,14 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 	tick := time.NewTicker(75 * time.Millisecond)
 	defer tick.Stop()
 	read := func() *agyObservation {
-		var observed agyObservation
+		var observed agyStatusTransfer
 		if agyReadJSON(output, &observed, agyStoredLimit) == nil && !observed.ObservedAt.IsZero() && len(observed.Buckets) > 0 {
-			return &observed
+			observed.email, observed.planTier = observed.Email, observed.PlanTier
+			return &observed.agyObservation
 		}
 		return nil
 	}
+	var firstQuota time.Time
 	for {
 		select {
 		case <-query.Done():
@@ -186,7 +187,13 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 			return nil, agyDiagnostic(logPath, false)
 		case <-tick.C:
 			if result := read(); result != nil {
-				return result, nil
+				if firstQuota.IsZero() {
+					firstQuota = time.Now()
+				}
+				// AGY can report the plan one callback after the first quota data.
+				if (result.LoginHash != "" && result.planTier != "") || time.Since(firstQuota) >= time.Second {
+					return result, nil
+				}
 			}
 		}
 	}

@@ -296,7 +296,11 @@ function WindowValue({ window, label, poolName, accountTitle, provider, controls
   const remainingTokens = remaining === 0 || controls?.updating ? undefined
     : currentPlan ? planTokensForBudget(currentPlan, remainingCost) : valuation?.tokens;
   const hasRemainEstimate = remainingCost !== undefined || remainingTokens !== undefined;
-  const fullTokens = currentPlan || controls?.updating ? undefined : valuation?.fullTokens;
+  const planBudget = currentPlan?.budgetMicros;
+  const planCost = currentPlan?.totalCostMicros;
+  const planFits = planBudget !== undefined && planBudget > 0 && planCost !== undefined && planCost <= planBudget;
+  const fullTokens = controls?.updating ? undefined : currentPlan
+    ? (planFits ? currentPlan.totalTokens : undefined) : valuation?.fullTokens;
   const hasFullEstimate = valuation?.fullCostMicros !== undefined || fullTokens !== undefined;
   const hasAnyEstimate = hasRemainEstimate || hasFullEstimate;
   const hasDetails = hasAnyEstimate || window.valuation || window.basis || Boolean(controls?.saved.plans.length);
