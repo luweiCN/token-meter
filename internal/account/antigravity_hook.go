@@ -217,7 +217,7 @@ func AntigravityHook(home, executable string, enabled bool) error {
 			}
 		}
 		if !enabled {
-			for _, p := range []string{connection, agyReadingPath(home), agyModelsPath(home)} {
+			for _, p := range []string{connection, agyReadingPath(home), agyModelsPath(home), agyAccountPath(home)} {
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 					return err
 				}
@@ -225,6 +225,13 @@ func AntigravityHook(home, executable string, enabled bool) error {
 		}
 		return nil
 	})
+}
+
+// Only used for the private, temporary output of an explicit status-line query.
+type agyStatusTransfer struct {
+	agyObservation
+	Email    string `json:"email,omitempty"`
+	PlanTier string `json:"planTier,omitempty"`
 }
 
 // AntigravityCapture is the fast path invoked by AGY without opening the device
@@ -246,16 +253,18 @@ func AntigravityCapture(home string, args []string, in io.Reader, out io.Writer)
 			if slices.Contains(args, "--observe") {
 				if len(obs.Buckets) > 0 {
 					if path := os.Getenv(agyObservationEnv); filepath.IsAbs(path) {
-						return agyWritePrivate(path, obs)
+						return agyWritePrivate(path, agyStatusTransfer{agyObservation: *obs, Email: obs.email, PlanTier: obs.planTier})
 					}
 				}
 				return nil
 			}
-			if hash, email := agyIdentity(prefix); hash != "" || email != "" {
-				_ = RememberIdentity(home, "antigravity", hash, email, started)
+			if obs.LoginHash != "" {
+				err = recordAGYAccount(home, obs, time.Time{})
 			}
 			// A malformed or unavailable cache should not interrupt the original prompt.
-			_ = agySave(home, obs, started, true)
+			if err == nil && obs.Buckets != nil {
+				_ = agySave(home, obs, started, true)
+			}
 		}
 	}
 	if !slices.Contains(args, "--forward") {

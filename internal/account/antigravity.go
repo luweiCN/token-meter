@@ -31,6 +31,8 @@ type agyObservation struct {
 	ObservedAt time.Time            `json:"observedAt"`
 	Buckets    map[string]agyBucket `json:"buckets"`
 	LoginHash  string               `json:"loginHash,omitempty"`
+	email      string
+	planTier   string
 }
 
 func agyCache(home string) string {
@@ -76,8 +78,7 @@ func agyWritePrivate(path string, value any) error {
 	return os.Rename(file.Name(), path)
 }
 
-// agyIdentity reads a stable login id and a display email from the raw status
-// line. Neither value is part of the quota observation.
+// agyIdentity reads the login identity supplied by the CLI status line.
 func agyIdentity(data []byte) (hash, email string) {
 	var payload struct {
 		Email     string `json:"email"`
@@ -104,6 +105,7 @@ func agyParse(data []byte, now time.Time) (*agyObservation, error) {
 	var payload struct {
 		Quota      map[string]json.RawMessage `json:"quota"`
 		AgentState string                     `json:"agent_state"`
+		PlanTier   string                     `json:"plan_tier"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil, err
@@ -112,8 +114,15 @@ func agyParse(data []byte, now time.Time) (*agyObservation, error) {
 	if payload.AgentState == "authenticating" {
 		return result, nil
 	}
-	result.LoginHash, _ = agyIdentity(data)
+	result.LoginHash, result.email = agyIdentity(data)
+	if tier := strings.TrimSpace(payload.PlanTier); result.LoginHash != "" && len(tier) <= 80 && strings.IndexFunc(tier, unicode.IsControl) < 0 {
+		result.planTier = tier
+	}
 	if payload.Quota == nil || (len(payload.Quota) == 0 && payload.AgentState == "initializing") {
+		if result.LoginHash != "" {
+			result.Buckets = nil
+			return result, nil
+		}
 		return nil, nil
 	}
 	result.Buckets = agyBuckets(payload.Quota, now)
@@ -318,13 +327,13 @@ func agyQueryError(log string, timedOut bool) error {
 func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapshot, error) {
 	started := time.Now()
 	previous := agyRead(e.Home)
+	account := readAGYAccount(e.Home)
 	snapshot := agySnapshot(p, previous, started, nil)
+	snapshot.Summary = account.planFor(previous)
 	fresh := previous != nil && !previous.ObservedAt.After(started) && started.Sub(previous.ObservedAt) < 5*time.Minute
-	if !e.Force && fresh && len(snapshot.Groups) > 0 {
-		if len(snapshot.Groups) > 0 {
-			if executable, err := e.LookPath("agy"); err == nil {
-				refreshAGYModels(ctx, e, executable)
-			}
+	if !e.Force && fresh && len(snapshot.Groups) > 0 && !account.needsCheck(previous, started) {
+		if executable, err := e.LookPath("agy"); err == nil {
+			refreshAGYModels(ctx, e, executable)
 		}
 		return snapshot, nil
 	}
@@ -345,25 +354,41 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	if err != nil {
 		return agySnapshot(p, previous, started, agyMissing), nil
 	}
-	helper, err := os.Executable()
-	if err != nil {
-		return agySnapshot(p, previous, started, agyUnavailable), nil
-	}
+	previousLogin := agyLogin(e.Home)
 	observation, err := agyUsage(ctx, e, executable)
-	official := err == nil
-	if err != nil && ctx.Err() == nil {
-		observation, err = agyBackground(ctx, e, executable, helper, 18*time.Second)
+	if ctx.Err() == nil && (err != nil || account.needsCheck(observation, time.Now())) {
+		attempted := time.Now()
+		var status *agyObservation
+		helper, probeErr := os.Executable()
+		if probeErr == nil {
+			status, probeErr = agyBackground(ctx, e, executable, helper, 18*time.Second)
+		}
+		if ctx.Err() != nil {
+			return Snapshot{}, ctx.Err()
+		}
+		checkErr := recordAGYAccount(e.Home, status, attempted)
+		switched := status != nil && status.LoginHash != "" && status.LoginHash != previousLogin
+		if err != nil || switched {
+			// A login change needs quotas sampled together with the new identity.
+			observation, err = status, probeErr
+			if checkErr != nil {
+				err = agyUnavailable
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return Snapshot{}, ctx.Err()
 	}
 	if err == nil {
+		if observation.LoginHash == "" {
+			observation.LoginHash = previousLogin
+		}
 		if err = agySave(e.Home, observation, started, false); err != nil {
 			err = agyUnavailable
 		}
 	}
 	latest := agyRead(e.Home)
-	if official && err == nil && latest != nil && len(latest.Buckets) == 0 {
+	if err == nil && observation != nil && latest != nil && len(latest.Buckets) == 0 {
 		// A terminal starting authentication can emit an empty placeholder while the account query succeeds.
 		latest = observation
 	}
@@ -371,12 +396,11 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 		err = nil
 	}
 	if err == nil && latest != nil && len(latest.Buckets) > 0 {
-		if latest.LoginHash != "" && latest.LoginHash != agyLogin(e.Home) {
-			_ = RememberIdentity(e.Home, "antigravity", latest.LoginHash, "", latest.ObservedAt)
-		}
 		refreshAGYModels(ctx, e, executable)
 	}
-	return agySnapshot(p, latest, time.Now(), err), nil
+	snapshot = agySnapshot(p, latest, time.Now(), err)
+	snapshot.Summary = readAGYAccount(e.Home).planFor(latest)
+	return snapshot, nil
 }
 
 func agyDiagnostic(logPath string, timedOut bool) error {

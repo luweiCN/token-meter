@@ -131,7 +131,7 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 			}
 		}
 	}
-	pending, err := config.dueProviders(ctx, tx, only, byID, stamps, requested, force)
+	pending, err := config.dueProviders(ctx, tx, home, only, byID, stamps, requested, force)
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func reconcileAntigravity(home, only string, providers []Provider) error {
 	return AntigravityHook(home, executable, enabled)
 }
 
-func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, only string, byID map[string]Snapshot, stamps map[string]int64, requested time.Time, force bool) ([]Provider, error) {
+func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, home, only string, byID map[string]Snapshot, stamps map[string]int64, requested time.Time, force bool) ([]Provider, error) {
 	matched := only == ""
 	var pending []Provider
 	for _, p := range config.providers {
@@ -217,9 +217,16 @@ func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, only str
 			return nil, err
 		}
 		_, cached := byID[p.ID]
-		age := time.Since(time.Unix(0, finished))
-		if cached && sourceStamp == stamps[p.ID] && age >= 0 && (finished >= requested.UnixNano() || (!force && age < config.interval)) {
-			continue
+		lastRefresh := time.Unix(0, finished)
+		age := time.Since(lastRefresh)
+		if cached && sourceStamp == stamps[p.ID] && age >= 0 {
+			if !lastRefresh.Before(requested) {
+				continue
+			}
+			if !force && age < config.interval &&
+				(p.Type != "antigravity" || !readAGYAccount(home).checkBecameDue(lastRefresh, requested)) {
+				continue
+			}
 		}
 		pending = append(pending, p)
 	}
