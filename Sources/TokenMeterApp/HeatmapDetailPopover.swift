@@ -12,14 +12,17 @@ final class HeatmapDetailPopover {
 
     private var window: NSWindow?
     private var hosting: NSHostingView<AnyView>?
+    private var anchor: NSPoint?
 
     private init() {}
 
     func show<Content: View>(
         below screenPoint: NSPoint,
+        strings: MenuBarStrings,
         @ViewBuilder content: () -> Content
     ) {
-        let root = AnyView(content())
+        anchor = screenPoint
+        let root = AnyView(content().environment(\.menuBarStrings, strings).environment(\.locale, strings.locale))
         if let hosting, let window {
             hosting.rootView = root
             window.contentView = hosting
@@ -47,7 +50,13 @@ final class HeatmapDetailPopover {
         window.orderFront(nil)
     }
 
+    func update<Content: View>(strings: MenuBarStrings, @ViewBuilder content: () -> Content) {
+        guard window?.isVisible == true, let anchor else { return }
+        show(below: anchor, strings: strings, content: content)
+    }
+
     func hide() {
+        anchor = nil
         window?.orderOut(nil)
     }
 

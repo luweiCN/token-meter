@@ -56,8 +56,8 @@ struct DailyUsage: Equatable, Decodable {
         self != .zero || hasCredits
     }
 
-    func formattedCost(currency: DisplayCurrency, usdToCny: Double) -> String {
-        if unknownCost > 0 && costMicros == 0 { return "未知" }
+    func formattedCost(currency: DisplayCurrency, usdToCny: Double, strings: MenuBarStrings = .chinese) -> String {
+        if unknownCost > 0 && costMicros == 0 { return strings(.unknown) }
         return MenuBarNumberFormat.money(costMicros, currency: currency, usdToCny: usdToCny) + (unknownCost > 0 ? "+" : "")
     }
 

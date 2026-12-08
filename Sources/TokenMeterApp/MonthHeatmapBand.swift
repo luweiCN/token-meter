@@ -16,13 +16,23 @@ enum MonthHeatmapBand: Int, CaseIterable {
         allCases.last(where: { tokens >= $0.minimumTokens }) ?? .zero
     }
 
-    var rangeLabel: String {
-        guard self != .zero else { return "0 Token" }
-        let lower = "\(minimumTokens / 100_000_000)亿"
-        guard let next = Self(rawValue: rawValue + 1) else { return "\(lower)及以上 Token" }
-        let upper = "\(next.minimumTokens / 100_000_000)亿"
-        if self == .lightBlue { return "非零，不足\(upper) Token" }
-        return "\(lower)至不足\(upper) Token"
+    var rangeLabel: String { rangeLabel(strings: .chinese) }
+
+    func rangeLabel(strings: MenuBarStrings) -> String {
+        guard self != .zero else { return strings("0 Token", "0 tokens") }
+        func threshold(_ tokens: Int64) -> String {
+            if strings.isChinese { return "\(tokens / 100_000_000)亿" }
+            if tokens >= 1_000_000_000 { return "\(tokens / 1_000_000_000)B" }
+            return "\(tokens / 1_000_000)M"
+        }
+
+        let lower = threshold(minimumTokens)
+        guard let next = Self(rawValue: rawValue + 1) else {
+            return strings("\(lower)及以上 Token", "\(lower)+ tokens")
+        }
+        let upper = threshold(next.minimumTokens)
+        if self == .lightBlue { return strings("非零，不足\(upper) Token", "1 to under \(upper) tokens") }
+        return strings("\(lower)至不足\(upper) Token", "\(lower) to under \(upper) tokens")
     }
 
     func color(in theme: MBTheme) -> Color {

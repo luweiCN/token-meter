@@ -105,6 +105,7 @@ final class TokenMeterIPCServerTests: XCTestCase {
         let current = try XCTUnwrap(fixture.store.settingsSnapshot)
         XCTAssertNotEqual(current.autoRefreshSeconds, 60)
         let settingsStore = SettingsStore(database: try SQLiteDatabase(path: fixture.databaseURL.path))
+        let controller = StatusBarController(store: fixture.store)
         _ = try settingsStore.apply(
             SettingsPatch(autoRefreshSeconds: 60, appLanguage: .zhCN),
             expectedVersion: current.version,
@@ -126,6 +127,19 @@ final class TokenMeterIPCServerTests: XCTestCase {
             60,
             "settingsChanged must reload the same ProviderStore instance from the shared SQLite database"
         )
+        XCTAssertEqual(fixture.store.menuBarStrings(.cost), "花费")
+        XCTAssertEqual(controller.makeContextMenuForTesting().items.first?.title, "打开应用")
+
+        let update = try settingsStore.apply(
+            SettingsPatch(appLanguage: .en), expectedVersion: current.version + 1, updatedBy: .electron
+        )
+        let english = try await sendJSONLine(
+            #"{"id":"settings-2","method":"settingsChanged","params":{"version":"\#(update.requestedVersion)"}}"#,
+            to: try XCTUnwrap(server.boundPort)
+        )
+        XCTAssertTrue(english.ok)
+        XCTAssertEqual(fixture.store.menuBarStrings(.cost), "Cost")
+        XCTAssertEqual(controller.makeContextMenuForTesting().items.first?.title, "Open App")
     }
 
     func testSettingsChangedRejectsRequestedVersionNewerThanReloadedSQLiteSnapshot() async throws {

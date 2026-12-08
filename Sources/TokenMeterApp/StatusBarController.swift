@@ -519,10 +519,11 @@ final class StatusBarController: NSObject {
     }
 
     private func makeContextMenu() -> NSMenu {
+        let strings = store.menuBarStrings
         let menu = NSMenu()
 
         let openItem = NSMenuItem(
-            title: "打开主界面",
+            title: strings(.openApp),
             action: #selector(openMainInterface),
             keyEquivalent: ""
         )
@@ -530,7 +531,7 @@ final class StatusBarController: NSObject {
         menu.addItem(openItem)
 
         if store.settingsSnapshot?.menuBarAppearance.pinnedBalanceProviderId != nil {
-            let item = NSMenuItem(title: "取消固定余额", action: #selector(clearPinnedBalance), keyEquivalent: "")
+            let item = NSMenuItem(title: strings("取消固定余额", "Unpin Balance"), action: #selector(clearPinnedBalance), keyEquivalent: "")
             item.target = self
             menu.addItem(item)
         }
@@ -540,7 +541,7 @@ final class StatusBarController: NSObject {
            UpdateChecker.isNewer(remoteTag: release.tagName, than: UpdateChecker.currentVersion),
            UpdateChecker.installableAssets(from: release.assets) != nil {
             let installItem = NSMenuItem(
-                title: "更新到 \(release.tagName)",
+                title: strings("更新到 \(release.tagName)", "Update to \(release.tagName)"),
                 action: #selector(installPendingUpdate),
                 keyEquivalent: ""
             )
@@ -548,7 +549,7 @@ final class StatusBarController: NSObject {
             menu.addItem(installItem)
         }
         let updateItem = NSMenuItem(
-            title: "检查更新…",
+            title: strings("检查更新…", "Check for Updates…"),
             action: #selector(checkForUpdates),
             keyEquivalent: ""
         )
@@ -557,7 +558,7 @@ final class StatusBarController: NSObject {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "退出 TokenMeter",
+            title: strings("退出 TokenMeter", "Quit TokenMeter"),
             action: #selector(quitTokenMeter),
             keyEquivalent: "q"
         )

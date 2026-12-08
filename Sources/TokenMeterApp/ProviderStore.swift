@@ -28,7 +28,8 @@ final class ProviderStore: ObservableObject {
     @Published private(set) var providerSnapshots: [ProviderUsageSnapshot] = []
     @Published private(set) var notificationAuthorizationState: UsageNotificationAuthorizationState = .unknown
     @Published private(set) var settingsSnapshot: SettingsSnapshot?
-    @Published private(set) var localIndexStatusText: String = "本地会话索引未启动"
+    @Published private var localIndexMessage: LocalIndexMessage = .waiting
+
     @Published private(set) var dailyNodeSummary: NodeDailySummary?
     @Published private(set) var dailyAgents: [DailyAgentRow] = []
     @Published private(set) var dailyModels: DailyModelSummary?
@@ -69,6 +70,26 @@ final class ProviderStore: ObservableObject {
     }
     @Published private var pendingRefresh: PendingRefresh?
     @Published private var refreshErrors: [String: String] = [:]
+
+    private enum LocalIndexMessage {
+        case waiting, unavailable, noSources
+        case updated(Int), failedCount(Int), failedNames([String])
+    }
+
+    var menuBarStrings: MenuBarStrings { MenuBarStrings(language: settingsSnapshot?.appLanguage ?? .system) }
+
+    var localIndexStatusText: String {
+        let strings = menuBarStrings
+        switch localIndexMessage {
+        case .waiting: return strings("等待首次扫描", "Waiting for first scan")
+        case .unavailable: return strings("本地会话暂不可用", "Local sessions unavailable")
+        case .noSources: return strings("没有已启用的本地来源", "No local sources enabled")
+        case .updated(let count): return strings("已更新 \(count) 个本地来源", "Updated \(count) local \(count == 1 ? "source" : "sources")")
+        case .failedCount(let count): return strings("\(count) 个来源更新失败", "\(count) \(count == 1 ? "source" : "sources") failed to update")
+        case .failedNames(let names):
+            return strings("\(names.joined(separator: "、")) 更新失败", "Could not update \(names.joined(separator: ", "))")
+        }
+    }
 
     var isRefreshing: Bool { pendingRefresh != nil }
 
@@ -151,7 +172,7 @@ final class ProviderStore: ObservableObject {
                 try settingsStore.importConfigIfNeeded(config)
                 self.settingsSnapshot = try settingsStore.snapshot()
             } catch {
-                self.localIndexStatusText = "本地会话索引不可用"
+                self.localIndexMessage = .unavailable
             }
         }
         if databaseURL == TokenMeterPaths.databaseURL() { isScanPaused = FileManager.default.fileExists(atPath: DesktopNode.directory.appendingPathComponent("index-paused").path) }
@@ -251,7 +272,7 @@ final class ProviderStore: ObservableObject {
             refreshErrors[snapshot.providerId] = nil
         }
         providerSnapshots = current
-        if !events.isEmpty { notificationCenter?.deliver(events) }
+        if !events.isEmpty { notificationCenter?.deliver(events, strings: menuBarStrings) }
     }
 
     func retryQuota(for providerID: String) async {
@@ -352,14 +373,14 @@ final class ProviderStore: ObservableObject {
 
     func seedDefaultScanRoots() {
         guard let database else {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
             return
         }
 
         do {
             try LocalAgentScanner.seedDefaultScanRoots(database: database)
         } catch {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
         }
     }
 
@@ -371,7 +392,7 @@ final class ProviderStore: ObservableObject {
         guard !isScanPaused else { return }
         if let status = await Task.detached(priority: .utility, operation: { DesktopNode.indexStatus() }).value {
             localIndexUpdatedAt = Date(timeIntervalSince1970: Double(status.at))
-            localIndexStatusText = status.failures == 0 ? "已更新 \(status.scanned) 个本地数据源" : "\(status.failures) 个来源索引失败"
+            localIndexMessage = status.failures == 0 ? .updated(status.scanned) : .failedCount(status.failures)
             await reloadTodaySummary()
         } else {
             await refreshLocalAgentIndex()
@@ -479,7 +500,7 @@ final class ProviderStore: ObservableObject {
            let day = localUsage.month.first(where: { $0.date == date }) {
             let usage = DailyUsage(activity: day)
             if usage.hasUsage(hasCredits: day.hasCredits) {
-                rows.append(DayDeviceUsage(id: "local", name: "本机", usage: usage))
+                rows.append(DayDeviceUsage(id: "local", name: menuBarStrings("本机", "This Mac"), usage: usage))
             }
         }
         return rows.sorted {
@@ -504,7 +525,7 @@ final class ProviderStore: ObservableObject {
         defer { isRefreshingLocalIndex = false }
 
         guard let database, let scanner else {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .unavailable, message: localIndexStatusText)
         }
 
@@ -513,7 +534,7 @@ final class ProviderStore: ObservableObject {
             let roots = try LocalAgentScanner.enabledRoots(in: database, settings: settingsSnapshot)
             enabledRoots = rootIDs.map { ids in roots.filter { $0.int("id").map(ids.contains) == true } } ?? roots
         } catch {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .unavailable, message: localIndexStatusText)
         }
         let ids = enabledRoots.compactMap { $0.int("id") }
@@ -535,20 +556,17 @@ final class ProviderStore: ObservableObject {
         let failedNames = enabledRoots.compactMap { row -> String? in
             guard let id = row.int("id"), failedIDs.contains(id) else { return nil }
             return row.string("display_name")
-        }.joined(separator: "、")
+        }
 
         let status: LocalIndexRefreshStatus
-        if failures > 0, scanned > 0 {
-            localIndexStatusText = "\(failedNames) 索引失败"
-            status = .partial
-        } else if failures > 0 {
-            localIndexStatusText = "\(failedNames) 索引失败"
-            status = .failed
+        if failures > 0 {
+            localIndexMessage = failedNames.isEmpty ? .failedCount(failures) : .failedNames(failedNames)
+            status = scanned > 0 ? .partial : .failed
         } else if scanned > 0 {
-            localIndexStatusText = "已更新 \(scanned) 个本地数据源"
+            localIndexMessage = .updated(scanned)
             status = .ok
         } else {
-            localIndexStatusText = "没有已启用的本地会话来源"
+            localIndexMessage = .noSources
             status = .ok
         }
 
