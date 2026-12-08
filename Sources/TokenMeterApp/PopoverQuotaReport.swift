@@ -12,6 +12,25 @@ struct PopoverQuotaReport: Decodable {
         let label: String
         let devices: [Device]?
         let windows: [Window]?
+        let balances: [Balance]?
+    }
+
+    struct Balance: Decodable {
+        let label: String?
+        let amount: String
+        let unit: String?
+        let isCredit: Bool?
+        let valuation: Valuation?
+        let modelPlan: ModelPlan?
+
+        func hasCredits(for provider: String) -> Bool {
+            let unit = unit?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let credit = isCredit ?? (UsageFormatter.isCreditUnit(unit)
+                || (provider == "codex" && label == "余额" && (unit ?? "").isEmpty))
+            guard credit, let quantity = Double(amount.replacingOccurrences(of: ",", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+            return quantity.isFinite && quantity > 0
+        }
     }
 
     struct Device: Decodable {
@@ -82,8 +101,13 @@ struct PopoverQuotaReport: Decodable {
             $0.kind == .quota && ($0.remainingPercent != nil || $0.usedPercent != nil)
         } ?? []
         guard let metric = metrics.min(by: { priority($0, order: order) < priority($1, order: order) }),
-              let window = currentWindow(for: snapshot.providerId, metric: metric, now: now) else { return nil }
-        return PopoverQuotaEstimate(window: window, label: QuotaDisplayModel.shortWindowLabel(metric))
+              let match = currentWindow(for: snapshot.providerId, metric: metric, now: now) else { return nil }
+        let exhausted = QuotaDisplayModel.remainingPercent(metric) <= 0
+            || match.window.remainingPercent.map { $0 <= 0 } == true
+        return PopoverQuotaEstimate(
+            window: match.window, label: QuotaDisplayModel.shortWindowLabel(metric),
+            exhausted: exhausted, account: match.account
+        )
     }
 
     private func priority(_ metric: UsageMetric, order: MenuBarWindowOrder) -> Int {
@@ -93,7 +117,9 @@ struct PopoverQuotaReport: Decodable {
         return duration <= week ? week - duration : duration
     }
 
-    private func currentWindow(for provider: String, metric: UsageMetric, now: Date) -> Window? {
+    private func currentWindow(
+        for provider: String, metric: UsageMetric, now: Date
+    ) -> (account: Account, window: Window)? {
         let source = groups ?? accounts ?? []
         let candidates = source.filter { $0.provider == provider }
         let localAccounts = candidates.filter { account in
@@ -101,17 +127,19 @@ struct PopoverQuotaReport: Decodable {
             return account.devices?.contains { $0.id == localDevice } == true
         }
         let accounts = localAccounts.isEmpty ? candidates : localAccounts
-        let windows = accounts.compactMap { $0.windows?.first { $0.id == metric.id } }
+        let windows = accounts.compactMap { account in
+            account.windows?.first { $0.id == metric.id }.map { (account: account, window: $0) }
+        }
         let formatter = ISO8601DateFormatter()
-        let current = windows.filter { window in
-            guard let resetText = window.resetAt else { return true }
+        let current = windows.filter { candidate in
+            guard let resetText = candidate.window.resetAt else { return true }
             guard let reset = formatter.date(from: resetText), reset > now else { return false }
             return metric.resetAt.map { abs($0.timeIntervalSince(reset)) <= 1 } ?? true
         }
         if current.count == 1 { return current.first }
         guard let remaining = metric.remainingPercent ?? metric.usedPercent.map({ 100 - $0 }) else { return nil }
         let matchingReadings = current.filter {
-            $0.remainingPercent.map { abs($0 - remaining) < 0.000001 } ?? false
+            $0.window.remainingPercent.map { abs($0 - remaining) < 0.000001 } ?? false
         }
         return matchingReadings.count == 1 ? matchingReadings.first : nil
     }
@@ -124,6 +152,7 @@ struct PopoverQuotaComparison: Equatable {
     private static let step = 5.0
     private static let epsilon = 0.000001
     var isShrink: Bool { deltaPercent <= -10 + Self.epsilon }
+    var isStable: Bool { !isShrink && deltaPercent < 10 - Self.epsilon }
 
     // Same segment selection and per-round weighting as the desktop quota card.
     init?(basis: PopoverQuotaReport.Basis?) {
@@ -158,55 +187,91 @@ struct PopoverQuotaComparison: Equatable {
 }
 
 struct PopoverQuotaEstimate {
+    enum Source {
+        case window, credits, exhausted
+    }
+
     struct Model {
         let label: String
         let tokens: Int64
     }
 
     let windowLabel: String
-    let availableCostMicros: Int64?
     let fullCostMicros: Int64?
-    let tokens: Int64?
-    let planName: String?
-    let models: [Model]
     let comparison: PopoverQuotaComparison?
+    let source: Source
+    private let projection: Projection?
 
-    init?(window: PopoverQuotaReport.Window, label: String) {
-        guard let valuation = window.valuation else { return nil }
-        let plan = window.modelPlan
-        let factor: Double?
-        if let available = valuation.costMicros, let cost = plan?.totalCostMicros,
-           available >= 0, cost > 0, plan?.error?.isEmpty != false {
-            factor = Double(available) / Double(cost)
+    var availableCostMicros: Int64? { projection?.availableCostMicros }
+    var tokens: Int64? { projection?.tokens }
+    var planName: String? { projection?.planName }
+    var models: [Model] { projection?.models ?? [] }
+
+    init?(
+        window: PopoverQuotaReport.Window, label: String, exhausted: Bool, account: PopoverQuotaReport.Account
+    ) {
+        if exhausted {
+            projection = (account.balances ?? []).lazy.filter {
+                $0.hasCredits(for: account.provider)
+            }.compactMap {
+                Projection(valuation: $0.valuation, plan: $0.modelPlan, usesCredits: true)
+            }.first
+            source = projection == nil ? .exhausted : .credits
         } else {
-            factor = nil
+            projection = Projection(valuation: window.valuation, plan: window.modelPlan)
+            source = .window
         }
-        // The CLI prices the plan. Scale its quantities to the remaining share of that budget.
-        let modeledTokens = Self.remainingTokens(plan?.totalTokens, factor: factor)
-        tokens = plan == nil ? valuation.tokens : modeledTokens
-        availableCostMicros = valuation.costMicros
-        fullCostMicros = valuation.fullCostMicros
-        guard tokens != nil || availableCostMicros != nil || fullCostMicros != nil else { return nil }
+        fullCostMicros = window.valuation?.fullCostMicros
+        guard exhausted || projection != nil || fullCostMicros != nil else { return nil }
         windowLabel = label
-        planName = modeledTokens == nil ? nil : plan?.name
-        if let allocations = plan?.allocations, modeledTokens != nil, (1...2).contains(allocations.count) {
-            models = allocations.enumerated().sorted {
-                let left = $0.element.costMicros ?? 0
-                let right = $1.element.costMicros ?? 0
-                return left == right ? $0.offset < $1.offset : left > right
-            }.compactMap { entry in
-                Self.remainingTokens(entry.element.tokens, factor: factor).map {
-                    Model(label: entry.element.label, tokens: $0)
-                }
-            }
-        } else {
-            models = []
-        }
         comparison = PopoverQuotaComparison(basis: window.basis)
     }
 
-    private static func remainingTokens(_ count: Int64?, factor: Double?) -> Int64? {
-        guard let count, let factor else { return nil }
-        return Int64(exactly: (Double(count) * factor).rounded())
+    private struct Projection {
+        let availableCostMicros: Int64?
+        let tokens: Int64?
+        let planName: String?
+        let models: [Model]
+
+        init?(valuation: PopoverQuotaReport.Valuation?, plan: PopoverQuotaReport.ModelPlan?,
+              usesCredits: Bool = false) {
+            guard let valuation else { return nil }
+            availableCostMicros = Self.positive(valuation.costMicros)
+            let factor: Double?
+            if let availableCostMicros, let cost = plan?.totalCostMicros,
+               cost > 0, plan?.error?.isEmpty != false {
+                factor = Double(availableCostMicros) / Double(cost)
+            } else {
+                factor = nil
+            }
+            // The CLI prices the plan. Scale its quantities to the remaining share of that budget.
+            let modeledTokens = Self.remainingTokens(plan?.totalTokens, factor: factor)
+            tokens = modeledTokens ?? (plan == nil || usesCredits ? Self.positive(valuation.tokens) : nil)
+            guard tokens != nil || availableCostMicros != nil else { return nil }
+            planName = modeledTokens == nil ? nil : plan?.name
+            if let allocations = plan?.allocations, modeledTokens != nil, (1...2).contains(allocations.count) {
+                models = allocations.enumerated().sorted {
+                    let left = $0.element.costMicros ?? 0
+                    let right = $1.element.costMicros ?? 0
+                    return left == right ? $0.offset < $1.offset : left > right
+                }.compactMap { entry in
+                    Self.remainingTokens(entry.element.tokens, factor: factor).map {
+                        Model(label: entry.element.label, tokens: $0)
+                    }
+                }
+            } else {
+                models = []
+            }
+        }
+
+        private static func remainingTokens(_ count: Int64?, factor: Double?) -> Int64? {
+            guard let count, let factor else { return nil }
+            return positive(Int64(exactly: (Double(count) * factor).rounded()))
+        }
+
+        private static func positive(_ value: Int64?) -> Int64? {
+            guard let value, value > 0 else { return nil }
+            return value
+        }
     }
 }

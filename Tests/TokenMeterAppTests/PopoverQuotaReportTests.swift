@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 import TokenMeterCore
 @testable import TokenMeterApp
@@ -30,7 +32,7 @@ final class PopoverQuotaReportTests: XCTestCase {
     }
 
     func testFourRoundComparisonMatchesDesktopFilteringAndThreshold() throws {
-        let expected: [(segment: Int, delta: Double, shrink: Bool)] = [
+        let expected: [(segment: Double, delta: Double, shrink: Bool)] = [
             (86, -14, true), (90, -10, true), (91, -9, false), (102, 2, false)
         ]
         for scenario in expected {
@@ -48,9 +50,84 @@ final class PopoverQuotaReportTests: XCTestCase {
         XCTAssertNil(noBaseline.estimate(for: snapshot(), settings: nil)?.comparison)
     }
 
+    func testExhaustedWindowUsesValuedCreditsFromTheSameAccount() throws {
+        let unusedCredits = #"{"amount":"15","isCredit":true}"#
+        let wallet = #"{"amount":"100","unit":"USD","valuation":{"costMicros":999000000}}"#
+        let positiveCredits = #"""
+        {"amount":"1,250.5","unit":"Credits","isCredit":true,"valuation":{"costMicros":61000000,"tokens":70000000},
+         "modelPlan":{"name":"Credit plan","totalCostMicros":122000000,"totalTokens":200000000,
+            "allocations":[{"label":"GPT-6.2-Sol","tokens":0},{"label":"Gemini","tokens":200000000}]}}
+        """#
+        let value = try report(remaining: 0, balances: [unusedCredits, wallet, positiveCredits])
+        let estimate = try XCTUnwrap(value.estimate(for: snapshot(remaining: 0), settings: nil))
+        XCTAssertEqual(estimate.source, .credits)
+        XCTAssertEqual(estimate.tokens, 100_000_000)
+        XCTAssertEqual(estimate.availableCostMicros, 61_000_000)
+        XCTAssertEqual(estimate.fullCostMicros, 142_000_000)
+        XCTAssertEqual(estimate.planName, "Credit plan")
+        XCTAssertEqual(estimate.models.map(\.label), ["Gemini"])
+        XCTAssertEqual(estimate.models.map(\.tokens), [100_000_000])
+        XCTAssertEqual(estimate.comparison?.referenceRounds, 4)
+
+        let creditsByUnit = #"{"amount":"5","unit":"points","valuation":{"tokens":2000000}}"#
+        let withObservedTokens = try report(remaining: 0, balances: [creditsByUnit])
+        let observed = try XCTUnwrap(withObservedTokens.estimate(for: snapshot(remaining: 0), settings: nil))
+        XCTAssertEqual(observed.source, .credits)
+        XCTAssertEqual(observed.tokens, 2_000_000)
+        XCTAssertNil(observed.availableCostMicros)
+        XCTAssertTrue(observed.models.isEmpty)
+    }
+
+    func testExhaustedWindowOnlyKeepsFullEstimateAndTrendWithoutValuedCredits() throws {
+        let unusableBalances = [
+            #"{"amount":"50","unit":"credits"}"#,
+            #"{"amount":"0","isCredit":true,"valuation":{"costMicros":999000000}}"#,
+            #"{"amount":"-20","isCredit":true,"valuation":{"tokens":99000000}}"#,
+            #"{"amount":"50","unit":"credits","isCredit":false,"valuation":{"tokens":99000000}}"#,
+            #"{"amount":"18","isCredit":true,"valuation":{"costMicros":0,"tokens":0}}"#
+        ]
+        for balances in [[], unusableBalances] {
+            let value = try report(remaining: -1, balances: balances)
+            let estimate = try XCTUnwrap(value.estimate(for: snapshot(), settings: nil))
+            XCTAssertEqual(estimate.source, .exhausted)
+            XCTAssertNil(estimate.tokens)
+            XCTAssertNil(estimate.availableCostMicros)
+            XCTAssertNil(estimate.planName)
+            XCTAssertTrue(estimate.models.isEmpty)
+            XCTAssertEqual(estimate.fullCostMicros, 142_000_000)
+            XCTAssertTrue(estimate.comparison?.isShrink == true)
+        }
+    }
+
+    func testNewlyExhaustedSnapshotDoesNotShowStaleIncludedQuotaEstimate() throws {
+        let value = try report()
+        let estimate = try XCTUnwrap(value.estimate(for: snapshot(remaining: 0), settings: nil))
+        XCTAssertEqual(estimate.source, .exhausted)
+        XCTAssertNil(estimate.availableCostMicros)
+        XCTAssertTrue(estimate.models.isEmpty)
+    }
+
+    @MainActor
+    func testQuotaCardReservesSpaceForEstimateOnlyWhenExpanded() throws {
+        let quota = snapshot()
+        let estimate = try XCTUnwrap(report().estimate(for: quota, settings: nil))
+        func height(expanded: Bool, estimate: PopoverQuotaEstimate?) -> CGFloat {
+            let card = QuotaGroupView(
+                snapshot: quota, strings: .chinese, isExpanded: expanded, estimate: estimate,
+                displayCurrency: .cny, usdToCny: 7, onToggleExpanded: {}, onRetry: {}
+            )
+            return NSHostingView(rootView: card.frame(width: 345)).fittingSize.height
+        }
+        XCTAssertEqual(height(expanded: false, estimate: estimate), height(expanded: false, estimate: nil), accuracy: 0.5)
+        XCTAssertGreaterThan(height(expanded: true, estimate: estimate), height(expanded: true, estimate: nil))
+    }
+
     func testBilingualEstimateLabels() throws {
         let shrinking = try XCTUnwrap(report().estimate(for: snapshot(), settings: nil)?.comparison)
         let stable = try XCTUnwrap(report(segment: 102).estimate(for: snapshot(), settings: nil)?.comparison)
+        let higher = try XCTUnwrap(report(segment: 112.1).estimate(for: snapshot(), settings: nil)?.comparison)
+        let upperThreshold = try XCTUnwrap(report(segment: 110).estimate(for: snapshot(), settings: nil)?.comparison)
+        let belowThreshold = try XCTUnwrap(report(segment: 109).estimate(for: snapshot(), settings: nil)?.comparison)
         let english = MenuBarStrings(language: .en)
         let chinese = MenuBarStrings(language: .zhCN)
         XCTAssertEqual(english(.quotaEstimate), "Est.")
@@ -58,9 +135,20 @@ final class PopoverQuotaReportTests: XCTestCase {
         XCTAssertEqual(chinese(.quotaEstimate), "预计")
         XCTAssertEqual(chinese(.fullWindow), "整窗")
         XCTAssertEqual(english.quotaComparison(shrinking), "-14% vs 4-round avg.")
-        XCTAssertEqual(chinese.quotaComparison(shrinking), "较近4轮 -14%")
+        XCTAssertEqual(chinese.quotaComparison(shrinking), "较近 4 轮 -14%")
         XCTAssertEqual(english.quotaComparison(stable), "Stable +2%")
         XCTAssertEqual(chinese.quotaComparison(stable), "稳定 +2%")
+        XCTAssertEqual(english.quotaComparison(higher), "+12.1% vs 4-round avg.")
+        XCTAssertEqual(chinese.quotaComparison(higher), "较近 4 轮 +12.1%")
+        XCTAssertEqual(english.quotaComparison(upperThreshold), "+10% vs 4-round avg.")
+        XCTAssertEqual(english.quotaComparison(belowThreshold), "Stable +9%")
+        XCTAssertFalse(higher.isShrink)
+        XCTAssertEqual(chinese(.quotaExhausted), "已用尽")
+        XCTAssertEqual(english(.quotaExhausted), "Used up")
+        XCTAssertEqual(chinese(.quotaCredits), "积分")
+        XCTAssertEqual(english(.quotaCredits), "Credits")
+        XCTAssertEqual(chinese(.remaining), "剩余")
+        XCTAssertEqual(english(.remaining), "Remaining")
     }
 
     func testCLIReadsLargeReportAndBoundsTimeout() async throws {
@@ -154,10 +242,11 @@ final class PopoverQuotaReportTests: XCTestCase {
         return try JSONDecoder().decode(SettingsSnapshot.self, from: Data(json.utf8))
     }
 
-    private func snapshot() -> ProviderUsageSnapshot {
+    private func snapshot(remaining: Double = 62) -> ProviderUsageSnapshot {
         let metrics = [("codex-5h", 300), ("codex-7d", 10_080)].map { id, duration in
-            UsageMetric(id: id, label: id, kind: .quota, usedPercent: 38, remainingPercent: 62,
-                        resetText: nil, status: .ok, detail: nil, windowDurationMinutes: duration)
+            let left = id == "codex-7d" ? remaining : 62
+            return UsageMetric(id: id, label: id, kind: .quota, usedPercent: 100 - left, remainingPercent: left,
+                               resetText: nil, status: .ok, detail: nil, windowDurationMinutes: duration)
         }
         return ProviderUsageSnapshot(
             providerId: "codex", displayName: "Codex", status: .ok, fetchedAt: Date(timeIntervalSince1970: 1),
@@ -165,29 +254,37 @@ final class PopoverQuotaReportTests: XCTestCase {
         )
     }
 
-    private func report(segment: Int = 86, previous: String = reference,
-                        earlier: [String] = [reference, reference, reference, overflow]) throws -> PopoverQuotaReport {
+    private func report(segment: Double = 86, previous: String = reference,
+                        earlier: [String] = [reference, reference, reference, overflow],
+                        remaining: Double = 62, balances: [String] = []) throws -> PopoverQuotaReport {
         try JSONDecoder().decode(
-            PopoverQuotaReport.self, from: Data(reportJSON(segment: segment, previous: previous, earlier: earlier).utf8)
+            PopoverQuotaReport.self, from: Data(reportJSON(
+                segment: segment, previous: previous, earlier: earlier, remaining: remaining, balances: balances
+            ).utf8)
         )
     }
 
     private static let reference = #"{"samples":[{"from":0,"to":5,"costMicros":100},{"from":5,"to":10,"costMicros":100},{"from":10,"to":15,"costMicros":100},{"from":15,"to":20,"costMicros":999999},{"from":20,"to":25,"costMicros":999999}]}"#
     private static let overflow = #"{"samples":[{"from":0,"to":5,"costMicros":999999},{"from":5,"to":10,"costMicros":999999}]}"#
 
-    private func reportJSON(segment: Int = 86, previous: String = reference,
-                            earlier: [String] = [reference, reference, reference, overflow], ignored: String = "") -> String {
+    private func reportJSON(
+        segment: Double = 86, previous: String = reference, earlier: [String] = [reference, reference, reference, overflow],
+        remaining: Double = 62, balances: [String] = [], ignored: String = ""
+    ) -> String {
         """
         {
           "localDevice":"mac", "accounts":[], "ignored":"\(ignored)",
           "groups":[
             {"provider":"codex","label":"Remote login","hash":"remote","devices":[{"id":"other"}],
+             "balances":[{"amount":"99","isCredit":true,"valuation":{"tokens":999000000}}],
              "windows":[{"id":"codex-7d","label":"7d","valuation":{"tokens":800000000}}]},
             {"provider":"codex","label":"Local login","hash":"local","devices":[{"id":"mac"}],
+             "balances":[\(balances.joined(separator: ","))],
              "windows":[
               {"id":"codex-5h","label":"5h","resetAt":"2099-12-08T00:00:00Z","valuation":{"tokens":5000000}},
-              {"id":"codex-7d","label":"7d","remainingPercent":62,"resetAt":"2099-12-09T00:00:00Z",
-               "valuation":{"costMicros":88000000,"fullCostMicros":142000000,"tokens":123000000},
+              {"id":"codex-7d","label":"7d","remainingPercent":\(remaining),"resetAt":"2099-12-09T00:00:00Z",
+               "valuation":{"costMicros":\(remaining > 0 ? 88_000_000 : 0),"fullCostMicros":142000000,
+                            "tokens":\(remaining > 0 ? 123_000_000 : 0)},
                "modelPlan":{"name":"Default mix","id":"default","totalCostMicros":176000000,"totalTokens":344000000,
                  "allocations":[{"label":"Sonnet","tokens":214000000,"costMicros":76000000},
                                 {"label":"Opus","tokens":130000000,"costMicros":100000000}]},

@@ -1670,7 +1670,7 @@ struct QuotaDisplayModel {
     }
 }
 
-private struct QuotaGroupView: View {
+struct QuotaGroupView: View {
     @Environment(\.menuBarStrings) private var strings
     let snapshot: ProviderUsageSnapshot
     /// 展开态由列表层受控（手风琴：至多一家展开），不再各组自持。
@@ -1683,6 +1683,7 @@ private struct QuotaGroupView: View {
     let onRetry: () -> Void
     @Environment(\.mbTheme) private var theme
     private let model: QuotaDisplayModel
+    private var canExpand: Bool { model.hasDetails || estimate != nil }
 
     init(
         snapshot: ProviderUsageSnapshot,
@@ -1713,7 +1714,7 @@ private struct QuotaGroupView: View {
                     Button(strings("刷新额度", "Refresh quota"), action: onRetry).disabled(isRefreshing)
                 }
 
-            if let estimate {
+            if isExpanded, let estimate {
                 QuotaEstimateStrip(estimate: estimate, displayCurrency: displayCurrency, usdToCny: usdToCny)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 9)
@@ -1794,7 +1795,7 @@ private struct QuotaGroupView: View {
     @ViewBuilder private var summaryRow: some View {
         // 内容即时插拔，不做 SwiftUI 高度动画——面板高度的平滑过渡由 NSPopover 的
         // contentSize 原生动画负责，两边同时动画会互相打架（内容先压扁再弹开）。
-        if model.hasDetails {
+        if canExpand {
             Button(action: onToggleExpanded) { summaryHeader }
                 .buttonStyle(.plain)
                 .focusable(false)
@@ -1848,7 +1849,7 @@ private struct QuotaGroupView: View {
                 .layoutPriority(1)
             }
 
-            if model.hasDetails {
+            if canExpand {
                 DisclosureChevron(isExpanded: isExpanded)
                     .animation(.easeOut(duration: 0.15), value: isExpanded)
             }
@@ -1938,7 +1939,6 @@ private struct PopoverToolTip: NSViewRepresentable {
     }
 }
 
-/// 稿 .gwarn：警告三角。
 private struct QuotaEstimateStrip: View {
     @Environment(\.mbTheme) private var theme
     @Environment(\.menuBarStrings) private var strings
@@ -1948,28 +1948,41 @@ private struct QuotaEstimateStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let comparison = estimate.comparison {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 7) {
-                        amounts.fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 0)
-                        comparisonBadge(comparison)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        amounts
-                        comparisonBadge(comparison)
-                    }
+            if estimate.source == .credits {
+                HStack(spacing: 6) {
+                    Text(verbatim: strings(.quotaCredits)).foregroundStyle(theme.cost)
+                    projectedAmounts
                 }
-            } else {
-                amounts
+                .lineLimit(1)
+            }
+            if estimate.source != .credits || estimate.fullCostMicros != nil || estimate.comparison != nil {
+                if let comparison = estimate.comparison {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) {
+                            windowAmounts.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            comparisonBadge(comparison)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            windowAmounts
+                            comparisonBadge(comparison)
+                        }
+                    }
+                } else {
+                    windowAmounts
+                }
             }
             if !estimate.models.isEmpty {
                 let models = estimate.models.map { "\($0.label) \(MenuBarNumberFormat.tokens($0.tokens))" }
                     .joined(separator: " · ")
-                Label(models, systemImage: "star.fill")
-                    .foregroundStyle(theme.accentText)
-                    .lineLimit(1)
-                    .help(estimate.planName.map { "\($0) · \(models)" } ?? models)
+                HStack(spacing: 6) {
+                    Text(verbatim: strings(.remaining))
+                        .foregroundStyle(theme.fg2)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: models).foregroundStyle(theme.accentText)
+                }
+                .lineLimit(1)
+                .help(estimate.planName.map { "\($0) · \(models)" } ?? models)
             }
         }
         .font(.system(size: 10, weight: .medium))
@@ -1981,16 +1994,17 @@ private struct QuotaEstimateStrip: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var amounts: some View {
+    private var windowAmounts: some View {
         HStack(spacing: 6) {
             Text(verbatim: estimate.windowLabel).foregroundStyle(theme.muted)
-            if let tokens = estimate.tokens {
-                Text(verbatim: "\(strings(.quotaEstimate)) \(MenuBarNumberFormat.tokens(tokens))")
-                    .foregroundStyle(theme.accentText)
+            if estimate.source == .window {
+                projectedAmounts
             }
-            if let cost = estimate.availableCostMicros {
-                Text(verbatim: estimate.tokens == nil ? "\(strings(.quotaEstimate)) \(money(cost))" : money(cost))
-                    .foregroundStyle(theme.cost)
+            if estimate.source == .exhausted {
+                Text(verbatim: strings(.quotaExhausted)).foregroundStyle(theme.quotaColors(.bad).text)
+                if estimate.fullCostMicros != nil {
+                    Text("·").foregroundStyle(theme.muted).accessibilityHidden(true)
+                }
             }
             if let full = estimate.fullCostMicros {
                 Text(verbatim: "\(strings(.fullWindow)) \(money(full))")
@@ -1998,6 +2012,17 @@ private struct QuotaEstimateStrip: View {
             }
         }
         .lineLimit(1)
+    }
+
+    @ViewBuilder private var projectedAmounts: some View {
+        if let tokens = estimate.tokens {
+            Text(verbatim: "\(strings(.quotaEstimate)) \(MenuBarNumberFormat.tokens(tokens))")
+                .foregroundStyle(theme.accentText)
+        }
+        if let cost = estimate.availableCostMicros {
+            Text(verbatim: estimate.tokens == nil ? "\(strings(.quotaEstimate)) \(money(cost))" : money(cost))
+                .foregroundStyle(theme.cost)
+        }
     }
 
     private func money(_ value: Int64) -> String {
@@ -2015,6 +2040,7 @@ private struct QuotaEstimateStrip: View {
     }
 }
 
+/// 稿 .gwarn：警告三角。
 private struct WarnTriangle: View {
     @Environment(\.mbTheme) private var theme
 

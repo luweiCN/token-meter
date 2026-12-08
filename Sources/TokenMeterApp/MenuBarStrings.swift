@@ -4,7 +4,7 @@ import TokenMeterCore
 struct MenuBarStrings: Equatable {
     enum Key: String, CaseIterable {
         case cost, sessions, cacheHit, noData, models, devices, openApp, retry, unknown
-        case remaining, used, total, quotaEstimate, fullWindow
+        case remaining, used, total, quotaEstimate, fullWindow, quotaCredits, quotaExhausted
 
         var text: (chinese: String, english: String) {
             switch self {
@@ -22,6 +22,8 @@ struct MenuBarStrings: Equatable {
             case .total: return ("总额", "Total")
             case .quotaEstimate: return ("预计", "Est.")
             case .fullWindow: return ("整窗", "Full")
+            case .quotaCredits: return ("积分", "Credits")
+            case .quotaExhausted: return ("已用尽", "Used up")
             }
         }
     }
@@ -60,9 +62,9 @@ struct MenuBarStrings: Equatable {
         let delta = (comparison.deltaPercent / 100).formatted(
             .percent.locale(locale).precision(.fractionLength(0...1)).sign(strategy: .always(includingZero: false))
         )
-        if comparison.isShrink {
+        if !comparison.isStable {
             let rounds = comparison.referenceRounds
-            return self("较近\(rounds)轮 \(delta)", "\(delta) vs \(rounds)-round avg.")
+            return self("较近 \(rounds) 轮 \(delta)", "\(delta) vs \(rounds)-round avg.")
         }
         return self("稳定 \(delta)", "Stable \(delta)")
     }
