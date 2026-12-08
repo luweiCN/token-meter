@@ -11,6 +11,7 @@ config/token-meter.local.json
 
 .superpowers/
 .worktrees/
+.orca-dispatch/
 
 __pycache__/
 *.pyc
