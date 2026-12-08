@@ -27,15 +27,19 @@
 | [relay.md](relay.md) | 公网 HTTPS 中继协议、流量与安全边界 |
 | [antigravity-quota.md](antigravity-quota.md) | Antigravity 订阅额度采集与展示规则 |
 | [codex-reset-credit-automation.md](codex-reset-credit-automation.md) | Codex 重置卡到期前自动使用规则 |
+| [realtime-session-scanning.md](realtime-session-scanning.md) | 实时会话四态状态机、PID 存活巡检、`FSEvents` 增量扫描与 `appLanguage` 跨端契约 |
 
 ## 3. 设计文档、规划与分发
 
 | 文档 | 说明 |
 |---|---|
+| [product-ia-architecture.md](product-ia-architecture.md) | 全端统一 5 支柱产品信息架构、未来扩展槽位与移动端精修路线 |
+| [desktop/redesign-prd.md](desktop/redesign-prd.md) | Electron 桌面端 2.5 全面重构产品与信息架构方案 |
+| [desktop/design-tokens.md](desktop/design-tokens.md) | 桌面端 2.5 深浅双主题 Design Tokens、Tailwind v4 与 Swift `MBTheme` 色板映射（含 Pencil 稿 [token-meter-desktop.pen](desktop/token-meter-desktop.pen)） |
 | [roadmap.md](roadmap.md) | 产品任务列表、多端优先级与验收边界 |
 | [distribution.md](distribution.md) | macOS 签名、公证、DMG 与自动更新 ZIP 分发打包规范 |
-| [form-controls-design-brief.md](form-controls-design-brief.md) | Electron 主界面基础表单/筛选控件设计需求（coolnight 深浅主题与 Token 参照） |
-| [settings-page-design-brief.md](settings-page-design-brief.md) | Electron 设置页布局与信息架构说明 |
+| [form-controls-design-brief.md](form-controls-design-brief.md) | Electron 基础表单/筛选控件交互规范（历史初版参考） |
+| [settings-page-design-brief.md](settings-page-design-brief.md) | Electron 设置页 6 分组布局与信息架构说明 |
 | [menubar-styles-design-brief.md](menubar-styles-design-brief.md) | macOS 菜单栏额度组件样式族设计需求 |
 | [menubar-appearance-settings-design-brief.md](menubar-appearance-settings-design-brief.md) | 设置页「菜单栏外观」卡片设计需求 |
 | [mobile/design.md](mobile/design.md) | iPhone / iPad 移动端视觉与交互设计入口（含原型与 Pencil 稿链接） |

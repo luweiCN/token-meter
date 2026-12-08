@@ -97,11 +97,11 @@
 
 - **取值枚举**：`'system'`（默认，跟随操作系统语言）| `'zh-CN'` | `'en'`；
 - **Swift 端**（`Sources/TokenMeterCore/SettingsModels.swift`、`SettingsStore.swift`、`TokenMeterDatabaseSchema.swift`）：
-  - 在 `app_settings` 表通过幂等迁移新增 `app_language TEXT NOT NULL DEFAULT 'system'`；
+  - `app_settings` 为单行表（`id = 1`），幂等迁移新增 `app_language TEXT NOT NULL DEFAULT 'system'`（`CHECK` 允许 `system | zh-CN | en`）；
   - `SettingsSnapshot` 与 `SettingsPatch` 暴露 `appLanguage: AppLanguage`（默认 `.system`），JSON 字段名 `appLanguage`。
 - **Electron 端**（`Electron/src/main/settingsRepository.ts`、`Electron/src/renderer/stores/settingsStore.ts`）：
-  - 读写同一 `app_language` 列，变更后通过 `settingsChanged` IPC 同步给 Swift，使主窗口与菜单栏 Popover 保持同一语言。
-- **菜单栏弹窗同步**：Swift 菜单栏 Popover 与右键菜单后续按 `appLanguage`（结合新主题色板）完成本地化接入。
+  - 读写同一 `app_settings.app_language` 列；写入时须在同一事务内同步更新 `settings` 表的版本标记 `appSettings.revision`（`value_json = 'null'`、`value_type = 'json'`、按全局版本序列递增），再通过 `settingsChanged` IPC 通知 Swift，使主窗口与菜单栏弹窗/右键菜单/通知即时切换至同一语言。
+- **菜单栏弹窗同步**：Swift 菜单栏 Popover、热力图详情、右键菜单与额度通知已接入统一 `MenuBarStrings` 本地化（并同步 2.5 主题 14 色板）。
 
 ---
 
