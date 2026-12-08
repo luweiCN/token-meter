@@ -76,27 +76,27 @@ describe('MenubarAppearance', () => {
   it('locks element switches per style', async () => {
     await mount({ style: 'tagnum' });
     // 数字支：图形与数字锁死
-    expect((screen.getByRole('button', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '剩余百分比数字' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '品牌短名' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('switch', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '剩余百分比数字' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '品牌短名' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('can enable the peak-hours panel while the menu bar badge is hidden', async () => {
     await mount({ showPeakBadge: false, showPeakSection: false });
     const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
 
-    const section = screen.getByRole('button', { name: '在菜单栏弹窗中显示峰谷时段' });
-    expect(section.getAttribute('aria-pressed')).toBe('false');
+    const section = screen.getByRole('switch', { name: '在菜单栏弹窗中显示峰谷时段' });
+    expect(section.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(section);
     await waitFor(() => expect(update).toHaveBeenCalledWith({ menubarShowPeakSection: true }, 3));
-    expect(screen.getByRole('button', { name: '在顶部菜单栏显示峰/谷标识' }).getAttribute('aria-pressed'))
+    expect(screen.getByRole('switch', { name: '在顶部菜单栏显示峰/谷标识' }).getAttribute('aria-checked'))
       .toBe('false');
   });
 
   it('disables the last remaining element switch', async () => {
     await mount({ showName: false, showGlyph: true, showNumber: false });
     // 只剩图形开着 → 图形开关禁用（至少保一）
-    expect((screen.getByRole('button', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('至少保留一个元素')).toBeTruthy();
   });
 
@@ -114,7 +114,7 @@ describe('MenubarAppearance', () => {
     await mount();
     const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
 
-    fireEvent.click(screen.getByRole('button', { name: 'Codex 菜单栏显示' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Codex 菜单栏显示' }));
     await waitFor(() => expect(update).toHaveBeenCalledWith({ providerMenubarVisible: { codex: false } }, 3));
 
     await waitFor(() => expect(document.querySelector('fieldset')?.disabled).toBe(false));

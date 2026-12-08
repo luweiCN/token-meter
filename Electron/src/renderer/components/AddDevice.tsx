@@ -1,17 +1,20 @@
+import { Plus, X } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useEffect, useRef, useState } from 'react';
 import { isPairInvitation, type PairEvent, type PairRequest, type PairRole, type TrustedDevice } from '../../shared/pairing.js';
 import { showToast } from './toast.js';
-import { Button, Select } from './ui.js';
-import './devicePairing.css';
+import { Button } from './ui/button.js';
+import { Choice } from './ui/choice.js';
+import { Input } from './ui/input.js';
+import { TabList, Tabs } from './ui/tabs.js';
+import { useI18n } from '../i18n/index.js';
 
-type Props = { invitation: string | null; onInvitationHandled?: () => void; onPaired: () => void };
+type Props = { invitation: string | null; onInvitationHandled?: () => void; onPaired: () => void; manage?: { id?: string } };
 type Screen = 'create' | 'join' | 'manage';
-const roleLabels: Record<TrustedDevice['role'], string> = {
-  peer: '双向同步', viewer: '对方只读查看', source: '本机只读查看'
-};
+export const pairRoleKeys = { peer: 'pairPeer', viewer: 'pairViewer', source: 'pairSource' } as const;
 
 function Invitation({ event, copyCode }: { event: Extract<PairEvent, { state: 'invitation' }>; copyCode: () => void }) {
+  const { t } = useI18n();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -20,16 +23,17 @@ function Invitation({ event, copyCode }: { event: Extract<PairEvent, { state: 'i
   const seconds = Math.max(0, Math.ceil((Date.parse(event.expiresAt) - now) / 1000));
   const remaining = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   return <div className="pair-invite">
-    <p>在另一台设备的「添加设备」输入此码。</p>
+    <p>{t("pairInviteInstruction")}</p>
     <code className="pair-code">{event.code}</code>
-    <p className="pair-meta">{roleLabels[event.role]} · {seconds ? '有效时间 ' + remaining : '已过期'}</p>
+    <p className="pair-meta">{t(pairRoleKeys[event.role])} · {seconds ? t('pairExpiry', { time: remaining }) : t('pairExpired')}</p>
     <div className="pair-actions">
-      <button className="btn" disabled={!seconds} onClick={copyCode}>复制配对码</button>
+      <Button variant="outline" disabled={!seconds} onClick={copyCode}>{t("copyPairCode")}</Button>
     </div>
   </div>;
 }
 
-function TrustedDevices({ onChange }: { onChange: () => void }) {
+function TrustedDevices({ onChange, selected }: { onChange: () => void; selected?: string }) {
+  const { t } = useI18n();
   const [peers, setPeers] = useState<TrustedDevice[] | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,7 +42,7 @@ function TrustedDevices({ onChange }: { onChange: () => void }) {
   useEffect(() => {
     let active = true;
     window.tokenMeter.pairing.list().then(result => { if (active) setPeers(result); })
-      .catch(() => { if (active) setError('暂时无法读取配对清单。'); });
+      .catch(() => { if (active) setError(t('pairingUnavailable')); });
     return () => { active = false; };
   }, [reload]);
   async function remove(id: string) {
@@ -49,28 +53,30 @@ function TrustedDevices({ onChange }: { onChange: () => void }) {
       setRemoving(null);
       setError('');
       onChange();
-    } catch { setError('解除配对失败，请重试。'); }
+    } catch { setError(t('unpairFailed')); }
     finally { setBusy(false); }
   }
   return <>
-    {error && <p role="alert">{error} <button className="btn" onClick={() => { setError(''); setReload(n => n + 1); }}>重试</button></p>}
-    {!peers && !error && <p role="status">正在读取配对清单…</p>}
-    {peers?.length === 0 && <p>还没有已配对设备。</p>}
-    {peers?.map(peer => <div className="pair-trust" key={peer.id}>
-      <div><strong>{peer.name}</strong><span>{roleLabels[peer.role]}</span></div>
+    {error && <p role="alert">{error} <Button variant="outline" onClick={() => { setError(''); setReload(n => n + 1); }}>{t("retry")}</Button></p>}
+    {!peers && !error && <p role="status">{t("loading")}</p>}
+    {peers?.length === 0 && <p>{t("noTrustedDevices")}</p>}
+    {peers?.filter((peer) => !selected || peer.id === selected).map(peer => <div className="pair-trust" key={peer.id}>
+      <div><strong>{peer.name}</strong><span>{t(pairRoleKeys[peer.role])}</span></div>
       {removing === peer.id ? <>
-        <p>解除后将停止与此设备直接通信。已同步的用量仍可查看。</p>
+        <p>{t("unpairNotice")}</p>
         <div className="pair-actions">
-          <button className="btn danger" disabled={busy} onClick={() => void remove(peer.id)}>确认解除配对</button>
-          <button className="btn" disabled={busy} onClick={() => setRemoving(null)}>保留配对</button>
+          <Button variant="destructive" disabled={busy} onClick={() => void remove(peer.id)}>{t("confirmUnpair")}</Button>
+          <Button variant="outline" disabled={busy} onClick={() => setRemoving(null)}>{t("keepPairing")}</Button>
         </div>
-      </> : <button className="btn" aria-label={'解除与 ' + peer.name + ' 的配对'} onClick={() => setRemoving(peer.id)}>解除配对</button>}
+      </> : <Button variant="outline" aria-label={t('unpairName', { name: peer.name })} onClick={() => setRemoving(peer.id)}>{t("unpair")}</Button>}
     </div>)}
   </>;
 }
 
-export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) {
+export function AddDevice({ invitation, onInvitationHandled, onPaired, manage }: Props) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [selection, setSelection] = useState<string>();
   const [screen, setScreen] = useState<Screen>('create');
   const [role, setRole] = useState<PairRole>('peer');
   const [joinRole, setJoinRole] = useState<PairRole>('peer');
@@ -109,6 +115,13 @@ export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) 
     }
   }, [invitation, onInvitationHandled, event?.state]);
 
+  useEffect(() => {
+    if (!manage || session.current) return;
+    setSelection(manage.id);
+    setScreen('manage');
+    setOpen(true);
+  }, [manage]);
+
   function reset() {
     if (session.current) void api.cancel(session.current).catch(() => {});
     session.current = null;
@@ -127,7 +140,7 @@ export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) 
     session.current = id;
     setEvent({ state: 'connecting' });
     try { await api.start(id, request); }
-    catch { if (session.current === id) { session.current = null; setEvent({ state: 'error', message: '无法启动配对。请检查命令行服务，然后重试。' }); } }
+    catch { if (session.current === id) { session.current = null; setEvent({ state: 'error', message: t('pairStartFailed') }); } }
   }
 
   async function decide(approve: boolean) {
@@ -138,85 +151,83 @@ export function AddDevice({ invitation, onInvitationHandled, onPaired }: Props) 
     catch {
       if (id === session.current) {
         reset();
-        setEvent({ state: 'error', message: '这次确认未能送达，请重新配对。' });
+        setEvent({ state: 'error', message: t('pairConfirmFailed') });
       }
     }
   }
 
   function copyCode() {
     if (session.current) void api.copy(session.current, 'code')
-      .then(() => showToast('ok', '已复制配对码'))
-      .catch(() => showToast('error', '复制失败，请重新创建邀请。'));
+      .then(() => showToast('ok', t('pairCodeCopied')))
+      .catch(() => showToast('error', t('pairCopyFailure')));
   }
 
-  const title = screen === 'manage' ? '已配对设备' : (event?.state === 'confirm' || event?.state === 'waiting') ? '核对设备' : event?.state === 'paired' ? '配对成功' : '添加设备';
+  const title = screen === 'manage' ? t('pairedDevices') : (event?.state === 'confirm' || event?.state === 'waiting') ? t('verifyDevice') : event?.state === 'paired' ? t('pairSuccess') : t('addDevice');
   return <Dialog.Root open={open} onOpenChange={changeOpen}>
-    <Button onClick={() => { setScreen('manage'); setOpen(true); }}>管理配对</Button>
-    <Dialog.Trigger asChild><button className="btn primary" type="button" onClick={() => { setScreen('create'); setValue(''); }}>添加设备</button></Dialog.Trigger>
-    <Dialog.Portal><Dialog.Overlay className="pair-overlay" /><Dialog.Content className="dlg pair-dialog" aria-describedby={undefined}
-      onEscapeKeyDown={e => {
-        if (document.activeElement?.closest('.sel.open')) e.preventDefault();
-      }}
+
+    <Dialog.Trigger asChild><Button type="button" onClick={() => { setScreen('create'); setValue(''); }}><Plus />{t("addDevice")}</Button></Dialog.Trigger>
+    <Dialog.Portal><Dialog.Overlay className="tm-scrim" /><Dialog.Content className="tm-pair-dialog" aria-describedby={undefined}
       onPointerDownOutside={e => { if (session.current) e.preventDefault(); }}>
-      <div className="pair-head"><Dialog.Title>{title}</Dialog.Title><Dialog.Close className="btn" type="button" aria-label="关闭配对窗口">关闭</Dialog.Close></div>
-      {screen === 'manage' ? <TrustedDevices onChange={onPaired} /> : <>
+      <div className="pair-head"><Dialog.Title>{title}</Dialog.Title><Dialog.Close asChild><Button variant="ghost" size="icon-sm" aria-label={t("close")}><X /></Button></Dialog.Close></div>
+      {screen === 'manage' ? <TrustedDevices onChange={onPaired} selected={selection} /> : <>
         {!event && <>
-          <div className="pair-tabs seg" role="group" aria-label="配对方式">
-            <button type="button" className={screen === 'create' ? 'on' : ''} aria-pressed={screen === 'create'} onClick={() => setScreen('create')}>邀请另一台设备</button>
-            <button type="button" className={screen === 'join' ? 'on' : ''} aria-pressed={screen === 'join'} onClick={() => setScreen('join')}>输入配对码</button>
-          </div>
+          <Tabs.Root value={screen} onValueChange={(next) => setScreen(next as Screen)}>
+            <TabList label={t('pairMethod')} options={[
+              { value: 'create', label: t('inviteDevice') }, { value: 'join', label: t('enterPairCode') },
+            ]} />
+          </Tabs.Root>
           {screen === 'create' ? <div className="pair-form">
             <div className="pair-field">
-              <label htmlFor="pair-role">另一台设备的权限</label>
-              <Select<PairRole> id="pair-role" ariaLabel="另一台设备的权限" value={role} placeholder={null}
-                options={[{ value: 'peer', label: '双向同步用量' }, { value: 'viewer', label: '只读查看用量' }]}
-                onChange={next => { if (next) setRole(next); }} />
-              <p>{role === 'peer' ? '两台设备都能查看和同步用量。' : '对方可以查看已同步的用量和额度。'}</p>
+              <span>{t("pairPermission")}</span>
+              <Choice label={t("pairPermission")} value={role}
+                options={[{ value: 'peer', label: t('pairSyncUsage') }, { value: 'viewer', label: t('pairReadUsage') }]}
+                onChange={(next) => setRole(next as PairRole)} />
+              <p>{role === 'peer' ? t('pairTwoWayNote') : t('pairReadOnlyNote')}</p>
             </div>
-            <div className="pair-actions"><Button variant="primary" onClick={() => void start({ mode: 'create', role })}>创建邀请</Button></div>
+            <div className="pair-actions"><Button variant="default" onClick={() => void start({ mode: 'create', role })}>{t("createInvitation")}</Button></div>
           </div> : <form className="pair-form" onSubmit={e => {
             e.preventDefault();
             if (isPairInvitation(value.trim())) void start({ mode: 'join', invitation: value.trim(), role: joinRole });
           }}>
             <div className="pair-field">
-              <label htmlFor="pair-input">配对码</label>
-              <div className="field"><input id="pair-input" placeholder="输入或粘贴配对码" type="text" value={value} maxLength={2048}
-                spellCheck={false} autoCapitalize="off" autoComplete="off" onChange={e => setValue(e.target.value)} /></div>
-              <p>在另一台设备选择「创建邀请」，或在终端运行 <code>token-meter pair</code>。</p>
+              <label htmlFor="pair-input">{t("pairCode")}</label>
+              <Input id="pair-input" placeholder={t("pairCodePlaceholder")} type="text" value={value} maxLength={2048}
+                spellCheck={false} autoCapitalize="off" autoComplete="off" onChange={e => setValue(e.target.value)} />
+              <p>{t('pairJoinInstruction')}</p>
             </div>
             <div className="pair-field">
-              <label htmlFor="pair-join-role">允许的连接方式</label>
-              <Select<PairRole> id="pair-join-role" ariaLabel="允许的连接方式" value={joinRole} placeholder={null}
-                options={[{ value: 'peer', label: '双向同步，需双方确认' }, { value: 'viewer', label: '仅查看对方用量' }]}
-                onChange={next => { if (next) setJoinRole(next); }} />
+              <span>{t("pairAllowedConnection")}</span>
+              <Choice label={t("pairAllowedConnection")} value={joinRole}
+                options={[{ value: 'peer', label: t('pairBothApprove') }, { value: 'viewer', label: t('pairOnlyView') }]}
+                onChange={(next) => setJoinRole(next as PairRole)} />
             </div>
-            <div className="pair-actions"><Button variant="primary" type="submit" disabled={!isPairInvitation(value.trim())}>加入配对</Button></div>
+            <div className="pair-actions"><Button variant="default" type="submit" disabled={!isPairInvitation(value.trim())}>{t("joinPair")}</Button></div>
           </form>}
         </>}
-        {event?.state === 'connecting' && <p role="status">正在连接配对服务…</p>}
+        {event?.state === 'connecting' && <p role="status">{t("pairConnecting")}</p>}
         {event?.state === 'invitation' && <Invitation event={event} copyCode={copyCode} />}
         {event?.state === 'confirm' && <div className="pair-verify">
           <strong>{event.name}</strong>
-          <span>{event.role === 'viewer' ? (event.canApprove ? '对方将以只读方式查看用量。' : '本机将以只读方式查看用量。') : '两台设备将双向同步用量。'}</span>
-          <p>核对两台设备显示的校验码是否相同。</p>
-          <code className="pair-code" aria-label="校验码">{event.verification}</code>
+          <span>{event.role === 'viewer' ? (event.canApprove ? t('pairOtherReadOnly') : t('pairThisReadOnly')) : t('pairBothSync')}</span>
+          <p>{t("compareCodes")}</p>
+          <code className="pair-code" aria-label={t("verifyCode")}>{event.verification}</code>
           {event.canApprove ? <div className="pair-actions">
-            <button className="btn primary" disabled={deciding} onClick={() => void decide(true)}>{deciding ? '正在提交…' : '校验码一致，确认配对'}</button>
-            <button className="btn danger" disabled={deciding} onClick={() => void decide(false)}>拒绝</button>
-          </div> : <p role="status">请在发起邀请的设备上确认。</p>}
+            <Button variant="default" disabled={deciding} onClick={() => void decide(true)}>{deciding ? t('submitting') : t('confirmPair')}</Button>
+            <Button variant="destructive" disabled={deciding} onClick={() => void decide(false)}>{t("rejectPair")}</Button>
+          </div> : <p role="status">{t("confirmOnInvitingDevice")}</p>}
         </div>}
         {event?.state === 'waiting' && <div className="pair-verify" role="status">
           <strong>{event.name}</strong>
-          <p>本机已确认，正在等待对方完成配对。</p>
-          {event.verification && <code className="pair-code" aria-label="校验码">{event.verification}</code>}
+          <p>{t("waitingForDevice")}</p>
+          {event.verification && <code className="pair-code" aria-label={t("verifyCode")}>{event.verification}</code>}
         </div>}
-        {event?.state === 'paired' && <><p role="status">已与 <strong>{event.name}</strong> 配对。{event.role === 'peer' ? '两台设备会自动同步用量。' : '已建立只读连接。'}</p>
-          <div className="pair-actions"><Dialog.Close asChild><button type="button" className="btn primary">完成</button></Dialog.Close></div></>}
+        {event?.state === 'paired' && <><p role="status">{t('pairedWith', { name: event.name })} {event.role === 'peer' ? t('pairBothSync') : t('pairedReadOnly')}</p>
+          <div className="pair-actions"><Dialog.Close asChild><Button type="button">{t("done")}</Button></Dialog.Close></div></>}
         {event && ['error', 'expired', 'cancelled', 'rejected'].includes(event.state) && 'message' in event && <>
-          <p role="alert">{event.message}</p><button className="btn" onClick={() => { reset(); setValue(''); }}>重新配对</button>
+          <p role="alert">{t(event.state === 'expired' ? 'pairExpired' : event.state === 'cancelled' ? 'pairCancelled' : event.state === 'rejected' ? 'pairRejected' : 'pairStartFailed')}</p><Button variant="outline" onClick={() => { reset(); setValue(''); }}>{t("pairAgain")}</Button>
         </>}
         {(event?.state === 'connecting' || event?.state === 'invitation' || event?.state === 'waiting' || (event?.state === 'confirm' && !event.canApprove)) &&
-          <button className="btn pair-cancel" onClick={() => { reset(); setEvent({ state: 'cancelled', message: '配对已取消。' }); }}>取消配对</button>}
+          <Button variant="ghost" onClick={() => { reset(); setEvent({ state: 'cancelled', message: t('pairCancelled') }); }}>{t("cancelPair")}</Button>}
       </>}
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>;

@@ -112,8 +112,8 @@ export function registerIpcHandlers() {
   ipcMain.handle('windows:previewTokenPlans', async (_event, requests) => previewTokenPlans(requests));
   ipcMain.handle('windows:saveActiveTokenPlan', async (_event, provider, plan) => saveActiveTokenPlan(provider, plan));
   ipcMain.handle('sessions:projects', async () => sessions.projects());
-  ipcMain.handle('projects:list', async () => projects.list());
-  ipcMain.handle('projects:detail', async (_event, projectId: number) => projects.detail(Number(projectId)));
+  ipcMain.handle('projects:list', async (_event, filter) => projects.list(filter));
+  ipcMain.handle('projects:detail', async (_event, projectId: number, filter, members) => projects.detail(Number(projectId), filter, members));
   ipcMain.handle('index:status', async () => indexStatus.status());
   ipcMain.handle('index:isScanning', async () => indexStatus.isScanning());
   ipcMain.handle('index:setRootEnabled', async (_event, id: number, enabled: boolean) => {

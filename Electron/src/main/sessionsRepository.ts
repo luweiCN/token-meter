@@ -1,16 +1,10 @@
 import type Database from 'better-sqlite3';
+import { nextLocalDay, type UsageFilter } from '../shared/usageFilter.js';
 
-export interface SessionsFilter {
+export interface SessionsFilter extends UsageFilter {
   limit?: number;
   offset?: number;
-  providerId?: string;
-  /// projects 表主键集合（多选筛选）；空数组或缺省 = 不筛选。
   projectIds?: number[];
-  /// 本地日范围 'YYYY-MM-DD'（闭区间）：列出该范围内有活动的会话（活动区间相交）。
-  dateFrom?: string;
-  dateTo?: string;
-  /// 标题 / 主模型的子串搜索（大小写不敏感）。
-  search?: string;
   sortBy?: 'tokens' | 'cost' | 'start';
   sortDir?: 'asc' | 'desc';
 }
@@ -54,6 +48,7 @@ export interface SessionProjectOption {
 /// 口径与菜单栏「今日」一致（事件日）；子代理事件归并进主会话的
 /// provider，sessions = 当天有活动的主会话数（跨天会话每天都计入）。
 export interface SessionTrendRow {
+  costUnknownEvents?: number;
   bucket: string;
   providerId: string;
   tokens: number;
@@ -114,8 +109,8 @@ export class SessionsRepository {
     const projectIds = f.projectIds ?? [];
     const search = f.search ? `%${f.search.trim()}%` : null;
     // 日期范围按会话的活动区间与 [from, to] 相交（会话可能跨天）。
-    const rangeStart = f.dateFrom ? Date.parse(`${f.dateFrom}T00:00:00`) : null;
-    const rangeEnd = f.dateTo ? Date.parse(`${f.dateTo}T00:00:00`) + 86_400_000 : null;
+    const rangeStart = f.fromEpochMs ?? (f.dateFrom ? Date.parse(`${f.dateFrom}T00:00:00`) : null);
+    const rangeEnd = f.toEpochMs !== undefined ? f.toEpochMs + 1 : f.dateTo ? nextLocalDay(f.dateTo) : null;
     const sortExpr = SORT_EXPR[f.sortBy ?? 'start'];
     const sortDir = f.sortDir === 'asc' ? 'ASC' : 'DESC';
 
@@ -130,13 +125,14 @@ export class SessionsRepository {
            AND (? IS NULL OR s.provider_id = ?)${projectClause}
            AND (? IS NULL OR max(sr.last_event_epoch_ms, coalesce(sub.last_event, 0)) >= ?)
            AND (? IS NULL OR sr.first_event_epoch_ms < ?)
-           AND (? IS NULL OR s.title LIKE ? OR sr.primary_model LIKE ?)`;
+           AND (? IS NULL OR s.title LIKE ? OR sr.primary_model LIKE ? OR s.source_session_key LIKE ?
+                 OR (SELECT p.display_name FROM projects p WHERE p.id = s.project_id) LIKE ?)`;
     const whereParams = [
       providerId, providerId,
       ...projectIds,
       rangeStart, rangeStart,
       rangeEnd, rangeEnd,
-      search, search, search
+      search, search, search, search, search
     ];
 
     const items = this.db
@@ -194,9 +190,9 @@ export class SessionsRepository {
     const fromDefault = new Date();
     fromDefault.setHours(0, 0, 0, 0);
     fromDefault.setDate(fromDefault.getDate() - 29);
-    const rangeStart = f.dateFrom ? Date.parse(`${f.dateFrom}T00:00:00`) : fromDefault.getTime();
+    const rangeStart = f.fromEpochMs ?? (f.dateFrom ? Date.parse(`${f.dateFrom}T00:00:00`) : f.allTime ? 0 : fromDefault.getTime());
     // dateTo 是闭区间日 → +1 天取开区间上界；缺省时 now 本身就是上界。
-    const rangeEnd = f.dateTo ? Date.parse(`${f.dateTo}T00:00:00`) + 86_400_000 : Date.now();
+    const rangeEnd = f.toEpochMs !== undefined ? f.toEpochMs + 1 : f.dateTo ? nextLocalDay(f.dateTo) : Date.now();
 
     const projectClause = projectIds.length > 0
       ? ` AND s.project_id IN (${projectIds.map(() => '?').join(',')})`
@@ -215,7 +211,8 @@ export class SessionsRepository {
             WHERE s.status != 'deleted'
               AND s.root_session_key IS NULL
               AND (? IS NULL OR s.provider_id = ?)${projectClause}
-              AND (? IS NULL OR s.title LIKE ? OR sr.primary_model LIKE ?)
+              AND (? IS NULL OR s.title LIKE ? OR sr.primary_model LIKE ? OR s.source_session_key LIKE ?
+                 OR (SELECT p.display_name FROM projects p WHERE p.id = s.project_id) LIKE ?)
          ),
          members AS (
            SELECT id AS session_id, id AS main_id FROM mains
@@ -230,6 +227,7 @@ export class SessionsRepository {
                 coalesce(sum(e.tokens_total), 0) AS tokens,
                 sum(CASE WHEN e.tokens_reported = 0 THEN 1 ELSE 0 END) AS tokenUnreportedEvents,
                 coalesce(sum(e.cost_usd_micros), 0) AS costUsdMicros,
+                sum(CASE WHEN e.cost_source = 'unknown' AND (e.tokens_reported != 0 OR e.credits_picos IS NULL) THEN 1 ELSE 0 END) AS costUnknownEvents,
                 CAST(coalesce(sum(e.credits_picos), 0) AS TEXT) AS creditsPicos,
                 count(e.credits_picos) AS creditEvents,
                 count(DISTINCT mem.main_id) AS sessions
@@ -244,15 +242,15 @@ export class SessionsRepository {
       .all(
         providerId, providerId,
         ...projectIds,
-        search, search, search,
+        search, search, search, search, search,
         rangeStart, rangeEnd
       ) as SessionTrendRow[];
 
     const buckets: string[] = [];
-    const cursor = new Date(rangeStart);
+    const cursor = new Date(f.allTime ? Date.parse((rows[0]?.bucket ?? localDayOf(rangeEnd - 1)) + 'T12:00:00') : rangeStart);
     cursor.setHours(12, 0, 0, 0); // 正午推进，跨夏令时不跳日
     const lastMs = rangeEnd - 1;
-    for (let i = 0; i < 1000; i += 1) {
+    while (cursor.getTime() <= lastMs + 86_400_000 && Number.isFinite(lastMs)) {
       const day = localDayOf(cursor.getTime());
       buckets.push(day);
       if (day === localDayOf(lastMs)) break;
@@ -319,7 +317,12 @@ function validateSessionsFilter(filter: unknown): SessionsFilter {
     throw new Error('sessions filter sortDir must be asc | desc');
   }
 
+  for (const key of ['fromEpochMs', 'toEpochMs'] as const) {
+    if (candidate[key] !== undefined && !Number.isFinite(candidate[key])) throw new Error(`Invalid ${key}`);
+  }
   return {
+    fromEpochMs: candidate.fromEpochMs as number | undefined,
+    toEpochMs: candidate.toEpochMs as number | undefined,
     limit: candidate.limit === undefined ? undefined : Math.min(candidate.limit as number, 200),
     offset: candidate.offset === undefined ? undefined : candidate.offset as number,
     providerId: candidate.providerId as string | undefined,
@@ -329,6 +332,7 @@ function validateSessionsFilter(filter: unknown): SessionsFilter {
     search: candidate.search === undefined || (candidate.search as string).trim() === ''
       ? undefined
       : (candidate.search as string),
+    allTime: candidate.allTime === true,
     sortBy: candidate.sortBy as SessionsFilter['sortBy'],
     sortDir: candidate.sortDir as SessionsFilter['sortDir']
   };

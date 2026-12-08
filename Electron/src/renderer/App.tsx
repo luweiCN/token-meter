@@ -1,29 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import type { IndexStatusResult, WindowReport } from './api.js';
 import { Layout, type RouteName } from './components/Layout.js';
 import { parseUtcTimestamp } from './format.js';
+import type { AnalyticsView } from './routes/Analytics.js';
 import { Devices } from './routes/Devices.js';
-import { Models } from './routes/Models.js';
-import { AnalyticsOverview } from './routes/AnalyticsOverview.js';
 import { Overview } from './routes/Overview.js';
-import { Projects } from './routes/Projects.js';
 import { Providers } from './routes/Providers.js';
-import { Sessions } from './routes/Sessions.js';
-import { Settings, type SettingsSection } from './routes/Settings.js';
-import { TabList, Tabs } from './components/ui/tabs.js';
+import type { SettingsSection } from './routes/Settings.js';
 import { useAutoRefresh } from './hooks/useAutoRefresh.js';
 import { useI18n } from './i18n/index.js';
 import { groupQuotas, quotaAlert } from './routes/quotaData.js';
 import { useDeviceInventory } from './routes/overviewScopes.js';
 import { settingsStore, useSettings } from './stores/settingsStore.js';
 import './design-tokens.css';
-import './styles.css';
-// tailwind.css 在 styles.css 之后:utilities 未分层,与 styles.css 平级按
-// specificity 竞争(shadcn 组件类稳赢元素级全局样式,详见 tailwind.css 头注)。
+import './components/desktop-surfaces.css';
 import './tailwind.css';
 import './desktop.css';
+
+const Analytics = lazy(async () => ({ default: (await import('./routes/Analytics.js')).Analytics }));
+const Settings = lazy(async () => ({ default: (await import('./routes/Settings.js')).Settings }));
 
 export type IndexStatusState =
   | { kind: 'loading' }
@@ -43,7 +40,7 @@ export function AppShell() {
   const settings = useSettings();
   const [route, setRoute] = useState<RouteName>('dashboard');
   const [settingsNav, setSettingsNav] = useState<{ section: SettingsSection; providerId?: string; key: number }>({
-    section: 'providers',
+    section: 'window',
     key: 0
   });
   const [windowRequest, setWindowRequest] = useState<string>();
@@ -94,7 +91,10 @@ export function AppShell() {
     const settings = window.tokenMeter.settings;
     async function take() {
       const requested = await settings.takeOpenRequest().catch(() => false);
-      if (mounted && requested) setRoute('settings');
+      if (mounted && requested) {
+        setSettingsNav((prev) => ({ section: 'window', key: prev.key + 1 }));
+        setRoute('settings');
+      }
     }
     const unsubscribe = settings.onOpenRequested(() => void take());
     void take();
@@ -207,11 +207,11 @@ export function AppShell() {
 
   function navigate(next: RouteName) {
     setWindowRequest(undefined);
+    if (next === 'settings' && route !== 'settings') setSettingsNav({ section: 'window', key: 0 });
     setRoute(next);
   }
 
   const analytics = route === 'analysis' || route === 'models' || route === 'projects' || route === 'sessions';
-  const analyticsTitle = i18n.t('analytics');
 
   return (
     <Layout route={route} onRoute={navigate} lastScanEpochMs={lastScanEpochMs} isScanning={isScanning}
@@ -221,30 +221,16 @@ export function AppShell() {
       {route === 'dashboard' && <Overview quotas={quotas} inventory={inventory}
         onOpenQuota={(key) => { setWindowRequest(key); setRoute('providers'); }}
         onOpenSessions={() => navigate('sessions')} onOpenAnalytics={() => navigate('analysis')} />}
-      {analytics && <Tabs.Root value={route} onValueChange={(value) => navigate(value as RouteName)}>
-        <header className="tm-topbar">
-          <h1>{analyticsTitle}</h1>
-          <TabList label={analyticsTitle} options={[
-            { value: 'analysis', label: i18n.t('overview') }, { value: 'models', label: i18n.t('models') },
-            { value: 'projects', label: i18n.t('projects') }, { value: 'sessions', label: i18n.t('sessions') },
-          ]} />
-          {inventory && inventory.report.devices.length > 1 && (route === 'sessions' || route === 'projects') &&
-            <span className="tm-badge">{i18n.t('localOnly')}</span>}
-        </header>
-        <Tabs.Content value={route} className="tm-legacy-content">
-          {route === 'analysis' && <AnalyticsOverview />}
-          {route === 'projects' && <Projects />}
-          {route === 'sessions' && <Sessions />}
-          {route === 'models' && <Models />}
-        </Tabs.Content>
-      </Tabs.Root>}
-      {route === 'devices' && <div className="tm-legacy-content"><Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} /></div>}
+      {analytics && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
+        <Analytics route={route as AnalyticsView} onRoute={navigate} inventory={inventory} />
+      </Suspense>}
+      {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
       {route === 'providers' && <Providers quotas={quotas} initialWindow={windowRequest}
         loading={!quotaReport && !quotaFailed} failed={quotaFailed}
         onReload={reloadQuota} onManageProviders={openProviderSettings} />}
-      {route === 'settings' && <div className="tm-legacy-content">
+      {route === 'settings' && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
         <Settings initialSection={settingsNav.section} initialProviderId={settingsNav.providerId} sectionRequestKey={settingsNav.key} />
-      </div>}
+      </Suspense>}
     </Layout>
   );
 }

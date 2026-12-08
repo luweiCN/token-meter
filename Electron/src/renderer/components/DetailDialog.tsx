@@ -2,8 +2,8 @@ import { ArrowLeft, X } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 
-import { Button } from './ui.js';
-import './detailDialog.css';
+import { Button } from './ui/button.js';
+import { useI18n } from '../i18n/index.js';
 
 export function DetailDialog({ title, description, back, returnFocus, wide, preventOutsideClose = false, className, onCloseAutoFocus, children }: {
   title: string;
@@ -16,6 +16,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
   onCloseAutoFocus?: (event: Event) => void;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const heading = useRef<HTMLHeadingElement>(null);
   const body = useRef<HTMLDivElement>(null);
 
@@ -26,7 +27,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
 
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="detail-overlay" />
+      <Dialog.Overlay className="tm-scrim" />
       <Dialog.Content
         className={['detail-dialog', wide && 'detail-dialog-wide', className].filter(Boolean).join(' ')}
         {...(description ? {} : { 'aria-describedby': undefined })}
@@ -39,7 +40,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
       >
         <header className="detail-head">
           {back ? (
-            <Button variant="ghost" className="detail-icon" aria-label={back.label} title={back.label} onClick={back.onClick}>
+            <Button variant="ghost" size="icon-sm" aria-label={back.label} title={back.label} onClick={back.onClick}>
               <ArrowLeft size={16} aria-hidden="true" />
             </Button>
           ) : null}
@@ -48,7 +49,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
             {description ? <Dialog.Description>{description}</Dialog.Description> : null}
           </div>
           <Dialog.Close asChild>
-            <Button variant="ghost" className="detail-icon" aria-label="关闭">
+            <Button variant="ghost" size="icon-sm" aria-label={t('close')}>
               <X size={17} aria-hidden="true" />
             </Button>
           </Dialog.Close>

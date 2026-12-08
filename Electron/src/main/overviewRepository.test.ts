@@ -455,8 +455,8 @@ describe('heatmap', () => {
     const rows = new OverviewRepository(db, () => NOW).heatmap('2026-07-09', '2026-07-10');
 
     expect(rows).toEqual([
-      { date: '2026-07-09', tokens: 165, costUsdMicros: 800, sessions: 2, events: 5, tokenUnreportedEvents: 0, costUnknownEvents: 0 },
-      { date: '2026-07-10', tokens: 22, costUsdMicros: 100, sessions: 1, events: 1, tokenUnreportedEvents: 0, costUnknownEvents: 0 }
+      { date: '2026-07-09', tokens: 165, costUsdMicros: 800, sessions: 2, events: 5, tokenUnreportedEvents: 0, costUnknownEvents: 0, cacheHit: 0 },
+      { date: '2026-07-10', tokens: 22, costUsdMicros: 100, sessions: 1, events: 1, tokenUnreportedEvents: 0, costUnknownEvents: 0, cacheHit: 0 }
     ]);
   });
 
@@ -738,8 +738,8 @@ describe('dayProjectBreakdown', () => {
 
     // 同项目跨 provider/model 的行合并；其他日期不掺入；无项目行归入「未归属项目」
     expect(rows).toEqual([
-      { project: 'token-meter', tokens: 160, costUsdMicros: 8000, sessions: 3, events: 60, tokenUnreportedEvents: 0 },
-      { project: '未归属项目', tokens: 10, costUsdMicros: 500, sessions: 1, events: 5, tokenUnreportedEvents: 0 }
+      { project: 'token-meter', tokens: 160, costUsdMicros: 8000, sessions: 3, events: 60, tokenUnreportedEvents: 0, costUnknownEvents: 0 },
+      { project: '未归属项目', tokens: 10, costUsdMicros: 500, sessions: 1, events: 5, tokenUnreportedEvents: 0, costUnknownEvents: 0 }
     ]);
   });
 });

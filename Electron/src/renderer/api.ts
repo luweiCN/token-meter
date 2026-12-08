@@ -1,3 +1,4 @@
+import type { UsageFilter } from '../shared/usageFilter.js';
 import type { AppLanguage } from '../shared/appLanguage.js';
 import type { SessionAction } from '../shared/liveSession.js';
 export type { AppLanguage } from '../shared/appLanguage.js';
@@ -185,27 +186,17 @@ export interface DashboardOverview {
 }
 
 
-export interface SessionsFilter {
+export interface SessionsFilter extends UsageFilter {
   limit?: number;
   offset?: number;
-  providerId?: string;
-  /// 多选项目筛选；空数组或缺省 = 不筛选。
   projectIds?: number[];
-  /// 本地日范围（闭区间）：范围内有活动的会话。
-  dateFrom?: string;
-  dateTo?: string;
-  /// 标题 / 主模型子串搜索。
-  search?: string;
   sortBy?: 'tokens' | 'cost' | 'start';
   sortDir?: 'asc' | 'desc';
 }
 
 /// 模型维度筛选(与主进程 modelsRepository.ModelsFilter 同形)。
 /// 时间点是毫秒精度的闭区间——「额度刷新时刻 → 周期结束」的统计场景。
-export interface ModelsFilter {
-  fromEpochMs?: number;
-  toEpochMs?: number;
-  search?: string;
+export interface ModelsFilter extends UsageFilter {
   sortBy?: 'tokens' | 'cost' | 'events' | 'lastUsed';
   sortDir?: 'asc' | 'desc';
 }
@@ -228,6 +219,8 @@ export interface ModelUsageItem {
   }>;
   firstUsedEpochMs: number;
   lastUsedEpochMs: number;
+  cacheRead?: number;
+  cacheHit?: number;
 }
 
 export interface ModelsQueryResult {
@@ -470,6 +463,7 @@ export interface WindowReportFilter {
 /// 会话活跃趋势（会话页直方图，与主进程 SessionTrendResult 同形）：
 /// 事件日口径（与菜单栏「今日」一致），sessions = 当天活跃主会话数。
 export interface SessionTrendRow {
+  costUnknownEvents?: number;
   bucket: string;
   providerId: string;
   tokens: number;
@@ -607,6 +601,7 @@ export interface IndexStatusResult {
   runs: ScanRunSummary[];
   roots: ScanRootSummary[];
   failedFiles: FailedFileSummary[];
+  liveReports?: { agent: 'claudeCode' | 'codex'; lastSeenAt: string }[];
 }
 
 export interface DeviceQuotaWindow {
@@ -674,8 +669,8 @@ declare global {
         saveActiveTokenPlan(provider: string, plan: ActiveTokenPlan | null): Promise<boolean>;
       };
       projects: {
-        list(): Promise<ProjectCard[]>;
-        detail(projectId: number): Promise<ProjectDetail | null>;
+        list(filter?: UsageFilter): Promise<ProjectCard[]>;
+        detail(projectId: number, filter?: UsageFilter, members?: number[]): Promise<ProjectDetail | null>;
       };
       index: {
         scanNow?(): Promise<void>;

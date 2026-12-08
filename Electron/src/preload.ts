@@ -1,3 +1,4 @@
+import type { UsageFilter } from './shared/usageFilter.js';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PairEvent, PairRequest } from './shared/pairing.js';
 import type { ActiveTokenPlan, ModelsFilter, SessionsFilter, SessionStateEvent, SettingsPatch, TokenPlanPreview, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
@@ -80,8 +81,9 @@ contextBridge.exposeInMainWorld('tokenMeter', {
     saveActiveTokenPlan: (provider: string, plan: ActiveTokenPlan | null) => ipcRenderer.invoke('windows:saveActiveTokenPlan', provider, plan)
   },
   projects: {
-    list: () => ipcRenderer.invoke('projects:list'),
-    detail: (projectId: number) => ipcRenderer.invoke('projects:detail', projectId)
+    list: (filter?: UsageFilter) => filter ? ipcRenderer.invoke('projects:list', filter) : ipcRenderer.invoke('projects:list'),
+    detail: (projectId: number, filter?: UsageFilter, members?: number[]) => filter || members
+      ? ipcRenderer.invoke('projects:detail', projectId, filter, members) : ipcRenderer.invoke('projects:detail', projectId)
   },
   index: {
     scanNow: () => ipcRenderer.invoke('index:scanNow'),

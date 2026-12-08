@@ -3,7 +3,32 @@
   color-scheme: dark;
 
   /* ── Surface & Canvas（深炭黑 / 石墨灰阶梯） ── */
-  --bg: #0b0d11;
+  /* macOS menu bar preview */
+  --menubar-light-surface: #f3f2f4;
+  --menubar-dark-surface: #1c1d20;
+  --menubar-light-text: rgba(0, 0, 0, .82);
+  --menubar-dark-text: rgba(255, 255, 255, .88);
+  --menubar-light-name: #000;
+  --menubar-dark-name: #fff;
+  --menubar-light-border: rgba(0, 0, 0, .08);
+  --menubar-dark-border: transparent;
+  --menubar-light-ok: #0f9d6e;
+  --menubar-dark-ok: #44ffb1;
+  --menubar-light-warn: #9a7500;
+  --menubar-dark-warn: #ffe073;
+  --menubar-light-danger: #c92a2a;
+  --menubar-dark-danger: #e52e2e;
+  --menubar-light-track: rgba(0, 0, 0, .10);
+  --menubar-dark-track: rgba(255, 255, 255, .14);
+  --menubar-light-outline: rgba(0, 0, 0, .20);
+  --menubar-dark-outline: rgba(255, 255, 255, .25);
+  --theme-preview-dark-accent: #22d3ee;
+  --theme-preview-light-accent: #0891b2;
+  --theme-dark-bg: #0b0d11;
+  --theme-dark-card: #181d26;
+  --theme-light-bg: #f5f6f8;
+  --theme-light-card: #eceff4;
+  --bg: var(--theme-dark-bg);
   --sidebar-bg: #0e1116;
   --surface: #12161d;
   --surface-2: #181d26;
@@ -71,7 +96,7 @@
   color-scheme: light;
 
   /* ── Surface & Canvas（原生瓷白工作区） ── */
-  --bg: #f5f6f8;
+  --bg: var(--theme-light-bg);
   --sidebar-bg: #f9fafb;
   --surface: #ffffff;
   --surface-2: #f0f2f5;

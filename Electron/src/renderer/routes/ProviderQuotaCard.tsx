@@ -44,7 +44,7 @@ export function PlanBreakdown({ forecast, view }: { forecast: ReturnType<typeof 
       {allocations.slice(0, limit).map((row) => (
         <span key={row.modelId} className="tm-split-item">
           <i aria-hidden="true" /><span className="truncate" title={row.label}>{row.label}</span>
-          <AnimatedMetric className="tm-mono" value={row.remaining} format={i18n.compact} />
+          <AnimatedMetric className="tm-mono" value={row.remaining} format={i18n.tokens} />
           {view === 'monitor' && row.share !== undefined && <small>({i18n.percent(row.share)})</small>}
           {view === 'detail' && row.promptCache && <small>
             {i18n.t('cacheHit')} {i18n.percent(row.promptCache.medianHitRate)}
@@ -52,7 +52,7 @@ export function PlanBreakdown({ forecast, view }: { forecast: ReturnType<typeof 
         </span>
       ))}
       {allocations.length > limit && view === 'monitor' && <span className="whitespace-nowrap"
-        title={allocations.slice(limit).map((row) => row.label + ' ' + i18n.compact(row.remaining)).join(' · ')}>
+        title={allocations.slice(limit).map((row) => row.label + ' ' + i18n.tokens(row.remaining)).join(' · ')}>
         {i18n.t('moreModels', { count: allocations.length - limit })}
       </span>}
     </div>
@@ -73,7 +73,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now, quick = f
   const available = <span className="tm-quota-available" title={single}>
     {i18n.t('available')} <AnimatedMetric value={forecast.available} format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} />
     {forecast.tokens !== undefined ? <>
-      {' · '}<AnimatedMetric value={forecast.tokens} format={(value) => i18n.t('expectedTokens', { value: i18n.compact(value) })} />
+      {' · '}<AnimatedMetric value={forecast.tokens} format={(value) => i18n.t('expectedTokens', { value: i18n.tokens(value) })} />
     </> : null}
     {single ? ' (' + single + ')' : null}
   </span>;

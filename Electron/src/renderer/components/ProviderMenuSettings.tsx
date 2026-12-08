@@ -1,3 +1,6 @@
+import { Switch } from './ui/switch.js';
+import { Button } from './ui/button.js';
+import { useI18n } from '../i18n/index.js';
 import type { MenubarWindowChoice, SettingsPatch } from '../api.js';
 import { quotaWindowLabel } from '../providers.js';
 import { useSettings } from '../stores/settingsStore.js';
@@ -16,6 +19,7 @@ export function ProviderMenuSettings({ provider, onApply }: {
   provider: { id: string; name: string; menuWindows: readonly string[] };
   onApply: (patch: SettingsPatch) => void;
 }) {
+  const { t } = useI18n();
   const settings = useSettings();
   const override = settings.providerOverrides.find((item) => item.providerId === provider.id);
   const visible = override?.showInMenuBar ?? true;
@@ -25,23 +29,21 @@ export function ProviderMenuSettings({ provider, onApply }: {
   const number = selectedMenuWindows(all, override?.menubarNumberWindows, override?.menubarNumberWindow);
 
   return (
-    <section className="detail-section" aria-label="菜单栏">
-      <h3>菜单栏</h3>
+    <section className="detail-section" aria-label={t('menubar')}>
+      <h3>{t('menubar')}</h3>
       <div className="detail-row">
-        <span>在菜单栏显示</span>
-        <button
-          type="button"
-          className={visible ? 'sw on' : 'sw'}
-          aria-pressed={visible}
-          aria-label={`${provider.name} 菜单栏显示`}
-          onClick={() => onApply({ providerMenubarVisible: { [provider.id]: !visible } })}
+        <span>{t('showInMenuBar')}</span>
+        <Switch
+          checked={visible}
+          aria-label={t('namedMenuBarShow', { name: provider.name })}
+          onCheckedChange={() => onApply({ providerMenubarVisible: { [provider.id]: !visible } })}
         />
       </div>
       {visible && all.length > 1 ? (
         <>
-          <WindowChoices title="图形窗口" windows={all} selected={glyph} disabled={disabled.glyph}
+          <WindowChoices title={t('menuGlyphWindow')} windows={all} selected={glyph} disabled={disabled.glyph}
             onChange={(labels) => onApply({ providerGlyphWindows: { [provider.id]: labels } })} />
-          <WindowChoices title="数字窗口" windows={all} selected={number} disabled={disabled.number}
+          <WindowChoices title={t('menuNumberWindow')} windows={all} selected={number} disabled={disabled.number}
             onChange={(labels) => onApply({ providerNumberWindows: { [provider.id]: labels } })} />
         </>
       ) : null}
@@ -56,19 +58,20 @@ function WindowChoices({ title, windows, selected, disabled, onChange }: {
   disabled: boolean;
   onChange: (value: string[]) => void;
 }) {
+  const { t, locale } = useI18n();
   return (
     <div className="detail-row">
       <span>{title}</span>
-      {disabled ? <span className="entry-meta">当前样式未显示</span> : (
+      {disabled ? <span className="entry-meta">{t('notInCurrentStyle')}</span> : (
         <div className="seg" role="group" aria-label={title}>
           {windows.map((label) => {
             const on = selected.includes(label);
             return (
-              <button key={label} type="button" className={on ? 'on' : ''} aria-pressed={on}
+              <Button variant="ghost" size="sm" key={label} type="button" className={on ? 'on' : ''} aria-pressed={on}
                 disabled={on && selected.length === 1}
                 onClick={() => onChange(on ? selected.filter((item) => item !== label) : [...selected, label])}>
-                {quotaWindowLabel(label)}
-              </button>
+                {quotaWindowLabel(label, locale)}
+              </Button>
             );
           })}
         </div>

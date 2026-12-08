@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+beforeEach(() => { vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN'); });
+afterEach(() => { vi.restoreAllMocks(); });
+
 
 import { QUOTA_PROVIDERS } from '../providers.js';
 import { ProviderMenuSettings } from './ProviderMenuSettings.js';
@@ -17,7 +20,7 @@ function mount(id: string) {
 it('sets visibility and changes Codex glyph windows without changing the numeric windows', () => {
   const apply = mount('codex');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Codex 菜单栏显示' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Codex 菜单栏显示' }));
   expect(apply).toHaveBeenCalledWith({ providerMenubarVisible: { codex: false } });
 
   const glyph = screen.getByRole('group', { name: '图形窗口' });
@@ -28,7 +31,7 @@ it('sets visibility and changes Codex glyph windows without changing the numeric
 it('can toggle visibility for single-window Grok Build without repeating both window pickers', () => {
   const apply = mount('grok');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Grok Build 菜单栏显示' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'Grok Build 菜单栏显示' }));
   expect(apply).toHaveBeenCalledWith({ providerMenubarVisible: { grok: false } });
   expect(screen.queryByRole('group', { name: '图形窗口' })).toBeNull();
 });

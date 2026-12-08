@@ -1,51 +1,41 @@
 import { Bell, Database, Monitor, PanelTop, Plug, Terminal } from 'lucide-react';
-import { Dialog } from 'radix-ui';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Dialog, Slider } from 'radix-ui';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { IndexStatusResult, ScanProgress, WindowAccount, WindowPreferencePatch, WindowReport } from '../api.js';
 import { isAppLanguage, APP_LANGUAGES } from '../../shared/appLanguage.js';
-import { Choice } from '../components/ui/choice.js';
+import { Button } from '../components/ui/button.js';
+import { Switch } from '../components/ui/switch.js';
+import { TabList, Tabs } from '../components/ui/tabs.js';
+import type { MessageKey } from '../i18n/messages.js';
 import { useI18n } from '../i18n/index.js';
 import { AgentSettings, ScanSources, unassignedScanRoots } from '../components/AgentSettings.js';
 import { DetailDialog } from '../components/DetailDialog.js';
-import { MenubarAppearance, currentStyleName } from '../components/MenubarAppearance.js';
+import { parseUtcTimestamp } from '../format.js';
+import { MenubarAppearance } from '../components/MenubarAppearance.js';
 import { QuotaProviderManager } from '../components/QuotaProviders.js';
-import { formatCount, formatDuration } from '../format.js';
-import { QUOTA_PROVIDERS } from '../providers.js';
 import { settingsStore, useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { applyThemePref, storedThemePref, type ThemePref } from '../theme.js';
-import './settings.css';
+import '../components/settings-panels.css';
 
 export type SettingsSection = 'providers' | 'agents' | 'database' | 'menubar' | 'window' | 'notifications';
 
-const SCAN_INTERVALS = [
-  { seconds: 30, label: '30 秒' },
-  { seconds: 60, label: '60 秒' },
-  { seconds: 120, label: '2 分钟' },
-  { seconds: 300, label: '5 分钟' }
+const SCAN_INTERVALS = [30, 60, 120, 300];
+const THEMES: { value: ThemePref; key: MessageKey }[] = [
+  { value: 'dark', key: 'themeDark' }, { value: 'light', key: 'themeLight' }, { value: 'system', key: 'system' },
 ];
-
-const THEMES: Array<{ value: ThemePref; label: string }> = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' }
-];
-
-const CURRENCIES = [
-  { value: 'usd', label: '美元' },
-  { value: 'cny', label: '人民币' }
+const SECTIONS = [
+  { id: 'window', key: 'windowLanguage', Icon: Monitor },
+  { id: 'agents', key: 'codingAgent', Icon: Terminal },
+  { id: 'providers', key: 'quotaProviders', Icon: Plug },
+  { id: 'menubar', key: 'menuAppearance', Icon: PanelTop },
+  { id: 'database', key: 'sessionDatabase', Icon: Database },
+  { id: 'notifications', key: 'quotaNotifications', Icon: Bell },
 ] as const;
 
-interface SettingsNavItem {
-  id: SettingsSection;
-  label: string;
-  summary: string;
-  icon: ReactNode;
-}
-
 export function Settings({
-  initialSection = 'providers',
+  initialSection = 'window',
   initialProviderId,
   sectionRequestKey = 0
 }: {
@@ -53,7 +43,7 @@ export function Settings({
   initialProviderId?: string;
   sectionRequestKey?: number;
 } = {}) {
-  const settings = useSettings();
+  const { t, time } = useI18n();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [indexStatus, setIndexStatus] = useState<IndexStatusResult | null>(null);
@@ -66,9 +56,6 @@ export function Settings({
   const [quotaError, setQuotaError] = useState<{ providerId?: string; message: string } | null>(null);
   const quotaRequestRef = useRef(0);
   const [theme, setTheme] = useState(storedThemePref);
-  const themeName = THEMES.find((item) => item.value === theme)?.label ?? '跟随系统';
-  const currencyName = CURRENCIES.find((item) => item.value === settings.displayCurrency)?.label ?? '美元';
-
   useEffect(() => {
     if (sectionRequestKey > 0) {
       setSection(initialSection);
@@ -177,103 +164,23 @@ export function Settings({
     }
   }
 
-  const interval = SCAN_INTERVALS.find((item) => item.seconds === settings.autoRefreshSeconds)?.label ??
-    formatDuration(settings.autoRefreshSeconds * 1000);
-
-  const enabledProvidersCount = useMemo(() => (
-    QUOTA_PROVIDERS.filter((provider) => {
-      const override = settings.providerOverrides.find((item) => item.providerId === provider.id);
-      return override?.enabled ?? provider.id !== 'antigravity';
-    }).length
-  ), [settings.providerOverrides]);
-
   const quotaAccounts: WindowAccount[] = useMemo(() => {
     const source = Array.isArray(quotaReport?.groups) ? quotaReport.groups : quotaReport?.accounts ?? [];
     return [...source];
   }, [quotaReport]);
 
-  const navGroups: Array<{ id: string; title: string; items: SettingsNavItem[] }> = [
-    {
-      id: 'settings-data-title',
-      title: '接入与数据',
-      items: [
-        {
-          id: 'providers',
-          label: '额度供应商',
-          summary: `${enabledProvidersCount}/${QUOTA_PROVIDERS.length}`,
-          icon: <Plug size={16} aria-hidden="true" />
-        },
-        {
-          id: 'agents',
-          label: 'Coding Agent',
-          summary: `${settings.enabledAgentKinds.length} 项`,
-          icon: <Terminal size={16} aria-hidden="true" />
-        },
-        {
-          id: 'database',
-          label: '会话数据库',
-          summary: rebuilding ? '重建中' : interval,
-          icon: <Database size={16} aria-hidden="true" />
-        }
-      ]
-    },
-    {
-      id: 'settings-display-title',
-      title: '显示与提醒',
-      items: [
-        {
-          id: 'menubar',
-          label: '菜单栏外观',
-          summary: currentStyleName(settings),
-          icon: <PanelTop size={16} aria-hidden="true" />
-        },
-        {
-          id: 'window',
-          label: '主窗口',
-          summary: `${themeName} · ${currencyName}`,
-          icon: <Monitor size={16} aria-hidden="true" />
-        },
-        {
-          id: 'notifications',
-          label: '额度通知',
-          summary: settings.quotaUsedThresholdPercent > 0 ? `${settings.quotaUsedThresholdPercent}%` : '已关闭',
-          icon: <Bell size={16} aria-hidden="true" />
-        }
-      ]
-    }
-  ];
-
   return (
-    <section className="view settings-view">
-      <header className="vhead"><h1>设置</h1></header>
-      {loadError ? <p className="status-error settings-load-error" role="status">设置加载失败：{loadError}</p> : null}
-
-      <div className="settings-shell">
-        <nav className="settings-nav" aria-label="设置分类">
-          {navGroups.map((group) => (
-            <div className="settings-nav-group" key={group.id}>
-              <h2 id={group.id}>{group.title}</h2>
-              <ul className="settings-nav-list" aria-labelledby={group.id}>
-                {group.items.map((item) => {
-                  const active = section === item.id;
-                  return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        className={active ? 'settings-nav-btn active' : 'settings-nav-btn'}
-                        aria-label={item.label}
-                        aria-current={active ? 'page' : undefined}
-                        onClick={() => setSection(item.id)}
-                      >
-                        <span className="settings-icon">{item.icon}</span>
-                        <span className="settings-nav-label">{item.label}</span>
-                        <span className="settings-nav-meta">{item.summary}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
+    <section className="tm-view">
+      <header className="tm-topbar"><h1>{t('settings')}</h1></header>
+      {loadError && <p className="tm-state tm-warn" role="status">{t('loadFailed')}</p>}
+      <div className="tm-content settings-shell">
+        <nav className="settings-nav" aria-label={t('settingsSections')}>
+          {SECTIONS.map(({ id, key, Icon }) => (
+            <Button type="button" key={id} variant="ghost"
+              className="settings-nav-btn" aria-current={section === id ? 'page' : undefined}
+              onClick={() => setSection(id)}>
+              <Icon size={16} aria-hidden="true" />{t(key)}
+            </Button>
           ))}
         </nav>
 
@@ -291,12 +198,31 @@ export function Settings({
           ) : null}
 
           {section === 'agents' ? (
-            <AgentSettings
+            <div className="settings-stack">
+              <section className="tm-panel">
+                <div className="tm-inline justify-between">
+                  <h3>{t('localMonitoring')}</h3><span className="tm-badge" data-tone={indexStatus?.roots.some((root) => root.enabled) ? 'ok' : 'muted'}>
+                    {t(!indexStatus ? 'monitoringPending' : indexStatus.roots.some((root) => root.enabled) ? 'monitoringActive' : 'monitoringOff')}
+                  </span>
+                </div>
+                <div className="tm-muted mt-2">{t('hooksStatus')}</div>
+                {([{ agent: 'claudeCode', label: 'Claude Code' }, { agent: 'codex', label: 'Codex CLI' }] as const).map(({ agent, label }) => {
+                  const timestamp = indexStatus?.liveReports?.find((report) => report.agent === agent)?.lastSeenAt;
+                  const date = timestamp && parseUtcTimestamp(timestamp);
+                  return <div className="tm-inline justify-between" key={agent}>
+                    <span>{label}</span>
+                    <span className="tm-muted">{date ? t('hooksLastReport', { time: time(date) })
+                      : t(indexStatus?.liveReports ? 'hooksWaiting' : 'hooksUnavailable')}</span>
+                  </div>;
+                })}
+              </section>
+              <AgentSettings
               status={indexStatus}
               indexError={indexError}
               progress={progress}
               refresh={refreshIndex}
-            />
+              />
+            </div>
           ) : null}
 
           {section === 'database' ? (
@@ -335,133 +261,89 @@ function WindowSettings({ theme, onTheme }: { theme: ThemePref; onTheme: (theme:
   const settings = useSettings();
   const { t } = useI18n();
   const { save, saving, saveError } = useSettingsSave();
-  return (
-    <div className="settings-stack">
-      <section className="qp-card" aria-label="主窗口外观">
-        <div className="qp-card-head">
-          <h3>主窗口</h3>
-        </div>
-        <div className="detail-row">
-          <div>
-            <span>配色</span>
-            <p className="detail-note">切换主窗口浅色或深色主题，或跟随 macOS 外观。</p>
-          </div>
-          <div className="seg" role="group" aria-label="主窗口配色">
-            {THEMES.map(({ value, label }) => (
-              <button
-                key={value}
-                type="button"
-                className={theme === value ? 'on' : ''}
-                aria-pressed={theme === value}
-                onClick={() => onTheme(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="detail-row">
-          <span>{t('language')}</span>
-          <Choice label={t('language')} value={settings.appLanguage ?? 'system'} disabled={saving}
-            options={APP_LANGUAGES.map((value) => ({ value, label: t(value === 'zh-CN' ? 'chinese' : value === 'en' ? 'english' : 'system') }))}
-            onChange={(value) => { if (isAppLanguage(value)) void save({ appLanguage: value }); }} />
-        </div>
-        <div className="detail-row">
-          <div>
-            <span>显示币种</span>
-            <p className="detail-note">人民币金额按每日汇率换算。</p>
-          </div>
-          <div className="seg" role="group" aria-label="显示币种">
-            {CURRENCIES.map(({ value, label }) => (
-              <button
-                key={value}
-                type="button"
-                className={settings.displayCurrency === value ? 'on' : ''}
-                aria-pressed={settings.displayCurrency === value}
-                disabled={saving}
-                onClick={() => void save({ displayCurrency: value })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-        {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
-      </section>
-    </div>
-  );
+  return <div className="settings-stack">
+    <section className="tm-panel tm-window-settings" aria-label={t('windowLanguage')}>
+      <h2>{t('windowLanguage')}</h2>
+      <h3>{t('theme')}</h3>
+      <div className="tm-theme-options" role="group" aria-label={t('theme')}>
+        {THEMES.map(({ value, key }) => <Button key={value} className="tm-theme-card" variant="outline"
+          aria-pressed={theme === value} onClick={() => onTheme(value)}>
+          <span className="tm-theme-preview" data-preview={value} aria-hidden="true">
+            <i /><b><i /><i /><i /></b>
+          </span>
+          <span>{t(key)}</span>
+        </Button>)}
+      </div>
+      <div className="detail-row"><span>{t('language')}</span>
+        <Tabs.Root value={settings.appLanguage ?? 'system'} onValueChange={(value) => {
+          if (!saving && isAppLanguage(value)) void save({ appLanguage: value });
+        }}>
+          <TabList label={t('language')} options={APP_LANGUAGES.map((value) => ({
+            value, label: t(value === 'zh-CN' ? 'chineseEndonym' : value === 'en' ? 'englishEndonym' : 'system'),
+          }))} />
+        </Tabs.Root>
+      </div>
+      <div className="detail-row"><div><span>{t('displayCurrency')}</span>
+        <p className="detail-note">{t('currencyExchange')}</p></div>
+        <Tabs.Root value={settings.displayCurrency} onValueChange={(value) => {
+          if (!saving && (value === 'usd' || value === 'cny')) void save({ displayCurrency: value });
+        }}>
+          <TabList label={t('displayCurrency')} options={[{ value: 'usd', label: 'USD $' }, { value: 'cny', label: 'CNY ¥' }]} />
+        </Tabs.Root>
+      </div>
+      {saveError && <p className="tm-warn" role="status">{t('saveFailed')}</p>}
+    </section>
+  </div>;
 }
 
 function NotificationSettings() {
   const settings = useSettings();
+  const { t, percent } = useI18n();
   const { save, saving, saveError } = useSettingsSave();
   const [auth, setAuth] = useState('unknown');
   const [draft, setDraft] = useState<number | null>(null);
   const on = settings.quotaUsedThresholdPercent > 0;
   const threshold = draft ?? (on ? settings.quotaUsedThresholdPercent : 85);
-
   useEffect(() => { void window.tokenMeter.notifications.state().then(setAuth).catch(() => {}); }, []);
 
-  async function toggle() {
-    const turningOn = !on;
-    if (await save((current) => ({ quotaUsedThresholdPercent: current.quotaUsedThresholdPercent > 0 ? 0 : threshold }))) {
+  async function toggle(next: boolean) {
+    if (await save({ quotaUsedThresholdPercent: next ? threshold : 0 })) {
       setDraft(null);
-      if (turningOn) void window.tokenMeter.notifications.requestAuthorization().then(setAuth).catch(() => {});
+      if (next) requestPermission();
     }
   }
 
-  function commitThreshold() {
-    if (draft !== null && draft !== settings.quotaUsedThresholdPercent) {
-      void save({ quotaUsedThresholdPercent: draft }).then((ok) => { if (ok) setDraft(null); });
-    }
+  function requestPermission() {
+    void window.tokenMeter.notifications.requestAuthorization().then(setAuth).catch(() => {});
   }
 
-  return (
-    <div className="settings-stack">
-      <section className="qp-card" aria-label="额度通知">
-        <div className="qp-card-head">
-          <h3>额度通知</h3>
-        </div>
-        <div className="detail-row">
-          <div>
-            <span>额度用量提醒</span>
-            <p className="detail-note">当任一额度窗口已用比例达到设定阈值时发送系统通知。</p>
-          </div>
-          <button
-            type="button"
-            className={on ? 'sw on' : 'sw'}
-            aria-label="额度告警开关"
-            aria-pressed={on}
-            disabled={saving}
-            onClick={() => void toggle()}
-          />
-        </div>
-        {on ? (
-          <div className="detail-row">
-            <span>用量阈值</span>
-            <div className="threshold">
-              <input
-                type="range"
-                min="50"
-                max="100"
-                step="5"
-                aria-label="告警阈值"
-                disabled={saving}
-                value={threshold}
-                onChange={(event) => setDraft(Number(event.target.value))}
-                onPointerUp={commitThreshold}
-                onKeyUp={commitThreshold}
-                onBlur={commitThreshold}
-              />
-              <span className="num">{threshold}%</span>
-            </div>
-          </div>
-        ) : null}
-        {on && auth === 'denied' ? <p className="detail-note" role="note">请在系统设置的「通知」中允许 TokenMeter 发送通知。</p> : null}
-        {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
-      </section>
+  return <section className="tm-panel" aria-label={t('quotaNotifications')}>
+    <h2>{t('quotaNotifications')}</h2>
+    <div className="detail-row">
+      <div><span>{t('quotaNotificationsSwitch')}</span><p className="detail-note">{t('quotaNotificationsHelp')}</p></div>
+      <Switch checked={on} disabled={saving} aria-label={t('quotaNotificationsSwitch')} onCheckedChange={(next) => void toggle(next)} />
     </div>
-  );
+    {on && <div className="detail-row">
+      <span>{t('usageThreshold')}</span>
+      <div className="tm-inline">
+        <Slider.Root className="tm-slider" min={50} max={100} step={5} disabled={saving}
+          value={[threshold]} onValueChange={([value]) => setDraft(value)} onValueCommit={([value]) => {
+            void save({ quotaUsedThresholdPercent: value }).then((ok) => { if (ok) setDraft(null); });
+          }}><Slider.Track className="tm-slider-track"><Slider.Range /></Slider.Track>
+          <Slider.Thumb aria-label={t('usageThreshold')} className="tm-slider-thumb" />
+        </Slider.Root>
+        <span>{percent(threshold / 100)}</span>
+      </div>
+    </div>}
+    <div className="detail-row"><span>{t('notificationPermission')}</span>
+      <span className="tm-badge" data-tone={auth === 'authorized' ? 'ok' : 'muted'}>
+        {t(auth === 'authorized' ? 'permissionGranted' : auth === 'denied' ? 'permissionDenied' : 'permissionPending')}
+      </span>
+      {auth !== 'authorized' && auth !== 'denied' && <Button variant="outline" size="sm" onClick={requestPermission}>{t('enableNotifications')}</Button>}
+    </div>
+    {auth === 'denied' && <p className="detail-note" role="note">{t('notificationSettingsHelp')}</p>}
+    {saveError && <p className="tm-warn" role="status">{t('saveFailed')}</p>}
+  </section>;
 }
 
 function DatabaseSettings({ status, indexError, refresh, progress, rebuilding, error, onRebuild }: {
@@ -474,6 +356,7 @@ function DatabaseSettings({ status, indexError, refresh, progress, rebuilding, e
   onRebuild: () => Promise<void>;
 }) {
   const settings = useSettings();
+  const { t, locale, duration, percent: formatPercent } = useI18n();
   const { save, saving, saveError } = useSettingsSave();
   const [confirm, setConfirm] = useState(false);
   const rebuildButton = useRef<HTMLButtonElement>(null);
@@ -483,94 +366,87 @@ function DatabaseSettings({ status, indexError, refresh, progress, rebuilding, e
 
   return (
     <div className="settings-stack">
-      <section className="qp-card" aria-label="数据库与扫描">
+      <section className="qp-card" aria-label={t('sessionDatabase')}>
         <div className="qp-card-head">
-          <h3>会话数据库</h3>
+          <h3>{t('sessionDatabase')}</h3>
         </div>
         <div className="detail-row">
           <div>
-            <span>会话扫描间隔</span>
-            <p className="detail-note">定期增量扫描已启用的本地 Agent 会话日志。</p>
+            <span>{t('scanFrequency')}</span>
+
           </div>
-          <div className="seg" role="group" aria-label="扫描间隔">
-            {SCAN_INTERVALS.map(({ seconds, label }) => (
-              <button
-                key={seconds}
-                type="button"
-                className={settings.autoRefreshSeconds === seconds ? 'on' : ''}
-                aria-pressed={settings.autoRefreshSeconds === seconds}
-                disabled={saving}
-                onClick={() => void save({ autoRefreshSeconds: seconds })}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Tabs.Root value={String(settings.autoRefreshSeconds)} onValueChange={(seconds) => {
+            if (!saving) void save({ autoRefreshSeconds: Number(seconds) });
+          }}>
+            <TabList label={t('scanFrequency')} options={SCAN_INTERVALS.map((seconds) => ({
+              value: String(seconds), label: seconds < 60
+                ? new Intl.NumberFormat(locale, { style: 'unit', unit: 'second' }).format(seconds)
+                : duration(seconds * 1000),
+            }))} />
+          </Tabs.Root>
         </div>
         <div className="detail-row">
           <div>
-            <span>本机数据库</span>
+            <span>{t('databaseLocal')}</span>
             <p className="detail-note source-path">~/.token-meter/tokenmeter.sqlite</p>
           </div>
-          {eventCount !== undefined ? <span className="entry-meta num">{formatCount(eventCount)} 条事件</span> : null}
+          {eventCount !== undefined ? <span className="entry-meta num">{t('indexedEvents', { count: eventCount })}</span> : null}
         </div>
-        {indexError ? <p className="status-error" role="status">索引状态读取失败：{indexError}</p> : null}
-        {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
+        {indexError ? <p className="status-error" role="status">{t('loadFailed')}</p> : null}
+        {saveError ? <p className="status-error" role="status">{t('saveFailed')}</p> : null}
       </section>
 
       {other.length > 0 ? (
-        <section className="qp-card" aria-label="其他扫描目录">
+        <section className="qp-card" aria-label={t('otherFolders')}>
           <div className="qp-card-head">
-            <h3>其他扫描目录</h3>
+            <h3>{t('otherFolders')}</h3>
           </div>
           <ScanSources roots={other} failures={status?.failedFiles ?? []} progress={progress} refresh={refresh} />
         </section>
       ) : null}
 
-      <section className="qp-card" aria-label="维护">
+      <section className="qp-card" aria-label={t('maintenance')}>
         <div className="qp-card-head">
-          <h3>维护</h3>
+          <h3>{t('maintenance')}</h3>
         </div>
         <div className="detail-row">
           <div>
-            <span>重建会话索引</span>
-            <p className="detail-note">清空现有索引并重新扫描已启用目录，不影响设置和原始日志。</p>
+            <span>{t('rebuildIndex')}</span>
+            <p className="detail-note">{t('rebuildNotice')}</p>
           </div>
-          <button
-            type="button"
-            className="btn danger"
+          <Button
+            variant="destructive"
             ref={rebuildButton}
             disabled={rebuilding}
             onClick={() => setConfirm(true)}
           >
-            {rebuilding ? '正在重建…' : '重建数据库…'}
-          </button>
+            {rebuilding ? t('rebuilding') : t('rebuildButton')}
+          </Button>
         </div>
         {rebuilding ? (
           <div className="database-progress" role="status">
-            <p className="detail-note">{progress?.currentRoot || '正在准备扫描'}{percent !== null ? ` · ${percent}%` : ''}</p>
-            <progress aria-label="重建进度" max={100} value={percent ?? undefined} />
+            <p className="detail-note">{progress?.currentRoot || t('loading')}{percent !== null ? ` · ${formatPercent(percent / 100)}` : ''}</p>
+            <progress aria-label={t('rebuildProgress')} max={100} value={percent ?? undefined} />
           </div>
         ) : null}
-        {error ? <p className="status-error" role="status">数据库重建失败：{error}</p> : null}
+        {error ? <p className="status-error" role="status">{t('loadFailed')}</p> : null}
       </section>
 
       <Dialog.Root open={confirm} onOpenChange={setConfirm}>
         {confirm ? (
-          <DetailDialog title="重建会话数据库" preventOutsideClose returnFocus={rebuildButton}>
-            <p className="detail-note">清空现有索引并扫描已启用的目录。所有设置和 Agent 原始日志会保留，重建期间统计可能不完整。</p>
+          <DetailDialog title={t('rebuildIndex')} preventOutsideClose returnFocus={rebuildButton}>
+            <p className="detail-note">{t('rebuildConfirmNotice')}</p>
             <div className="database-actions">
-              <button type="button" className="btn" onClick={() => setConfirm(false)}>取消</button>
-              <button
-                type="button"
-                className="btn danger"
+              <Button type="button" variant="outline" onClick={() => setConfirm(false)}>{t('cancel')}</Button>
+              <Button
+                variant="destructive"
                 onClick={() => {
                   setConfirm(false);
                   void onRebuild();
                 }}
               >
-                确认重建
-              </button>
+                {t('rebuildConfirm')}
+              </Button>
             </div>
           </DetailDialog>
         ) : null}

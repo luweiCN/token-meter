@@ -220,7 +220,7 @@ function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault,
                   value={row.value} onChange={(event) => patch(row.key, { value: event.target.value })} />
                 <small>{row.mode === 'share' ? '%' : 'M'}</small>
               </div>
-              <AnimatedMetric className="tm-token tm-mono" value={allocation?.tokens} format={i18n.compact} />
+              <AnimatedMetric className="tm-token tm-mono" value={allocation?.tokens} format={i18n.tokens} />
               <Button type="button" size="icon-xs" variant="ghost" aria-label={i18n.t('removeModel', { model: model?.label ?? row.modelId })}
                 onClick={() => setDraft((old) => old.filter((item) => item.key !== row.key))}><X /></Button>
               {allocation?.issue && <span className="tm-warn">{i18n.t(model?.unavailable === 'price' ? 'noPrice' :
@@ -250,16 +250,13 @@ function total(estimates: TokenPlanEstimate[], key: 'totalCostMicros' | 'totalTo
 
 function PlanResult({ estimates }: { estimates: TokenPlanEstimate[] }) {
   const i18n = useI18n();
-  const dollars = new Intl.NumberFormat(i18n.locale, {
-    style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 4,
-  });
-  const price = (value?: number) => value === undefined ? i18n.t('dash') : dollars.format(value);
+  const price = (value?: number) => value === undefined ? i18n.t('dash') : i18n.usd(value, 4);
   const list = estimates.flatMap((item) => item.allocations);
   return <section className="tm-panel tm-plan-result">
     <h3>{i18n.t('planResult')}</h3>
     <div className="tm-result-hero">
       <span className="tm-muted">{i18n.t('estimatedAvailable')}</span>
-      <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={total(estimates, 'totalTokens')} format={i18n.compact} />
+      <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={total(estimates, 'totalTokens')} format={i18n.tokens} />
       <span className="tm-cost">{i18n.t('estimatePrice')} <AnimatedMetric value={total(estimates, 'totalCostMicros')}
         format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} /></span>
     </div>

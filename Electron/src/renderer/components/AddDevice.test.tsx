@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { AddDevice } from './AddDevice.js';
 import type { PairEvent, PairingAPI, TrustedDevice } from '../../shared/pairing.js';
+beforeEach(() => { vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN'); });
+
 
 const link = 'tokenmeter://pair/7K3MQ9#v1.ABCDEFGHIJKLMNOPQRSTUVWXYZ123456';
 const code = '7K3M-Q9TX-5V2R';
 const peer = { id: 'b'.repeat(64), name: 'openclaw', role: 'peer' as const };
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); cleanup(); vi.unstubAllGlobals(); });
 
-function fixture(invitation: string | null = null) {
+function fixture(invitation: string | null = null, manage?: { id?: string }) {
   let notify: (id: string, state: PairEvent) => void = () => {};
   const api = {
     start: vi.fn<PairingAPI['start']>().mockResolvedValue(), decide: vi.fn().mockResolvedValue(undefined), cancel: vi.fn().mockResolvedValue(undefined),
@@ -20,7 +22,7 @@ function fixture(invitation: string | null = null) {
   } satisfies PairingAPI;
   vi.stubGlobal('tokenMeter', { pairing: api });
   const onPaired = vi.fn();
-  const view = render(<AddDevice invitation={invitation} onPaired={onPaired} />);
+  const view = render(<AddDevice invitation={invitation} manage={manage} onPaired={onPaired} />);
   const update = (event: PairEvent) => act(() => notify(api.start.mock.calls[0][0], event));
   return { api, update, onPaired, view };
 }
@@ -28,8 +30,10 @@ function fixture(invitation: string | null = null) {
 it('creates a read-only invitation, copies the pairing code on request and confirms the displayed code', async () => {
   const { api, update, onPaired } = fixture();
   fireEvent.click(screen.getByRole('button', { name: '添加设备' }));
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  HTMLElement.prototype.hasPointerCapture = vi.fn().mockReturnValue(false);
   const user = userEvent.setup();
-  const permission = screen.getByRole('button', { name: '另一台设备的权限' });
+  const permission = screen.getByRole('combobox', { name: '另一台设备的权限' });
   await user.click(permission);
   await user.keyboard('{Escape}');
   expect(screen.getByRole('dialog')).toBeTruthy();
@@ -62,8 +66,10 @@ it('prefills deep links, requires an explicit join, and cancels an in-flight joi
   const { api, update, view } = fixture(link);
   expect((await screen.findByLabelText('配对码') as HTMLInputElement).value).toBe(link);
   expect(api.start).not.toHaveBeenCalled();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  HTMLElement.prototype.hasPointerCapture = vi.fn().mockReturnValue(false);
   const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: '允许的连接方式' }));
+  await user.click(screen.getByRole('combobox', { name: '允许的连接方式' }));
   await user.click(screen.getByRole('option', { name: '仅查看对方用量' }));
   fireEvent.click(screen.getByRole('button', { name: '加入配对' }));
   expect(api.start).toHaveBeenCalledWith(expect.any(String), { mode: 'join', invitation: link, role: 'viewer' });
@@ -87,9 +93,9 @@ it('displays expiry and allows a fresh invitation', () => {
 });
 
 it('requires confirmation before revoking access for a viewer without consumption', async () => {
-  const { api } = fixture();
+  const { api, view, onPaired } = fixture();
   api.list.mockResolvedValue([{ ...peer, role: 'viewer' }]);
-  fireEvent.click(screen.getByRole('button', { name: '管理配对' }));
+  view.rerender(<AddDevice invitation={null} manage={{}} onPaired={onPaired} />);
   await screen.findByText('对方只读查看');
   fireEvent.click(screen.getByRole('button', { name: '解除与 openclaw 的配对' }));
   expect(api.remove).not.toHaveBeenCalled();

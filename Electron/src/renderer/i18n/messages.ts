@@ -1,4 +1,11 @@
+import { settingsMessages } from './settingsMessages.js';
+import { deviceMessages } from './deviceMessages.js';
+import { analyticsMessages } from './analyticsMessages.js';
+
 export const messages = {
+  ...analyticsMessages,
+  ...deviceMessages,
+  ...settingsMessages,
   overview: ['总览', 'Overview'],
   quotas: ['额度', 'Quotas'],
   analytics: ['用量分析', 'Analytics'],

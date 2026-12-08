@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { AppLanguage } from '../../shared/appLanguage.js';
+import { formatMoneyValue, formatTokens } from '../format.js';
 import { useSettings } from '../stores/settingsStore.js';
 import { messages, type MessageKey } from './messages.js';
 
@@ -18,11 +19,9 @@ type Params = Record<string, string | number>;
 
 export function createI18n(locale: Locale, currency: 'USD' | 'CNY' = 'USD', rate = 1) {
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
-  const compact = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
   const signed = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' });
   const fallback = messages.dash[locale === 'zh-CN' ? 0 : 1];
-  const moneyFormat = new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'narrowSymbol' });
   const relativeFormat = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   const date = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' });
   const dateTime = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -40,7 +39,8 @@ export function createI18n(locale: Locale, currency: 'USD' | 'CNY' = 'USD', rate
       });
     },
     n: number.format,
-    compact: compact.format,
+    tokens: formatTokens,
+    usd: (value: number, fractionDigits = 2) => formatMoneyValue(value, 'USD', locale, 2, fractionDigits),
     percent: percent.format,
     signedPercent: signed.format,
     date: (value: number | Date) => Number.isFinite(+value) ? date.format(value) : fallback,
@@ -63,7 +63,7 @@ export function createI18n(locale: Locale, currency: 'USD' | 'CNY' = 'USD', rate
     money(micros?: number) {
       if (micros === undefined || !Number.isFinite(micros)) return fallback;
       const value = micros * rate / 1_000_000;
-      return value > 0 && value < 0.01 ? '<' + moneyFormat.format(0.01) : moneyFormat.format(value);
+      return value > 0 && value < 0.01 ? '<' + formatMoneyValue(0.01, currency, locale) : formatMoneyValue(value, currency, locale);
     },
   };
 }

@@ -1,362 +1,112 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-
-import type { ProjectCard, ProjectDetail, SessionItem, SessionsFilter } from '../api.js';
-import { chartAnimationDelay } from '../charts/chartMotion.js';
-import { Pager, Select } from '../components/ui.js';
-import {
-  formatCredits, formatReportedTokens, formatUnknownCostNote,
-  formatUsdMicros
-} from '../format.js';
+import { ChevronLeft } from 'lucide-react';
+import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import { Button } from '../components/ui/button.js';
+import { Switch } from '../components/ui/switch.js';
+import { ControlTooltip } from '../components/ui/tooltip.js';
+import { UsageStack } from '../charts/UsageStack.js';
+import { useI18n } from '../i18n/index.js';
 import { providerLabel } from '../providers.js';
-import { SessionCell, SessionDetail } from './Sessions.js';
+import { useAnalyticsData, type AnalyticsScope } from './analyticsScope.js';
+import { projectGroups, type ProjectGroup } from './projectGroups.js';
+import { SessionList } from './Sessions.js';
 
-/// 项目页（OpenDesign 稿 view-projects / view-project-detail）：
-/// 卡片网格（名称 / 路径 / 近 14 天花费 spark 线 / 会话·token·花费）+ 排序与名称搜索，
-/// 点卡进详情（统计卡 + 14 天花费柱 + 模型/Agent 分布 + 全量会话表分页）。
-export function Projects({ headerActions }: { headerActions?: ReactNode } = {}) {
-  const [selected, setSelected] = useState<ProjectCard | null>(null);
-  if (selected) {
-    return <ProjectDetailView card={selected} onBack={() => setSelected(null)} />;
-  }
-  return <ProjectGrid onOpen={setSelected} headerActions={headerActions} />;
-}
-
-type ProjectSortKey = 'cost' | 'tokens' | 'sessions' | 'recent' | 'name';
-
-const PROJECT_SORTS: Array<{ value: ProjectSortKey; label: string }> = [
-  { value: 'cost', label: '按累计花费' },
-  { value: 'tokens', label: '按 Token' },
-  { value: 'sessions', label: '按会话数' },
-  { value: 'recent', label: '按最近活跃' },
-  { value: 'name', label: '按名称' }
-];
-
-function ProjectGrid({ onOpen, headerActions }: { onOpen: (card: ProjectCard) => void; headerActions?: ReactNode }) {
-  const [cards, setCards] = useState<ProjectCard[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [sortKey, setSortKey] = useState<ProjectSortKey>('cost');
-  const [search, setSearch] = useState('');
-
-  useEffect(() => {
-    void window.tokenMeter.projects.list()
-      .then(setCards)
-      .catch((error: unknown) => setLoadError(error instanceof Error ? error.message : '项目列表加载失败'));
-  }, []);
-
-  // 项目量级只有百级，排序/搜索在前端做，不打 IPC。
-  const shown = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    const kept = needle
-      ? (cards ?? []).filter((c) => c.displayName.toLowerCase().includes(needle) || c.pathLabel.toLowerCase().includes(needle))
-      : (cards ?? []);
-    const sorted = [...kept];
-    switch (sortKey) {
-      case 'tokens': sorted.sort((a, b) => b.tokensTotal - a.tokensTotal); break;
-      case 'sessions': sorted.sort((a, b) => b.sessionsCount - a.sessionsCount); break;
-      case 'recent': sorted.sort((a, b) => (b.lastActiveDate ?? '').localeCompare(a.lastActiveDate ?? '')); break;
-      case 'name': sorted.sort((a, b) => a.displayName.localeCompare(b.displayName)); break;
-      default: sorted.sort((a, b) => b.costUsdMicros - a.costUsdMicros);
-    }
-    return sorted;
-  }, [cards, search, sortKey]);
-
-  const sortLabel = PROJECT_SORTS.find((s) => s.value === sortKey)?.label ?? '';
-
-  return (
-    <section className="view">
-      <div className="vhead">
-        <h1>项目</h1>
-        {cards ? <span className="sub">{shown.length} 个项目 · {sortLabel}排序</span> : null}
-        <div className="spacer" />
-        {headerActions}
-      </div>
-
-      <div className="card sess-filter-card">
-        <div className="sess-filter">
-          <Select
-            ariaLabel="项目排序"
-            value={sortKey}
-            placeholder={null}
-            options={PROJECT_SORTS}
-            onChange={(next) => { if (next !== null) setSortKey(next); }}
-          />
-          <div className="grow" />
-          <div className="field">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <circle cx="5" cy="5" r="3.6" stroke="var(--muted)" strokeWidth="1.4" />
-              <path d="m8 8 2.6 2.6" stroke="var(--muted)" strokeWidth="1.4" strokeLinecap="round" />
-            </svg>
-            <input
-              type="search"
-              placeholder="搜索项目名称 / 路径"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-        </div>
-      </div>
-
-      {loadError ? <p className="status-error" role="status">项目列表加载失败：{loadError}</p> : null}
-      {cards === null && !loadError ? <p className="muted" role="status">正在加载项目…</p> : null}
-      {cards !== null && shown.length === 0 ? <p className="muted">没有匹配的项目。</p> : null}
-      <div className="proj-grid">
-        {shown.map((card) => {
-          const unknownNote = formatUnknownCostNote(card.costUnknownEvents);
-          return (
-            <button type="button" className="pcard" key={card.id} onClick={() => onOpen(card)}>
-              <div className="pc-nm">{card.displayName}</div>
-              <div className="pc-path" title={card.pathLabel}>{card.pathLabel}</div>
-              <Sparkline values={card.spark} />
-              <div className="pc-foot">
-                <span className="num">{card.sessionsCount.toLocaleString()} 会话</span>
-                <span className="num">
-                  {formatReportedTokens(card.tokensTotal, card.tokenUnreportedEvents)}
-                </span>
-                <span className="num" title={unknownNote ? `部分事件价格未知（${unknownNote}）` : undefined}>
-                  {formatUsdMicros(card.costUsdMicros)}{unknownNote ? '†' : ''}
-                </span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-/// 近 14 天花费的迷你面积折线（设计稿 .pc-spark）。数据量固定 14 点，纯 SVG。
-function Sparkline({ values }: { values: number[] }) {
-  const W = 200;
-  const H = 40;
-  const max = Math.max(1, ...values);
-  const step = values.length > 1 ? W / (values.length - 1) : W;
-  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(H - 3 - (v / max) * (H - 8)).toFixed(1)}`);
-  return (
-    <svg className="pc-spark chart-surface-in" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-label="近 14 天花费">
-      <polygon points={`0,${H} ${points.join(' ')} ${W},${H}`} fill="var(--accent)" opacity="0.12" />
-      <polyline points={points.join(' ')} fill="none" stroke="var(--accent)" strokeWidth="1.5" />
-    </svg>
-  );
-}
-
-const SESSION_PAGE_SIZE = 20;
-
-function ProjectDetailView({ card, onBack }: { card: ProjectCard; onBack: () => void }) {
-  const [detail, setDetail] = useState<ProjectDetail | null>(null);
-  // 会话表点行下钻到会话详情（与会话页同一组件），返回键回到本项目。
-  const [session, setSession] = useState<SessionItem | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void window.tokenMeter.projects.detail(card.id)
-      .then((d) => { if (!cancelled && d) setDetail(d); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [card.id]);
-
-  const unknownNote = formatUnknownCostNote(detail?.costUnknownEvents ?? card.costUnknownEvents);
-  const maxDaily = Math.max(1, ...(detail?.dailyCost ?? []).map((d) => d.costUsdMicros));
-  const maxModelTokens = Math.max(1, ...(detail?.models ?? []).map((m) => m.tokens));
-  const maxAgentTokens = Math.max(1, ...(detail?.agents ?? []).map((a) => a.tokens));
-
-  if (session) {
-    return <SessionDetail session={session} onBack={() => setSession(null)} />;
-  }
-
-  return (
-    <section className="view">
-      <div className="vhead">
-        <button className="backbtn" type="button" onClick={onBack}>← 项目</button>
-        <h1>{card.displayName}</h1>
-        <span className="sub num">{card.pathLabel}</span>
-      </div>
-
-      <div className="stats">
-        <div className="stat">
-          <div className="lb">会话总数</div>
-          <div className="v num">{(detail?.sessionsCount ?? card.sessionsCount).toLocaleString()}</div>
-          <div className="sb">全部历史 · 仅主会话</div>
-        </div>
-        <div className="stat" data-kind={unknownNote ? 'unknown' : undefined}>
-          <div className="lb">累计成本</div>
-          <div className="v num">{formatUsdMicros(detail?.costUsdMicros ?? card.costUsdMicros)}</div>
-          <div className="sb">{unknownNote ? `部分价格未知（${unknownNote}）` : '全部历史'}</div>
-        </div>
-        <div className="stat">
-          <div className="lb">Token</div>
-          <div className="v num">
-            {formatReportedTokens(
-              detail?.tokensTotal ?? card.tokensTotal,
-              detail?.tokenUnreportedEvents ?? card.tokenUnreportedEvents
-            )}
-          </div>
-          <div className="sb">全部历史</div>
-        </div>
-        <div className="stat">
-          <div className="lb">活跃天数</div>
-          <div className="v num">{(detail?.activeDays ?? 0).toLocaleString()}</div>
-          <div className="sb">
-            {detail?.lastActiveDate ? `最近活跃 ${detail.lastActiveDate}` : '—'}
-          </div>
-        </div>
-      </div>
-
-      <div className="card proj-spend-card">
-        <div className="chead"><div><h2>近 14 天花费</h2><div className="desc">USD · 不含价格未知事件</div></div></div>
-        <div className="proj-days">
-          {(detail?.dailyCost ?? []).map((d, index) => (
-            <div className="proj-day" key={d.date} title={`${d.date} · ${formatUsdMicros(d.costUsdMicros)}`}>
-              <div className="proj-day-bar">
-                <i
-                  className="chart-bar-y-in"
-                  style={{
-                    height: `${Math.round((d.costUsdMicros / maxDaily) * 100)}%`,
-                    animationDelay: chartAnimationDelay(index)
-                  }}
-                />
-              </div>
-              <span className="proj-day-lb num">{Number(d.date.slice(8, 10))}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="detail-grid">
-        <div className="card">
-          <div className="chead"><div><h2>模型分布</h2><div className="desc">按 token 计 · Top 8</div></div></div>
-          {(detail?.models ?? []).length === 0 ? <p className="muted">暂无数据。</p> : (
-            <div>
-              {detail!.models.map((m, index) => (
-                <div className="mbar dist-row" key={m.model}>
-                  <span className="mname dist-name" title={m.model}>{m.model}</span>
-                  <div className="bar">
-                    <i
-                      className="chart-bar-x-in"
-                      style={{
-                        width: `${Math.round((m.tokens / maxModelTokens) * 100)}%`,
-                        animationDelay: chartAnimationDelay(index)
-                      }}
-                    />
-                  </div>
-                  <span className="num">
-                    {formatReportedTokens(m.tokens, m.tokenUnreportedEvents)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="card">
-          <div className="chead"><div><h2>Coding Agent 分布</h2><div className="desc">按 token 计</div></div></div>
-          {(detail?.agents ?? []).length === 0 ? <p className="muted">暂无数据。</p> : (
-            <div>
-              {detail!.agents.map((a, index) => (
-                <div className="mbar dist-row" key={a.providerId}>
-                  <span className="mname dist-name">{providerLabel(a.providerId)}</span>
-                  <div className="bar">
-                    <i
-                      className="chart-bar-x-in"
-                      style={{
-                        width: `${Math.round((a.tokens / maxAgentTokens) * 100)}%`,
-                        animationDelay: chartAnimationDelay(index)
-                      }}
-                    />
-                  </div>
-                  <span className="num">
-                    {formatReportedTokens(a.tokens, a.tokenUnreportedEvents)}
-                    {a.creditEvents > 0 ? ` · ${formatCredits(a.creditsPicos)}` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <ProjectSessions projectId={card.id} onOpen={setSession} />
-    </section>
-  );
-}
-
-/// 项目详情的会话表：全量 + 分页 + Token/成本/开始 排序（服务端分页，与会话页
-/// 同一查询）。点行打开会话详情——与会话页同一交互，不放多余按钮。
-function ProjectSessions({ projectId, onOpen }: { projectId: number; onOpen: (session: SessionItem) => void }) {
-  const [page, setPage] = useState(1);
-  const [sortBy, setSortBy] = useState<NonNullable<SessionsFilter['sortBy']>>('start');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-  const [items, setItems] = useState<SessionItem[]>([]);
-  const [total, setTotal] = useState(0);
-
-  const load = useCallback(async () => {
-    try {
-      const result = await window.tokenMeter.sessions.query({
-        projectIds: [projectId],
-        limit: SESSION_PAGE_SIZE,
-        offset: (page - 1) * SESSION_PAGE_SIZE,
-        sortBy,
-        sortDir
-      });
-      setItems(result.items);
-      setTotal(result.total);
-    } catch {
-      /* 加载失败时保留上一页数据 */
-    }
-  }, [projectId, page, sortBy, sortDir]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [sortBy, sortDir]);
-
-  const onSort = (key: NonNullable<SessionsFilter['sortBy']>) => {
-    if (key === sortBy) {
-      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortBy(key);
-      setSortDir('desc');
-    }
-  };
-  const sortClass = (key: NonNullable<SessionsFilter['sortBy']>) => `r sort${sortBy === key ? ` ${sortDir}` : ''}`;
-  const pageCount = Math.max(1, Math.ceil(total / SESSION_PAGE_SIZE));
-
-  return (
-    <div className="card sess-agents-card">
-      <div className="chead"><div><h2>会话</h2><div className="desc">{total.toLocaleString()} 条</div></div></div>
-      {items.length === 0 ? <p className="muted">该项目还没有会话。</p> : (
-        <div className="hscroll">
-          <table className="sess-table">
-            <thead>
-              <tr>
-                <th>会话</th><th>模型</th>
-                <th className={sortClass('tokens')} onClick={() => onSort('tokens')}>Token</th>
-                <th className="r">Credits</th>
-                <th className={sortClass('cost')} onClick={() => onSort('cost')}>成本</th>
-                <th className={sortClass('start')} onClick={() => onSort('start')}>开始</th>
-                <th className="r">子代理</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((s) => (
-                <tr key={`${s.sourceKind}:${s.sessionKey}`} className="sess-row" onClick={() => onOpen(s)}>
-                  <td><SessionCell session={s} /></td>
-                  <td><span className="mname">{s.modelName ?? '—'}</span></td>
-                  <td className="r num">
-                    {formatReportedTokens(s.tokensTotal, s.tokenUnreportedEvents)}
-                  </td>
-                  <td className="r num">{s.creditEvents > 0 ? formatCredits(s.creditsPicos) : '—'}</td>
-                  <td className="r num">{formatUsdMicros(s.costUsdMicros)}</td>
-                  <td className="r num">{new Date(s.firstEventEpochMs).toLocaleDateString()}</td>
-                  <td className="r num">{s.subagentCount}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <Pager page={page} pageCount={pageCount} onPage={setPage} />
+export function Projects({ context }: { context: AnalyticsScope }) {
+  const i18n = useI18n();
+  const { t, tokens, money, n } = i18n;
+  const { filter, scope, multi, revision } = context;
+  const [merge, setMerge] = useState(true);
+  const [selected, setSelected] = useState<ProjectGroup>();
+  const [sort, setSort] = useState<'tokensTotal' | 'costUsdMicros' | 'sessionsCount'>('tokensTotal');
+  const supported = scope === 'local' || scope === 'all';
+  const filtersWithoutSearch = useMemo(() => ({ ...filter, search: undefined }), [filter]);
+  const query = useCallback(() => supported ? window.tokenMeter.projects.list(filtersWithoutSearch) : Promise.resolve([]), [filtersWithoutSearch, supported]);
+  const { value, failed } = useAnalyticsData(query, revision);
+  const search = filter.search?.toLowerCase();
+  const groups = projectGroups(value ?? [], merge).filter((row) => !search ||
+    (row.pathLabel + ' ' + row.displayName).toLowerCase().includes(search) ||
+    value?.some((project) => row.members.includes(project.id) &&
+      (project.pathLabel + ' ' + project.displayName).toLowerCase().includes(search)))
+    .sort((a, b) => b[sort] - a[sort]);
+  if (selected && supported) return <ProjectDetails item={selected} context={context} onBack={() => setSelected(undefined)} />;
+  return <section className="tm-panel">
+    <div className="tm-section-head"><h2>{t('projects')}</h2>
+      {multi && <span className="tm-badge">{t('localOnly')}</span>}
+      <div className="tm-spacer" />
+      <label className="tm-inline"><Switch checked={merge} onCheckedChange={setMerge} />{t('groupWorktrees')}</label>
     </div>
-  );
+    {failed && <p role="status" className="tm-state tm-warn">{t('loadFailed')}</p>}
+    {!failed && groups.length === 0 && <p className="tm-state">{!value ? t('loading') : t('noProjects')}</p>}
+    {!!groups.length && <div className="tm-table-frame tm-analysis-table">
+      <table>
+        <thead><tr>
+          <th>{t('projectLabel')}</th><th>{t('recentTrend')}</th>
+          {([{ sort: 'sessionsCount', label: 'sessions' }, { sort: 'tokensTotal', label: 'tokens' }, { sort: 'costUsdMicros', label: 'spend' }] as const)
+            .map((item) => <th key={item.sort}><Button size="sm" variant="ghost" aria-pressed={sort === item.sort}
+              onClick={() => setSort(item.sort)}>{t(item.label)}</Button></th>)}
+        </tr></thead>
+        <tbody>{groups.map((item) => <tr key={item.id}>
+          <td><button type="button" className="tm-table-title" title={item.displayName} onClick={() => setSelected(item)}>{item.displayName}</button>
+            <span className="tm-table-caption truncate" title={item.pathLabel}>{item.pathLabel}</span>
+            {!!item.worktrees && <span className="tm-badge">{t('worktreesMerged', { count: item.worktrees })}</span>}
+          </td>
+          <td><Sparkline values={item.spark} /></td>
+          <td>{n(item.sessionsCount)}</td>
+          <td title={item.tokenUnreportedEvents ? t('unknownTokens', { count: item.tokenUnreportedEvents }) : undefined}>
+            {item.tokensTotal || !item.tokenUnreportedEvents ? tokens(item.tokensTotal) : t('dash')}{item.tokenUnreportedEvents ? ' †' : ''}</td>
+          <td title={item.costUnknownEvents ? t('unknownPrice', { count: item.costUnknownEvents }) : undefined}>
+            {item.costUsdMicros || !item.costUnknownEvents ? money(item.costUsdMicros) : t('dash')}{item.costUnknownEvents ? ' †' : ''}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+  </section>;
+}
+
+function Sparkline({ values }: { values: number[] }) {
+  const { t, money } = useI18n();
+  const max = Math.max(1, ...values);
+  return <span className="tm-sparkline" aria-label={t('recentTrend')}>
+    {values.map((value, index) => <ControlTooltip key={index} label={money(value)} side="top">
+      <i style={{ height: Math.max(6, Math.round(value / max * 100)) + '%', '--bar-stagger': index * 5 + 'ms' } as CSSProperties} />
+    </ControlTooltip>)}
+  </span>;
+}
+
+function ProjectDetails({ item, context, onBack }: { item: ProjectGroup; context: AnalyticsScope; onBack: () => void }) {
+  const { t, n, money, tokens } = useI18n();
+  const { filter, revision } = context;
+  const scope = useMemo(() => ({ ...filter, search: undefined }), [filter]);
+  const load = useCallback(() => window.tokenMeter.projects.detail(item.id, scope, item.members), [item, scope]);
+  const { value, failed } = useAnalyticsData(load, revision);
+  return <div className="tm-analysis-pane">
+    <div className="tm-inline">
+      <Button variant="ghost" size="sm" onClick={onBack}><ChevronLeft />{t('earlier')}</Button>
+      <h2 className="truncate" title={item.pathLabel}>{item.displayName}</h2>
+      {!!item.worktrees && <span className="tm-badge">{t('worktreesMerged', { count: item.worktrees })}</span>}
+    </div>
+    {failed && <p role="status" className="tm-warn">{t('loadFailed')}</p>}
+    {value && <>
+      <div className="tm-analysis-kpis">
+        <section className="tm-panel"><small>{t('tokens')}</small><strong>{value.tokensTotal || !value.tokenUnreportedEvents ? tokens(value.tokensTotal) : t('dash')}</strong>
+          {!!value.tokenUnreportedEvents && <small className="tm-warn">{t('unknownTokens', { count: value.tokenUnreportedEvents })}</small>}</section>
+        <section className="tm-panel"><small>{t('spend')}</small><strong>{value.costUsdMicros || !value.costUnknownEvents ? money(value.costUsdMicros) : t('dash')}</strong>
+          {!!value.costUnknownEvents && <small className="tm-warn">{t('unknownPrice', { count: value.costUnknownEvents })}</small>}</section>
+        <section className="tm-panel"><small>{t('sessions')}</small><strong>{n(value.sessionsCount)}</strong></section>
+        <section className="tm-panel"><small>{t('activeDays')}</small><strong>{n(value.activeDays)}</strong></section>
+      </div>
+      <section className="tm-panel"><h2>{t('recentTrend')}</h2>
+        <UsageStack label={t('recentTrend')} buckets={value.dailyCost.map(({ date }) => date)}
+          rows={value.dailyCost.map(({ date, costUsdMicros }) => ({ bucket: date, series: 'cost', value: costUsdMicros }))}
+          series={[{ id: 'cost', label: t('spend'), color: 'var(--accent)' }]} format={money} />
+      </section>
+      <div className="tm-analysis-ranks">
+        <section className="tm-panel"><h2>{t('models')}</h2>{value.models.map(({ model, tokens: total, tokenUnreportedEvents }) =>
+          <div className="tm-rank-row" key={model}><span className="truncate" title={model}>{model}</span>
+            <strong>{total || !tokenUnreportedEvents ? tokens(total) : t('dash')}{tokenUnreportedEvents ? ' †' : ''}</strong></div>)}</section>
+        <section className="tm-panel"><h2>Agent</h2>{value.agents.map(({ providerId, tokens: total, tokenUnreportedEvents }) =>
+          <div className="tm-rank-row" key={providerId}><span>{providerLabel(providerId)}</span>
+            <strong>{total || !tokenUnreportedEvents ? tokens(total) : t('dash')}{tokenUnreportedEvents ? ' †' : ''}</strong></div>)}</section>
+      </div>
+    </>}
+    <SessionList context={{ ...context, filter: scope }} projectIds={item.members} />
+  </div>;
 }

@@ -118,7 +118,7 @@ export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpe
             {summary.cacheHit !== undefined && <span>{i18n.t('cacheHit')} {i18n.percent(summary.cacheHit)}</span>}
           </div>
           <div className="tm-inline">
-            <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={summary.today?.tokens} format={i18n.compact} />
+            <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={summary.today?.tokens} format={(value) => i18n.tokens(value, true)} />
             {summary.today && summary.yesterday !== undefined && summary.yesterday > 0 && !summary.today.unknownTokens &&
               <span className="tm-badge" data-tone={summary.today.tokens >= summary.yesterday ? 'ok' : 'muted'}>
                 {i18n.t(summary.sameTime ? 'yesterdaySameTime' : 'yesterdayComparison', {
@@ -174,7 +174,7 @@ function SummaryTile({ title, amount }: { title: string; amount?: UsageAmount })
   const i18n = useI18n();
   return <div className="tm-panel tm-summary">
     <h2>{title}</h2>
-    <AnimatedMetric value={amount?.tokens} className="tm-summary-number tm-mono" format={i18n.compact} />
+    <AnimatedMetric value={amount?.tokens} className="tm-summary-number tm-mono" format={i18n.tokens} />
     <Spend amount={amount} />
   </div>;
 }
@@ -207,7 +207,7 @@ function LiveStrip({ sessions, todayCount, multi, now, onOpenSessions }: {
       {multi && <span className="tm-badge">{i18n.t('localOnly')}</span>}
       {last && <span className="tm-muted truncate" title={last.projectName}>
         {i18n.t('lastActivity')} · {last.projectName || i18n.t('unknownProject')} · {i18n.relative(-last.msSinceLastEvent)}
-        {' · '}{i18n.compact(last.tokensTotal)} {i18n.t('tokens')}
+        {' · '}{i18n.tokens(last.tokensTotal)} {i18n.t('tokens')}
       </span>}
       <div className="grow" />
       <SectionLink onClick={onOpenSessions}>{todayCount === undefined ? i18n.t('allSessions') :
@@ -238,7 +238,7 @@ function LiveStrip({ sessions, todayCount, multi, now, onOpenSessions }: {
           <h3 className="truncate" title={name}>{name}</h3>
           <div className="tm-muted tm-mono truncate" title={agent}>{agent}</div>
           <div className="tm-session-metrics tm-mono">
-            <span>{session.sessionId ? i18n.compact(session.tokensTotal) : i18n.t('dash')}</span>
+            <span>{session.sessionId ? i18n.tokens(session.tokensTotal) : i18n.t('dash')}</span>
             {session.sessionId > 0 && <>
               <span>{session.costUsdMicros || !session.costUnknownEvents ? i18n.t('estimate', { amount: i18n.money(session.costUsdMicros) }) : i18n.t('dash')}</span>
               <span>{i18n.duration(now - session.firstEventEpochMs)}</span>
@@ -255,7 +255,7 @@ function LiveStrip({ sessions, todayCount, multi, now, onOpenSessions }: {
         <thead><tr><th>{i18n.t('model')}</th><th>{i18n.t('tokens')}</th><th>{i18n.t('apiEquivalent')}</th></tr></thead>
         <tbody>{detail.rows.map((row, index) => <tr key={index}>
           <td title={row.label}>{row.model ?? row.label}</td>
-          <td>{i18n.compact(row.tokens)}{row.tokenUnreportedEvents ? ' †' : ''}</td>
+          <td>{i18n.tokens(row.tokens)}{row.tokenUnreportedEvents ? ' †' : ''}</td>
           <td>{row.costUsdMicros > 0 ? i18n.money(row.costUsdMicros) : i18n.t('dash')}</td>
         </tr>)}</tbody>
       </table></div> : <p>{i18n.t(detail?.failed ? 'loadFailed' : detail?.rows ? 'noSubagents' : 'loading')}</p>}
@@ -270,7 +270,7 @@ function UsagePulse({ days, onOpenAnalytics }: { days: UsageSummary['days']; onO
     : amount && (amount.cost > 0 || amount.unknownCost === 0) ? amount.cost : undefined);
   const peak = Math.max(0, ...values.map((value) => value ?? 0));
   const peakIndex = values.findIndex((item) => item === peak);
-  const format = metric === 'tokens' ? i18n.compact : i18n.money;
+  const format = metric === 'tokens' ? (value: number) => i18n.tokens(value, true) : i18n.money;
 
   return <Tabs.Root value={metric} onValueChange={setMetric} className="tm-panel tm-pulse">
     <div className="tm-section-head">

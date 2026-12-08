@@ -74,7 +74,6 @@ function makePlot(basis: QuotaWindowBasis) {
 
 export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
   const i18n = useI18n();
-  const usd = new Intl.NumberFormat(i18n.locale, { style: 'currency', currency: 'USD' });
   const label = (index: number) => index === 0 ? i18n.t('currentWindow')
     : index === 1 ? i18n.t('previousWindow') : i18n.t('earlierWindow', { count: index });
   const { lines, costTicks, y } = useMemo(() => makePlot(basis), [basis]);
@@ -129,7 +128,7 @@ export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
       </div>
       <div className="quota-basis-plot">
         <div className="quota-basis-ticks" aria-hidden="true">
-          {costTicks.map(value => <span key={value} style={{ top: `${y(value)}px` }}>{usd.format(value)}</span>)}
+          {costTicks.map(value => <span key={value} style={{ top: `${y(value)}px` }}>{i18n.usd(value)}</span>)}
         </div>
         <div>
           <div className="quota-basis-canvas" tabIndex={0} role="group" aria-label={i18n.t('trendKeyboard')}
@@ -157,10 +156,10 @@ export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
               <div className="tip quota-basis-reading" role="tooltip" data-side={selected < 50 ? 'end' : 'start'}>
                 {readings.map(({ key, label, segment }) => (
                   <div className="quota-basis-tooltip-entry" data-cycle={key} key={key}>
-                    <div className="row"><span><i />{label}</span><strong>{usd.format(segment.costMicros / 1_000_000)}</strong></div>
+                    <div className="row"><span><i />{label}</span><strong>{i18n.usd(segment.costMicros / 1_000_000)}</strong></div>
                     <div className="row">
                       <span>{i18n.percent(segment.from / 100)}–{i18n.percent(segment.to / 100)}</span>
-                      {segment.tokens !== undefined ? <span>{i18n.compact(segment.tokens)} {i18n.t('tokens')}</span> : null}
+                      {segment.tokens !== undefined ? <span>{i18n.tokens(segment.tokens)} {i18n.t('tokens')}</span> : null}
                     </div>
                   </div>
                 ))}

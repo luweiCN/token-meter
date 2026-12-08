@@ -387,7 +387,8 @@ describe('AppShell renderer routes', () => {
   beforeEach(() => {
     vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
     document.body.innerHTML = '<div id="root"></div>';
-    api = installTokenMeterApi();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  api = installTokenMeterApi();
     api.settings.get.mockResolvedValue(settingsSnapshot);
     api.settings.update.mockResolvedValue({ requestedVersion: 13, status: 'pending' });
     api.index.status.mockResolvedValue(indexStatusResult);
@@ -473,10 +474,10 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
     await user.click(await screen.findByRole('button', { name: '菜单栏外观' }));
-    const section = screen.getByRole('button', { name: '在菜单栏弹窗中显示峰谷时段' });
-    const badge = screen.getByRole('button', { name: '在顶部菜单栏显示峰/谷标识' });
-    expect(section.getAttribute('aria-pressed')).toBe('true');
-    expect(badge.getAttribute('aria-pressed')).toBe('true');
+    const section = screen.getByRole('switch', { name: '在菜单栏弹窗中显示峰谷时段' });
+    const badge = screen.getByRole('switch', { name: '在顶部菜单栏显示峰/谷标识' });
+    expect(section.getAttribute('aria-checked')).toBe('true');
+    expect(badge.getAttribute('aria-checked')).toBe('true');
 
     const version = settingsSnapshot.version + 1;
     api.settings.update.mockImplementationOnce(async () => {
@@ -490,8 +491,8 @@ describe('AppShell renderer routes', () => {
     await user.click(badge);
 
     expect(api.settings.update).toHaveBeenCalledWith({ menubarShowPeakBadge: false }, settingsSnapshot.version);
-    await waitFor(() => expect(badge.getAttribute('aria-pressed')).toBe('false'));
-    expect(section.getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(badge.getAttribute('aria-checked')).toBe('false'));
+    expect(section.getAttribute('aria-checked')).toBe('true');
   });
 
   it('shows a loading indicator beside the last scan time while a scan is active', async () => {
@@ -527,24 +528,24 @@ describe('AppShell renderer routes', () => {
     expectNoEnglishScaffold();
 
     await user.click(screen.getByRole('button', { name: '用量分析' }));
-    await user.click(screen.getByRole('tab', { name: '会话' }));
-    expect(screen.getByRole('heading', { level: 1, name: '会话' })).toBeTruthy();
-    expect(await screen.findByText('全部项目')).toBeTruthy();
-    expect(screen.getByPlaceholderText('搜索会话标题 / 模型')).toBeTruthy();
+    await user.click(within(await screen.findByRole('tablist', { name: '用量分析' }, { timeout: 2500 })).getByRole('tab', { name: '会话' }));
+    expect(screen.getByRole('heading', { level: 2, name: '会话记录' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '筛选项目' })).toBeTruthy();
+    expect(screen.getByPlaceholderText('搜索用量…')).toBeTruthy();
     expectNoEnglishScaffold();
 
-    await user.click(screen.getByRole('tab', { name: '项目' }));
-    expect(screen.getByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
+    await user.click(within(await screen.findByRole('tablist', { name: '用量分析' }, { timeout: 2500 })).getByRole('tab', { name: '项目' }));
+    expect(screen.getByRole('heading', { level: 2, name: '项目' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '用量分析' }).getAttribute('aria-current')).toBe('page');
     // 项目卡：名称 + 脱敏路径 + 会话数。
     expect(await screen.findByText('token-meter')).toBeTruthy();
     expect(screen.getByText('~/code/ai/token-meter')).toBeTruthy();
-    expect(screen.getByText('42 会话')).toBeTruthy();
-    expect(document.querySelector('.pc-spark')?.classList.contains('chart-surface-in')).toBe(true);
+    expect(screen.getByRole('cell', { name: '42' })).toBeTruthy();
+    expect(!!document.querySelector('.tm-sparkline i[style*=stagger]')).toBe(true);
     expectNoEnglishScaffold();
 
     await user.click(screen.getByRole('button', { name: '设置' }));
-    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: '设置' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Coding Agent' })).toBeTruthy();
     expectNoEnglishScaffold();
   });
@@ -571,14 +572,14 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
 
     await user.click(screen.getByRole('button', { name: '用量分析' }));
-    await user.click(screen.getByRole('tab', { name: '项目' }));
+    await user.click(within(await screen.findByRole('tablist', { name: '用量分析' }, { timeout: 2500 })).getByRole('tab', { name: '项目' }));
     await screen.findByText('token-meter');
-    expect(document.querySelector('.pc-spark')?.classList.contains('chart-surface-in')).toBe(true);
-    await user.click(document.querySelector('.pcard')!);
+    expect(!!document.querySelector('.tm-sparkline i[style*=stagger]')).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'token-meter' }));
 
-    await waitFor(() => expect(document.querySelectorAll('.proj-day-bar .chart-bar-y-in')).toHaveLength(2));
-    expect(document.querySelectorAll('.dist-row .chart-bar-x-in')).toHaveLength(2);
-    expect((document.querySelectorAll('.proj-day-bar .chart-bar-y-in')[1] as HTMLElement).style.animationDelay).toBe('8ms');
+    await waitFor(() => expect(document.querySelectorAll('.tm-usage-bar')).toHaveLength(2));
+    expect(screen.getByText('gpt-5')).toBeTruthy();
+    expect((document.querySelectorAll<HTMLElement>('.tm-usage-bar')[1]).style.getPropertyValue('--bar-stagger')).toBe('9ms');
   });
 
   it('keeps all directories and index errors with their owning agent', async () => {
@@ -597,7 +598,7 @@ describe('AppShell renderer routes', () => {
     const codex = await openAgent(user, 'Codex CLI');
     expect(await within(codex).findByText('~/.codex/records')).toBeTruthy();
     expect(within(codex).getByText('~/.codex/archived_sessions')).toBeTruthy();
-    expect(within(codex).getAllByText('38,455 条事件')).toHaveLength(2);
+    expect(within(codex).getAllByText('38,455 条已索引事件')).toHaveLength(2);
     expect(within(codex).queryByText('~/.local/share/opencode')).toBeNull();
 
     await user.click(screen.getByRole('button', { name: '选择 OpenCode' }));
@@ -615,11 +616,11 @@ describe('AppShell renderer routes', () => {
     });
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
-    await user.click(screen.getByRole('button', { name: '会话数据库' }));
-    expect(await screen.findByText('54,902 条事件')).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: '会话数据库' }));
+    expect(await screen.findByText('54,902 条已索引事件')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '重建数据库…' }));
-    const dialog = await screen.findByRole('dialog', { name: '重建会话数据库' });
-    expect(within(dialog).getByText(/所有设置和 Agent 原始日志会保留/)).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: '重建会话索引' });
+    expect(within(dialog).getByText(/设置和原始记录会保留/)).toBeTruthy();
     expect(api.index.startFullReindex).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: '确认重建' }));
     await waitFor(() => expect(api.index.startFullReindex).toHaveBeenCalledTimes(1));
@@ -634,8 +635,8 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
     const agent = await openAgent(user, 'OMP');
-    const toggle = within(agent).getByRole('button', { name: '计入用量统计' });
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    const toggle = within(agent).getByRole('switch', { name: '计入用量统计' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
 
     await user.click(toggle);
     await waitFor(() => {
@@ -647,8 +648,8 @@ describe('AppShell renderer routes', () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
-    await user.click(screen.getByRole('button', { name: '会话数据库' }));
-    await user.click(await screen.findByRole('button', { name: '30 秒' }));
+    await user.click(await screen.findByRole('button', { name: '会话数据库' }));
+    await user.click(await screen.findByRole('tab', { name: /30\s?秒/ }));
 
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ autoRefreshSeconds: 30 }, 12);
@@ -661,11 +662,10 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
     const agent = await openAgent(user, 'OMP');
-    await user.click(within(agent).getByRole('button', { name: '计入用量统计' }));
+    await user.click(within(agent).getByRole('switch', { name: '计入用量统计' }));
 
     const status = await within(agent).findByRole('status');
-    expect(status.textContent).toMatch(/设置保存失败/);
-    expect(status.textContent).toMatch(/stale version/);
+    expect(status.textContent).toMatch(/未能保存更改/);
     expectNoEnglishScaffold();
   });
 
@@ -690,10 +690,10 @@ describe('AppShell renderer routes', () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await openProvider(user, '智谱 GLM');
-    expect(screen.getByRole('heading', { level: 1, name: '设置' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: '设置' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    await user.click(await screen.findByRole('button', { name: '启用 智谱 GLM' }));
+    await user.click(await screen.findByRole('switch', { name: '启用 智谱 GLM' }));
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ providerEnabled: { zhipu: false } }, 12);
     });
@@ -706,9 +706,9 @@ describe('AppShell renderer routes', () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await openProvider(user, 'AGY');
-    const toggle = await screen.findByRole('button', { name: '启用 Antigravity' });
+    const toggle = await screen.findByRole('switch', { name: '启用 Antigravity' });
     expect((screen.getByRole('textbox', { name: 'Antigravity 显示名' }) as HTMLInputElement).value).toBe('AGY');
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
     await user.click(toggle);
     await waitFor(() => expect(api.settings.update).toHaveBeenCalledWith({ providerEnabled: { antigravity: true } }, 12));
   });
@@ -738,7 +738,7 @@ describe('AppShell renderer routes', () => {
     await user.click(screen.getByRole('button', { name: '设置' }));
     const agent = await openAgent(user, 'Codex CLI');
 
-    await user.click(await within(agent).findByRole('button', { name: 'Codex 目录启用开关' }));
+    await user.click(await within(agent).findByRole('switch', { name: 'Codex 目录启用开关' }));
     await waitFor(() => expect(api.index.setRootEnabled).toHaveBeenCalledWith(1, false));
     expect(api.index.status.mock.calls.length).toBeGreaterThan(2);
     expectNoEnglishScaffold();
@@ -748,8 +748,8 @@ describe('AppShell renderer routes', () => {
     const user = userEvent.setup();
     render(<AppShell />);
     await openProvider(user, 'Codex');
-    const toggle = await screen.findByRole('button', { name: '重置卡到期前自动使用' });
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    const toggle = await screen.findByRole('switch', { name: '重置卡到期前自动使用' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
     expect(api.settings.update).not.toHaveBeenCalled();
     await user.click(toggle);
     await waitFor(() => expect(api.settings.update).toHaveBeenCalledWith({ codexResetAutoRedeemEnabled: true }, 12));
@@ -770,7 +770,7 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
-    await user.click(screen.getByRole('button', { name: '主窗口' }));
+    await screen.findByRole('region', { name: '主窗口与语言' });
     await user.click(await screen.findByRole('button', { name: '跟随系统' }));
 
     expect(localStorage.getItem('tm-theme')).toBe('system');
@@ -783,8 +783,8 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
-    await user.click(screen.getByRole('button', { name: '额度通知' }));
-    await user.click(await screen.findByRole('button', { name: '额度告警开关' }));
+    await user.click(await screen.findByRole('button', { name: '额度通知' }));
+    await user.click(await screen.findByRole('switch', { name: '额度用量提醒' }));
 
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ quotaUsedThresholdPercent: 85 }, 12);
@@ -799,8 +799,8 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
-    await user.click(screen.getByRole('button', { name: '额度通知' }));
-    await user.click(await screen.findByRole('button', { name: '额度告警开关' }));
+    await user.click(await screen.findByRole('button', { name: '额度通知' }));
+    await user.click(await screen.findByRole('switch', { name: '额度用量提醒' }));
 
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ quotaUsedThresholdPercent: 0 }, 12);
@@ -817,9 +817,8 @@ describe('AppShell renderer routes', () => {
     await user.click(screen.getByRole('button', { name: '设置' }));
 
     await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toMatch(/设置加载失败/);
+      expect(screen.getByRole('status').textContent).toMatch(/暂时无法读取数据/);
     });
-    expect(screen.getByRole('status').textContent).toMatch(/SQLite unavailable/);
     expectNoEnglishScaffold();
   });
 
@@ -856,10 +855,11 @@ describe('AppShell renderer routes', () => {
     render(<AppShell />);
     await user.click(screen.getByRole('button', { name: '设置' }));
 
+    await user.click(await screen.findByRole('button', { name: '额度供应商' }));
     const devicesCard = await screen.findByRole('region', { name: '设备账号' });
     const input = within(devicesCard).getByRole('textbox', { name: 'Mac Studio 的登录账号' });
     await user.type(input, '家里');
-    await user.click(within(devicesCard).getByRole('button', { name: '保存' }));
+    await user.click(within(devicesCard).getByRole('button', { name: '保存变更' }));
 
     await waitFor(() => expect(savePreferencesMock).toHaveBeenCalledWith({
       deviceAccount: { provider: 'codex', device: 'dev-1', account: '家里' }
@@ -869,6 +869,26 @@ describe('AppShell renderer routes', () => {
 
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(refreshQuota).toHaveBeenCalledWith('codex'));
-    expect(await screen.findByText(/额度刷新失败：上游额度接口超时/)).toBeTruthy();
+    expect(await screen.findByText(/暂时无法读取数据/)).toBeTruthy();
   });
+
+  it('opens Window & Language, preserves six groups and applies the saved language across routes', async () => {
+    const user = userEvent.setup();
+    api.settings.update.mockImplementationOnce(async () => {
+      api.settings.get.mockResolvedValue({ ...settingsSnapshot, appLanguage: 'en', version: 13 });
+      return { status: 'applied', requestedVersion: 13 };
+    });
+    render(<AppShell />);
+    await user.click(screen.getByRole('button', { name: '设置' }));
+    const groups = await screen.findByRole('navigation', { name: '设置分类' });
+    expect(within(groups).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      '主窗口与语言', 'Coding Agent', '额度供应商', '菜单栏外观', '会话数据库', '额度通知',
+    ]);
+    expect(screen.getByRole('region', { name: '主窗口与语言' })).toBeTruthy();
+    await user.click(screen.getByRole('tab', { name: 'English' }));
+    expect(api.settings.update).toHaveBeenCalledWith({ appLanguage: 'en' }, 12);
+    expect(await screen.findByRole('heading', { name: 'Window & Language' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Analytics' })).toBeTruthy();
+  });
+
 });

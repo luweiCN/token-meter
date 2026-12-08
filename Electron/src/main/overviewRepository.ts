@@ -48,6 +48,7 @@ export interface ActivityRow {
 /// 主会话下钻浮窗里每个子代理一行。两种数据形态（Claude 的 sidechain 事件 / 其他三家的
 /// 独立子会话）都投影成这个统一结构，差异封装在 subagentBreakdown 内。
 export interface SubagentRow {
+  costUnknownEvents?: number;
   label: string;
   tokens: number;
   tokenUnreportedEvents: number;
@@ -143,6 +144,7 @@ export interface AgentTrendSeries {
 }
 
 export interface HeatmapDay {
+  cacheHit?: number | null;
   date: string;
   tokens: number;
   costUsdMicros: number;
@@ -153,6 +155,8 @@ export interface HeatmapDay {
 }
 
 export interface DayModelRow {
+  costUnknownEvents?: number;
+  cacheHit?: number | null;
   model: string;
   tokens: number;
   costUsdMicros: number;
@@ -162,6 +166,7 @@ export interface DayModelRow {
 }
 
 export interface DayProjectRow {
+  costUnknownEvents?: number;
   project: string;
   tokens: number;
   costUsdMicros: number;
@@ -522,6 +527,7 @@ export class OverviewRepository {
                     + e.tokens_cache_write_5m + e.tokens_cache_write_1h) AS tokens,
                 sum(CASE WHEN e.tokens_reported = 0 THEN 1 ELSE 0 END) AS tokenUnreportedEvents,
                 coalesce(sum(e.cost_usd_micros), 0) AS costUsdMicros,
+                sum(e.cost_source = 'unknown' AND (e.tokens_reported != 0 OR e.credits_picos IS NULL)) AS costUnknownEvents,
                 CAST(coalesce(sum(e.credits_picos), 0) AS TEXT) AS creditsPicos,
                 count(e.credits_picos) AS creditEvents,
                 max(e.observed_epoch_ms) - min(e.observed_epoch_ms) AS durationMs,
@@ -540,6 +546,7 @@ export class OverviewRepository {
               csr.tokens_total AS tokens,
               csr.token_unreported_events AS tokenUnreportedEvents,
               coalesce(csr.cost_usd_micros, 0) AS costUsdMicros,
+              coalesce(csr.cost_unknown_events, 0) AS costUnknownEvents,
               CAST(csr.credits_picos AS TEXT) AS creditsPicos,
               csr.credit_events AS creditEvents,
               csr.last_event_epoch_ms - csr.first_event_epoch_ms AS durationMs,
@@ -794,6 +801,8 @@ export class OverviewRepository {
                            + d.tokens_cache_write_5m + d.tokens_cache_write_1h), 0) AS tokens,
               coalesce(sum(d.cost_usd_micros), 0) AS costUsdMicros,
               sum(d.cost_unknown_events) AS costUnknownEvents,
+              1.0 * sum(d.tokens_cache_read) / nullif(sum(d.tokens_input + d.tokens_cache_read
+                         + d.tokens_cache_write_5m + d.tokens_cache_write_1h), 0) AS cacheHit,
               coalesce(max(s.sessions), 0) AS sessions,
               coalesce(sum(d.events_count), 0) AS events,
               coalesce(sum(d.token_unreported_events), 0) AS tokenUnreportedEvents
@@ -819,6 +828,9 @@ export class OverviewRepository {
                            + tokens_cache_write_5m + tokens_cache_write_1h), 0) AS tokens,
               coalesce(sum(cost_usd_micros), 0) AS costUsdMicros,
               coalesce(sum(sessions_count), 0) AS sessions,
+              coalesce(sum(cost_unknown_events), 0) AS costUnknownEvents,
+              1.0 * sum(tokens_cache_read) / nullif(sum(tokens_input + tokens_cache_read
+                         + tokens_cache_write_5m + tokens_cache_write_1h), 0) AS cacheHit,
               coalesce(sum(events_count), 0) AS events,
               coalesce(sum(token_unreported_events), 0) AS tokenUnreportedEvents
          FROM daily_rollup
@@ -837,6 +849,7 @@ export class OverviewRepository {
                            + d.tokens_cache_write_5m + d.tokens_cache_write_1h), 0) AS tokens,
               coalesce(sum(d.cost_usd_micros), 0) AS costUsdMicros,
               coalesce(sum(d.sessions_count), 0) AS sessions,
+              coalesce(sum(d.cost_unknown_events), 0) AS costUnknownEvents,
               coalesce(sum(d.events_count), 0) AS events,
               coalesce(sum(d.token_unreported_events), 0) AS tokenUnreportedEvents
          FROM daily_rollup d

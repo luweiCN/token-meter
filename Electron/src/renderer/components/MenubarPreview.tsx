@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n/index.js';
 import { Fragment } from 'react';
 
 import type { MenubarStyleId, MenubarUsageTail, MenubarWindowChoice, MenubarWindowOrder, PeakBadgeStyle } from '../api.js';
@@ -30,14 +31,15 @@ export interface MenubarPreviewState {
 
 /// 峰/谷标识的样式预览：演示固定用高峰档（黄色）。
 function PeakBadgePreview({ style }: { style: PeakBadgeStyle }) {
+  const { t } = useI18n();
   const dot = <span className="mbpeak-dot" />;
-  const word = <b className="mbpeak-word g-warn">峰</b>;
+  const word = <b className="mbpeak-word g-warn">{t('previewPeak')}</b>;
   switch (style) {
     case 'dotWord':
       return (
         <span className="mbcell">
           {dot}
-          <b className="nm">峰</b>
+          <b className="nm">{t('previewPeak')}</b>
         </span>
       );
     case 'dot':
@@ -47,7 +49,7 @@ function PeakBadgePreview({ style }: { style: PeakBadgeStyle }) {
     case 'pill':
       return (
         <span className="mbcell">
-          <b className="mbpeak-pill">峰</b>
+          <b className="mbpeak-pill">{t('previewPeak')}</b>
         </span>
       );
   }
@@ -72,7 +74,7 @@ interface DemoProvider {
 
 /// 演示数据（稿 data 口径）。
 export const PREVIEW_PROVIDERS: DemoProvider[] = [
-  { id: 'claude', short: 'CC', mono: 'C', w5: { p: 62, c: 'ok' }, w7: { p: 41, c: 'ok' }, w3: null, exampleBalance: 'US$18.50' },
+  { id: 'claude', short: 'CC', mono: 'C', w5: { p: 62, c: 'ok' }, w7: { p: 41, c: 'ok' }, w3: null, exampleBalance: '$18.50' },
   { id: 'codex', short: 'CX', mono: 'X', w5: { p: 34, c: 'warn' }, w7: { p: 18, c: 'warn' }, w3: null },
   { id: 'antigravity', short: 'AGY', mono: 'A', w5: { p: 84, c: 'ok' }, w7: { p: 66, c: 'ok' }, w3: null },
   { id: 'zhipu', short: '智谱', mono: '智', w5: { p: 8, c: 'bad' }, w7: { p: 55, c: 'ok' }, w3: null },
@@ -417,6 +419,7 @@ function CompactCell({ ctx, providers }: { ctx: CellContext; providers: DemoProv
 }
 
 export function MenubarPreviewBar({ mode, state }: { mode: 'dark' | 'light'; state: MenubarPreviewState }) {
+  const { t } = useI18n();
   const ctx: CellContext = { state, mode };
   const visible = PREVIEW_PROVIDERS.filter((d) => providerConfig(state, d.id)?.visible ?? true);
   const pinned = state.pinnedBalance;
@@ -453,8 +456,7 @@ export function MenubarPreviewBar({ mode, state }: { mode: 'dark' | 'light'; sta
       {empty ? (
         <span className="mbcell">
           <span className="pct" style={{ opacity: 0.5 }}>
-            全部隐藏
-          </span>
+            {t('previewAllHidden')}</span>
         </span>
       ) : null}
     </div>

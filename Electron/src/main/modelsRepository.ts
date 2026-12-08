@@ -1,12 +1,7 @@
 import type Database from 'better-sqlite3';
+import type { UsageFilter } from '../shared/usageFilter.js';
 
-export interface ModelsFilter {
-  /// 毫秒时间戳,闭区间。时间点精度是这个维度的存在理由:
-  /// 「额度刷新时刻 → 周期结束」的用量统计(用户场景),天粒度装不下。
-  fromEpochMs?: number;
-  toEpochMs?: number;
-  /// 模型名子串搜索(大小写不敏感)。
-  search?: string;
+export interface ModelsFilter extends UsageFilter {
   sortBy?: 'tokens' | 'cost' | 'events' | 'lastUsed';
   sortDir?: 'asc' | 'desc';
 }
@@ -27,6 +22,8 @@ export interface ModelItem {
   /// Credits 是供应商私有单位，必须逐 provider 展示，禁止跨供应商相加。
   credits: ModelCreditUsage[];
   firstUsedEpochMs: number;
+  cacheRead?: number;
+  cacheHit?: number;
   lastUsedEpochMs: number;
 }
 
@@ -66,8 +63,7 @@ export function dayBuckets(fromEpochMs: number, toEpochMs: number): string[] {
   const cursor = new Date(fromEpochMs);
   cursor.setHours(12, 0, 0, 0); // 正午推进，跨夏令时不会跳日
   const last = localDay(toEpochMs);
-  for (let i = 0; i < 1000; i += 1) {
-    const day = localDay(cursor.getTime());
+  for (let day = localDay(cursor.getTime()); day <= last; day = localDay(cursor.getTime())) {
     buckets.push(day);
     if (day === last) break;
     cursor.setDate(cursor.getDate() + 1);
@@ -91,6 +87,8 @@ const SORT_EXPR: Record<NonNullable<ModelsFilter['sortBy']>, string> = {
 };
 
 interface ModelRow {
+  cacheRead: number;
+  cacheHit: number | null;
   model: string;
   displayName: string;
   tokensTotal: number;
@@ -125,7 +123,8 @@ export class ModelsRepository {
     const parameters = [
       filter.fromEpochMs ?? null, filter.fromEpochMs ?? null,
       filter.toEpochMs ?? null, filter.toEpochMs ?? null,
-      filter.search ?? null, filter.search ?? null, filter.search ?? null
+      filter.search ?? null, filter.search ?? null, filter.search ?? null,
+      filter.providerId ?? null, filter.providerId ?? null,
     ];
     const searchClause = `(? IS NULL
       OR instr(lower(e.model_canonical), lower(?)) > 0
@@ -152,6 +151,9 @@ export class ModelsRepository {
               count(*) AS eventsCount,
               count(DISTINCT s.source_kind || ':' || coalesce(s.root_session_key, s.source_session_key)) AS sessionsCount,
               group_concat(DISTINCT coalesce(s.provider_id, s.source_kind)) AS agentsConcat,
+              sum(e.tokens_cache_read) AS cacheRead,
+              CAST(sum(e.tokens_cache_read) AS REAL) /
+                nullif(sum(e.tokens_input + e.tokens_cache_read + e.tokens_cache_write_5m + e.tokens_cache_write_1h), 0) AS cacheHit,
               min(e.observed_epoch_ms) AS firstUsedEpochMs,
               max(e.observed_epoch_ms) AS lastUsedEpochMs
          FROM usage_events e
@@ -163,6 +165,7 @@ export class ModelsRepository {
           AND (? IS NULL OR e.observed_epoch_ms >= ?)
           AND (? IS NULL OR e.observed_epoch_ms <= ?)
           AND ${searchClause}
+          AND (? IS NULL OR coalesce(s.provider_id, s.source_kind) = ?)
      GROUP BY e.model_canonical
      ORDER BY ${sortBy} ${sortDir}, model ASC`
     ).all(...parameters) as ModelRow[];
@@ -179,6 +182,7 @@ export class ModelsRepository {
           AND (? IS NULL OR e.observed_epoch_ms >= ?)
           AND (? IS NULL OR e.observed_epoch_ms <= ?)
           AND ${searchClause}
+          AND (? IS NULL OR coalesce(s.provider_id, s.source_kind) = ?)
      GROUP BY e.model_canonical, providerId
      ORDER BY e.model_canonical ASC, providerId ASC`
     ).all(...parameters) as ModelCreditRow[];
@@ -196,6 +200,8 @@ export class ModelsRepository {
     return {
       items: rows.map((row) => ({
         model: row.model,
+        cacheRead: row.cacheRead,
+        cacheHit: row.cacheHit ?? undefined,
         displayName: row.displayName,
         tokensTotal: row.tokensTotal,
         costUsdMicros: row.costUsdMicros,
@@ -214,18 +220,15 @@ export class ModelsRepository {
   /// 模型页直方图数据：跟随 query 同一套筛选（时间范围 + 模型名搜索），
   /// 本地日分桶。TopN/「其他」归并在前端做（与份额条共用同一份 Top6 名单）。
   trend(filter: ModelsFilter): ModelTrendResult {
-    const range = filter.fromEpochMs === undefined && filter.toEpochMs === undefined
-      ? defaultTrendRange()
-      : {
-          fromEpochMs: filter.fromEpochMs ?? defaultTrendRange().fromEpochMs,
-          toEpochMs: filter.toEpochMs ?? Date.now()
-        };
+    const defaults = defaultTrendRange();
+    const start = filter.fromEpochMs ?? (filter.allTime ? 0 : defaults.fromEpochMs);
+    const end = filter.toEpochMs ?? defaults.toEpochMs;
 
     const rows = this.db.prepare(
       `SELECT date(e.observed_epoch_ms / 1000, 'unixepoch', 'localtime') AS bucket,
               e.model_canonical AS model,
               coalesce(sum(e.tokens_total), 0) AS tokens
-         FROM usage_events e
+         FROM usage_events e JOIN agent_sessions s ON s.id = e.session_id
         WHERE e.model_canonical IS NOT NULL
           AND e.observed_epoch_ms >= ?
           AND e.observed_epoch_ms <= ?
@@ -237,13 +240,17 @@ export class ModelsRepository {
                WHERE search_catalog.model_canonical = e.model_canonical
                  AND instr(lower(search_catalog.display_name), lower(?)) > 0
             ))
+     AND (? IS NULL OR coalesce(s.provider_id, s.source_kind) = ?)
      GROUP BY bucket, model
      ORDER BY bucket ASC, model ASC`
     ).all(
-      range.fromEpochMs, range.toEpochMs,
-      filter.search ?? null, filter.search ?? null, filter.search ?? null
+      start, end,
+      filter.search ?? null, filter.search ?? null, filter.search ?? null, filter.providerId ?? null, filter.providerId ?? null
     ) as ModelTrendRow[];
 
-    return { buckets: dayBuckets(range.fromEpochMs, range.toEpochMs), rows };
+    const chartStart = filter.allTime && filter.fromEpochMs === undefined
+      ? new Date((rows[0]?.bucket ?? localDay(end)) + 'T00:00:00').getTime()
+      : start;
+    return { buckets: dayBuckets(chartStart, end), rows };
   }
 }

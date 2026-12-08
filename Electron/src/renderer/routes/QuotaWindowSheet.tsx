@@ -118,7 +118,7 @@ function WindowModels({ account, accountCount, selected }: {
       <tbody>{[...models].sort((a, b) => b[1].tokens - a[1].tokens).map(([name, row]) => (
         <tr key={name}>
           <td className="tm-mono truncate" title={name}>{name}</td>
-          <td className="tm-token">{i18n.compact(row.tokens)}</td>
+          <td className="tm-token">{i18n.tokens(row.tokens)}</td>
           <td className="tm-cost" title={row.costUnknown ? i18n.t('unknownPrice', { count: row.costUnknown }) : undefined}>
             {row.cost > 0 || row.costUnknown === 0 ? i18n.money(row.cost) : i18n.t('dash')}{row.costUnknown ? ' †' : ''}
           </td>

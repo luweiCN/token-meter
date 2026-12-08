@@ -13,7 +13,7 @@ import { quotaProjection } from './quotaForecast.js';
 import { QuotaWindowSheet } from './QuotaWindowSheet.js';
 import { TokenEstimator, type PlanSelection } from './TokenEstimator.js';
 import { readSavedTokenPlans, updateTokenPlans, type ProviderTokenPlans, type TokenPlanChange } from './tokenPlanStore.js';
-import './providers.css';
+
 
 export function Providers({ quotas, initialWindow, loading, failed, onReload, onManageProviders }: {
   quotas: ProviderQuota[]; initialWindow?: string; loading: boolean; failed: boolean;

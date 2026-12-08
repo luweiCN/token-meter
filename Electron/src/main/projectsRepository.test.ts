@@ -29,6 +29,13 @@ function createDb() {
       project_id INTEGER, provider_id TEXT, root_session_key TEXT,
       status TEXT NOT NULL DEFAULT 'active'
     );
+    CREATE TABLE usage_events (
+      session_id INTEGER NOT NULL, observed_epoch_ms INTEGER NOT NULL, model_canonical TEXT NOT NULL,
+      tokens_input INTEGER DEFAULT 0, tokens_output INTEGER DEFAULT 0,
+      tokens_cache_read INTEGER DEFAULT 0, tokens_cache_write_5m INTEGER DEFAULT 0, tokens_cache_write_1h INTEGER DEFAULT 0,
+      cost_source TEXT DEFAULT 'reported', tokens_reported INTEGER DEFAULT 1, credits_picos INTEGER,
+      cost_usd_micros INTEGER DEFAULT 0
+    );
     CREATE TABLE session_rollup (
       session_id INTEGER PRIMARY KEY,
       first_event_epoch_ms INTEGER NOT NULL DEFAULT 0, last_event_epoch_ms INTEGER NOT NULL DEFAULT 0,
@@ -106,6 +113,29 @@ describe('ProjectsRepository', () => {
     expect(detail.dailyCost[0].costUsdMicros).toBe(0);
     expect(detail.models.map((m) => m.model)).toEqual(['claude-fable-5', 'gpt-5']);   // token 降序
     expect(detail.agents.map((a) => a.providerId)).toEqual(['claude-code', 'codex']);
+  });
+
+  it('applies date and Agent filters consistently to totals and merged detail', () => {
+    const repo = openRepo();
+    const filter = { dateFrom: '2026-07-10', dateTo: '2026-07-10', providerId: 'codex' };
+    const rows = repo.list(filter);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: 1, tokensTotal: 500, costUsdMicros: 300000, lastActiveDate: '2026-07-10' });
+    expect(repo.detail(1, filter, [2])?.dailyCost.at(-1)).toEqual({ date: '2026-07-10', costUsdMicros: 300000 });
+    expect(repo.detail(1, { dateFrom: '2026-07-10', dateTo: '2026-07-10' }, [2])?.tokensTotal).toBe(550);
+  });
+
+  it('retains minute precision and unreported readings in the underlying events', () => {
+    const db = createDb();
+    openedDbs.push(db);
+    const start = Date.parse('2026-07-10T12:20:00');
+    db.prepare("INSERT INTO usage_events(session_id, observed_epoch_ms, model_canonical, tokens_input, cost_source, tokens_reported) VALUES (2, ?, 'gpt-5', ?, 'unknown', ?)").run(start - 1, 200, 1);
+    db.prepare("INSERT INTO usage_events(session_id, observed_epoch_ms, model_canonical, tokens_input, cost_source, tokens_reported) VALUES (2, ?, 'gpt-5', ?, 'unknown', ?)").run(start, 30, 1);
+    db.prepare("INSERT INTO usage_events(session_id, observed_epoch_ms, model_canonical, tokens_input, cost_source, tokens_reported) VALUES (2, ?, 'gpt-5', ?, 'unknown', ?)").run(start + 100, 0, 0);
+    const repo = new ProjectsRepository(db, () => start);
+    expect(repo.list({ fromEpochMs: start, toEpochMs: start + 100 })[0]).toMatchObject({
+      tokensTotal: 30, tokenUnreportedEvents: 1, costUnknownEvents: 2,
+    });
   });
 
   it('detail returns null for an unknown project', () => {
