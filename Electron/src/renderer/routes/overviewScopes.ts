@@ -18,7 +18,8 @@ export function overviewDates(today: string) {
 }
 
 export function useDeviceInventory() {
-  const [current, setCurrent] = useState<{ today: string; report: DeviceReport; requestedAt: number }>();
+  const [current, setCurrent] = useState<DeviceInventory>();
+  const [pending, setPending] = useState(true);
   const load = useCallback(async () => {
     const requestedAt = Date.now();
     const today = localDay(new Date(requestedAt));
@@ -27,19 +28,21 @@ export function useDeviceInventory() {
       setCurrent({ today, report, requestedAt });
     } catch {
       // Local usage remains available while device sync is unavailable.
+    } finally {
+      setPending(false);
     }
   }, []);
   useAutoRefresh(load, { intervalMs: 60_000 });
-  return current;
+  return { inventory: current, pending };
 }
 
-export type DeviceInventory = ReturnType<typeof useDeviceInventory>;
+export type DeviceInventory = { today: string; report: DeviceReport; requestedAt: number } | undefined;
 export interface UsageAmount {
   tokens: number; unknownTokens: number; cost: number; unknownCost: number;
 }
 export interface UsageSummary {
-  today: UsageAmount; week: UsageAmount; month: UsageAmount;
-  days: { date: string; amount?: UsageAmount }[];
+  today: UsageAmount; week: UsageAmount; month: UsageAmount; total: UsageAmount;
+  days: { date: string; amount: UsageAmount }[];
   todaySessions?: number; yesterday?: number; sameTime?: boolean; cacheHit?: number;
 }
 const emptyAmount: UsageAmount = { tokens: 0, cost: 0, unknownCost: 0, unknownTokens: 0 };
@@ -53,6 +56,7 @@ export function localUsage(data: OverviewReady): UsageSummary {
     today: format(k.todayTokens, k.todayTokenUnreportedEvents, k.todayCostUsdMicros, k.todayCostUnknownEvents),
     week: format(k.weekTokens, k.weekTokenUnreportedEvents, k.weekCostUsdMicros, k.weekCostUnknownEvents),
     month: format(k.monthTokens, k.monthTokenUnreportedEvents, k.monthCostUsdMicros, k.monthCostUnknownEvents),
+    total: format(k.totalTokens, k.totalTokenUnreportedEvents, k.totalCostUsdMicros, k.totalCostUnknownEvents),
     days: days.map((date) => {
       const row = heatByDay.get(date);
       return { date, amount: row ? format(row.tokens, row.tokenUnreportedEvents, row.costUsdMicros,
@@ -79,7 +83,7 @@ export function useDeviceOverview(inventory: DeviceInventory, enabled: boolean, 
     if (!inventory || !enabled) return;
     const date = inventory.today;
     const periods = overviewDates(date);
-    const jobs = new Map<string, [string, string]>();
+    const jobs = new Map<string, [string, string]>([['/', ['', '']]]);
     const reports = new Map([[date + '/' + date, inventory.report]]);
     for (const [from, to] of [[periods.week, date], [periods.month, date], ...periods.days.map((day) => [day, day])]) {
       if (!reports.has(from + '/' + to)) jobs.set(from + '/' + to, [from, to]);
@@ -91,12 +95,13 @@ export function useDeviceOverview(inventory: DeviceInventory, enabled: boolean, 
       for (let index = 0; index < pending.length && !obsolete; index += 3) {
         await Promise.all(pending.slice(index, index + 3).map(async ([key, [from, to]]) => {
           try {
-            reports.set(key, await window.tokenMeter.devices.query('', from, to));
+            const report = await window.tokenMeter.devices.query('', from, to);
+            reports.set(key, report);
           } catch { missing = true; }
         }));
       }
       if (!obsolete) {
-        setRanges({ date, reports });
+        setRanges((current) => missing && current?.date === date ? current : { date, reports });
         setFailed(missing);
       }
     }
@@ -115,9 +120,14 @@ export function useDeviceOverview(inventory: DeviceInventory, enabled: boolean, 
   const day = deviceAmount(report, scope);
   const week = amount(periods.week, today);
   const month = amount(periods.month, today);
+  const days = periods.days.flatMap((date) => {
+    const reading = amount(date, date);
+    return reading ? [{ date, amount: reading }] : [];
+  });
   const summary: Partial<UsageSummary> = {
-    today: day, week, month, yesterday: amount(periods.days.at(-2)!, periods.days.at(-2)!)?.tokens,
-    days: periods.days.map((date) => ({ date, amount: date === today ? day : amount(date, date) })),
+    today: day, week, month, total: amount('', ''), yesterday: days.at(-2)?.amount?.tokens,
+    // A temporary maximum from today's reading would distort the first chart transition.
+    days: days.length === periods.days.length ? days : undefined,
   };
   if (!scope) {
     const { cache, input } = report.agents.reduce((total, row) => ({

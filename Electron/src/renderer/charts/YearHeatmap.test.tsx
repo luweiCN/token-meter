@@ -64,10 +64,11 @@ describe('YearHeatmap', () => {
     expect(levels()).toEqual(['0', '1', '2', '3', '4', '4', '5', '6', '6']);
   });
 
-  it('shows the fixed band only for token hovers and keeps other metrics on their own scale', () => {
+  it('shows the cell color without redundant band labels and keeps the relative metrics on their own scale', () => {
     const { container, rerender } = render(<YearHeatmap days={days} lastDay="2026-07-10" />);
     fireEvent.mouseOver(container.querySelector('[data-date="2026-07-10"]')!);
-    expect(screen.getByRole('tooltip').textContent).toContain('1000M 至 <2000M');
+    expect(screen.getByRole('tooltip').querySelector('.tm-heat-dot')).toBeTruthy();
+    expect(screen.getByRole('tooltip').textContent).not.toContain('1000M 至 <2000M');
     for (const metric of ['costUsdMicros', 'sessions', 'events'] as const) {
       rerender(<YearHeatmap days={days} lastDay="2026-07-10" metric={metric} />);
       expect(container.querySelector('[data-date="2026-07-10"]')?.getAttribute('data-level')).toBe('4');

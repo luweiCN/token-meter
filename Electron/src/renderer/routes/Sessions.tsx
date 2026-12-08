@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Filter, Search } from 'lucide-react';
+import { ChevronRight, Filter, Search } from 'lucide-react';
 import { Checkbox } from 'radix-ui';
 import { useCallback, useEffect, useState } from 'react';
 import type { SessionItem, SessionsFilter } from '../api.js';
@@ -7,6 +7,7 @@ import { ProviderBrandMark } from '../components/ProviderBrandMark.js';
 import { Button } from '../components/ui/button.js';
 import { Choice } from '../components/ui/choice.js';
 import { Input } from '../components/ui/input.js';
+import { Pagination } from '../components/ui/pagination.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover.js';
 import { Sheet } from '../components/ui/sheet.js';
 import { formatCredits } from '../format.js';
@@ -14,7 +15,7 @@ import { useI18n } from '../i18n/index.js';
 import { providerLabel } from '../providers.js';
 import { useAnalyticsData, type AnalyticsScope } from './analyticsScope.js';
 
-const PAGE_SIZE = 30;
+const PAGE_SIZE = 15;
 type Sort = NonNullable<SessionsFilter['sortBy']>;
 
 export function Sessions({ context }: { context: AnalyticsScope }) {
@@ -36,6 +37,8 @@ export function SessionList({ context, projectIds }: { context: AnalyticsScope; 
   }), [filter, supported, ids, page, sort]);
   const listProjects = useCallback(() => !projectIds && supported ? window.tokenMeter.sessions.projects() : Promise.resolve([]), [projectIds, supported]);
   const { value, failed } = useAnalyticsData(query, revision);
+  const currentPage = value ? Math.min(page, Math.max(0, Math.ceil(value.total / PAGE_SIZE) - 1)) : page;
+  useEffect(() => { if (currentPage !== page) setPage(currentPage); }, [currentPage, page]);
   const { value: options } = useAnalyticsData(listProjects, revision);
   const title = (session: SessionItem) => [session.projectDisplayName || t('unknownProject'), session.title || session.modelName].filter(Boolean).join(' · ');
   return <section className="tm-panel" aria-label={t('sessionHistory')}>
@@ -59,21 +62,25 @@ export function SessionList({ context, projectIds }: { context: AnalyticsScope; 
     </div>
     {failed && <p role="status" className="tm-state tm-warn">{t('loadFailed')}</p>}
     {!failed && !value && <p role="status" className="tm-state">{t('loading')}</p>}
-    {value?.items.length ? <div className="tm-table-frame tm-analysis-table">
+    {value?.items.length ? <div className="tm-table-frame tm-analysis-table tm-session-table">
       <table>
         <thead><tr>
-          <th>{t('sessionTitle')}</th><th>Agent</th>
+          <th>{t('sessionTitle')}</th><th>{t('agentModel')}</th>
           <th><Button variant="ghost" size="sm" aria-pressed={sort === 'tokens'} onClick={() => { setSort('tokens'); setPage(0); }}>{t('tokens')}</Button></th>
           <th><Button variant="ghost" size="sm" aria-pressed={sort === 'cost'} onClick={() => { setSort('cost'); setPage(0); }}>{t('spend')}</Button></th>
-          <th>{t('subagentCount')}</th>
+          <th>{t('sessionDuration')}</th><th>{t('subagentCount')}</th>
         </tr></thead>
         <tbody>{value.items.map((session) => <tr key={session.id}>
           <td>
             <button type="button" className="tm-table-title" title={title(session)} onClick={() => setSelected(session)}>{title(session)}</button>
-            <span className="tm-table-caption"><code title={session.sessionKey}>{session.sessionKey.slice(0, 8)}</code> · {time(session.firstEventEpochMs)} · {duration(session.lastEventEpochMs - session.firstEventEpochMs)}</span>
+            <span className="tm-session-caption">
+              <time dateTime={new Date(session.firstEventEpochMs).toISOString()}>{time(session.firstEventEpochMs)}</time>
+              <span>{duration(session.lastEventEpochMs - session.firstEventEpochMs)}</span>
+              <code title={session.sessionKey}>{t('sessionReference', { id: session.sessionKey.slice(0, 8) })}</code>
+            </span>
           </td>
           <td><span className="tm-inline"><ProviderBrandMark providerId={session.providerId ?? session.sourceKind} />{providerLabel(session.providerId ?? session.sourceKind)}</span>
-            {session.title && session.modelName && <span className="tm-table-caption truncate" title={session.modelName}>{session.modelName}</span>}
+            {session.modelName && <span className="tm-table-caption" title={session.modelName}>{session.modelName}</span>}
           </td>
           <td title={session.tokenUnreportedEvents ? t('unknownTokens', { count: session.tokenUnreportedEvents }) : undefined}>
             {session.tokensTotal || !session.tokenUnreportedEvents ? tokens(session.tokensTotal) : t('dash')}{session.tokenUnreportedEvents ? ' †' : ''}
@@ -81,17 +88,14 @@ export function SessionList({ context, projectIds }: { context: AnalyticsScope; 
           <td title={session.costUnknownEvents ? t('unknownPrice', { count: session.costUnknownEvents }) : undefined}>
             {session.costUsdMicros || !session.costUnknownEvents ? money(session.costUsdMicros) : t('dash')}{session.costUnknownEvents ? ' †' : ''}
           </td>
-          <td><Button variant="ghost" size="sm" onClick={() => setSelected(session)}>
+          <td>{duration(session.lastEventEpochMs - session.firstEventEpochMs)}</td>
+          <td><Button variant={session.subagentCount ? 'outline' : 'ghost'} size="xs" onClick={() => setSelected(session)}>
             {session.subagentCount ? t('subagents', { count: session.subagentCount }) : t('details')}<ChevronRight />
           </Button></td>
         </tr>)}</tbody>
       </table>
     </div> : value && <p className="tm-state">{t(supported ? 'noSessions' : 'coverageLocal')}</p>}
-    {(value?.total ?? 0) > PAGE_SIZE && <div className="tm-inline justify-end py-2">
-      <Button variant="ghost" size="icon-sm" aria-label={t('previousPage')} disabled={!page} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
-      <span className="tm-muted">{t('currentPage', { page: page + 1, pages: Math.ceil((value?.total ?? 0) / PAGE_SIZE) })}</span>
-      <Button variant="ghost" size="icon-sm" aria-label={t('nextPage')} disabled={(page + 1) * PAGE_SIZE >= (value?.total ?? 0)} onClick={() => setPage(page + 1)}><ChevronRight /></Button>
-    </div>}
+    {value && <Pagination page={currentPage} pageSize={PAGE_SIZE} total={value.total} onPageChange={setPage} />}
     {selected && <SessionDetail key={selected.id} session={selected} onBack={() => setSelected(undefined)} />}
   </section>;
 }
@@ -119,9 +123,9 @@ export function SessionDetail({ session, onBack }: { session: SessionItem; onBac
       <div className="tm-panel"><small>{t('spend')}</small><strong>{session.costUsdMicros || !session.costUnknownEvents ? money(session.costUsdMicros) : t('dash')}</strong>
         {!!session.costUnknownEvents && <small className="tm-warn">{t('unknownPrice', { count: session.costUnknownEvents })}</small>}</div>
       <div className="tm-panel"><small>{t('subagentCount')}</small><strong>{n(session.subagentCount)}</strong></div>
-      <div className="tm-panel"><small>{t('duration', { value: '' }).trim()}</small><strong>{duration(session.lastEventEpochMs - session.firstEventEpochMs)}</strong></div>
+      <div className="tm-panel"><small>{t('sessionDuration')}</small><strong>{duration(session.lastEventEpochMs - session.firstEventEpochMs)}</strong></div>
     </div>
-    <p className="tm-muted"><code title={session.sessionKey}>{session.sessionKey.slice(0, 8)}</code> · {t('events')} {n(session.eventsCount)}
+    <p className="tm-muted"><code title={session.sessionKey}>{t('sessionReference', { id: session.sessionKey.slice(0, 8) })}</code> · {t('events')} {n(session.eventsCount)}
       {session.creditEvents > 0 ? ' · ' + t('credits') + ' ' + formatCredits(session.creditsPicos) : ''}</p>
     {failed && <p role="status" className="tm-warn">{t('loadFailed')}</p>}
     {!failed && !rows && <p role="status">{t('loading')}</p>}

@@ -1,6 +1,7 @@
-import { ChevronLeft } from 'lucide-react';
-import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Button } from '../components/ui/button.js';
+import { Pagination } from '../components/ui/pagination.js';
 import { Switch } from '../components/ui/switch.js';
 import { ControlTooltip } from '../components/ui/tooltip.js';
 import { UsageStack } from '../charts/UsageStack.js';
@@ -10,41 +11,66 @@ import { useAnalyticsData, type AnalyticsScope } from './analyticsScope.js';
 import { projectGroups, type ProjectGroup } from './projectGroups.js';
 import { SessionList } from './Sessions.js';
 
+const PAGE_SIZE = 15;
+
 export function Projects({ context }: { context: AnalyticsScope }) {
   const i18n = useI18n();
   const { t, tokens, money, n } = i18n;
   const { filter, scope, multi, revision } = context;
   const [merge, setMerge] = useState(true);
+  const [directoryPreference, setDirectoryPreference] = useState<boolean>();
+  const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<ProjectGroup>();
   const [sort, setSort] = useState<'tokensTotal' | 'costUsdMicros' | 'sessionsCount'>('tokensTotal');
   const supported = scope === 'local' || scope === 'all';
   const filtersWithoutSearch = useMemo(() => ({ ...filter, search: undefined }), [filter]);
   const query = useCallback(() => supported ? window.tokenMeter.projects.list(filtersWithoutSearch) : Promise.resolve([]), [filtersWithoutSearch, supported]);
   const { value, failed } = useAnalyticsData(query, revision);
+  useEffect(() => { setPage(0); }, [filter, scope]);
   const search = filter.search?.toLowerCase();
   const groups = projectGroups(value ?? [], merge).filter((row) => !search ||
     (row.pathLabel + ' ' + row.displayName).toLowerCase().includes(search) ||
     value?.some((project) => row.members.includes(project.id) &&
       (project.pathLabel + ' ' + project.displayName).toLowerCase().includes(search)))
     .sort((a, b) => b[sort] - a[sort]);
+  const repositories = groups.filter((row) => row.isGitRepo);
+  const directories = groups.filter((row) => !row.isGitRepo);
+  const showAll = directoryPreference ?? Boolean(search && !repositories.length && directories.length);
+  const visible = showAll ? groups : repositories;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(visible.length / PAGE_SIZE) - 1));
+  const other = directories.reduce((total, row) => ({
+    tokens: total.tokens + row.tokensTotal,
+    unreported: total.unreported + row.tokenUnreportedEvents,
+    spend: total.spend + row.costUsdMicros,
+    unknown: total.unknown + row.costUnknownEvents,
+  }), { tokens: 0, unreported: 0, spend: 0, unknown: 0 });
+  const showDirectories = (all: boolean) => { setDirectoryPreference(all); setPage(0); };
   if (selected && supported) return <ProjectDetails item={selected} context={context} onBack={() => setSelected(undefined)} />;
   return <section className="tm-panel">
     <div className="tm-section-head"><h2>{t('projects')}</h2>
       {multi && <span className="tm-badge">{t('localOnly')}</span>}
       <div className="tm-spacer" />
-      <label className="tm-inline"><Switch checked={merge} onCheckedChange={setMerge} />{t('groupWorktrees')}</label>
+      <label className="tm-inline"><Switch checked={merge} onCheckedChange={(checked) => { setMerge(checked); setPage(0); }} />{t('groupWorktrees')}</label>
     </div>
+    {supported && <div className="tm-tabs w-fit my-3" role="group" aria-label={t('projectFilter')}>
+      <Button size="sm" variant={showAll ? 'ghost' : 'secondary'} aria-pressed={!showAll} onClick={() => showDirectories(false)}>
+        {t('gitProjects', { count: n(repositories.length) })}
+      </Button>
+      <Button size="sm" variant={showAll ? 'secondary' : 'ghost'} aria-pressed={showAll} onClick={() => showDirectories(true)}>
+        {t('allDirectories', { count: n(groups.length) })}
+      </Button>
+    </div>}
     {failed && <p role="status" className="tm-state tm-warn">{t('loadFailed')}</p>}
-    {!failed && groups.length === 0 && <p className="tm-state">{!value ? t('loading') : t('noProjects')}</p>}
-    {!!groups.length && <div className="tm-table-frame tm-analysis-table">
+    {!failed && visible.length === 0 && <p className="tm-state">{!value ? t('loading') : t('noProjects')}</p>}
+    {!!visible.length && <div className="tm-table-frame tm-analysis-table">
       <table>
         <thead><tr>
           <th>{t('projectLabel')}</th><th>{t('recentTrend')}</th>
           {([{ sort: 'sessionsCount', label: 'sessions' }, { sort: 'tokensTotal', label: 'tokens' }, { sort: 'costUsdMicros', label: 'spend' }] as const)
             .map((item) => <th key={item.sort}><Button size="sm" variant="ghost" aria-pressed={sort === item.sort}
-              onClick={() => setSort(item.sort)}>{t(item.label)}</Button></th>)}
+              onClick={() => { setSort(item.sort); setPage(0); }}>{t(item.label)}</Button></th>)}
         </tr></thead>
-        <tbody>{groups.map((item) => <tr key={item.id}>
+        <tbody>{visible.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((item) => <tr key={item.id}>
           <td><button type="button" className="tm-table-title" title={item.displayName} onClick={() => setSelected(item)}>{item.displayName}</button>
             <span className="tm-table-caption truncate" title={item.pathLabel}>{item.pathLabel}</span>
             {!!item.worktrees && <span className="tm-badge">{t('worktreesMerged', { count: item.worktrees })}</span>}
@@ -58,6 +84,16 @@ export function Projects({ context }: { context: AnalyticsScope }) {
         </tr>)}</tbody>
       </table>
     </div>}
+    <Pagination page={currentPage} pageSize={PAGE_SIZE} total={visible.length} onPageChange={setPage} />
+    {!showAll && directories.length > 0 && <Button type="button" variant="ghost" size="sm"
+      className="mt-2 h-auto w-full justify-start whitespace-normal px-2 text-left text-muted-foreground"
+      onClick={() => showDirectories(true)}>
+      {t('otherDirectories', {
+        count: n(directories.length),
+        tokens: (other.tokens || !other.unreported ? tokens(other.tokens) : t('dash')) + (other.unreported ? ' †' : ''),
+        spend: (other.spend || !other.unknown ? money(other.spend) : t('dash')) + (other.unknown ? ' †' : ''),
+      })}<ChevronRight />
+    </Button>}
   </section>;
 }
 

@@ -18,7 +18,7 @@ function hasReportedAmount(balance: WindowAmount): boolean {
   return numericAmount(balance.amount) !== 0;
 }
 
-function isCreditAmount(provider: string, balance: WindowAmount): boolean {
+export function isCreditAmount(provider: string, balance: WindowAmount): boolean {
   return balance.isCredit ?? (/^(credits?|points?|积分)$/i.test(balance.unit ?? '') ||
     (provider === 'codex' && balance.label === '余额' && !balance.unit));
 }
@@ -34,6 +34,43 @@ function isIdentified(account: WindowAccount): boolean {
 export function remainingPercent(window: WindowView): number | undefined {
   const raw = window.remainingPercent ?? (window.officialUsed === undefined ? undefined : 100 - window.officialUsed);
   return raw === undefined ? undefined : Math.max(0, Math.min(100, raw));
+}
+
+function windowIsCurrent(window: WindowView, now: number) {
+  return !window.resetAt || parseUtcTimestamp(window.resetAt) > now;
+}
+
+function isWeekly(window: WindowView) {
+  return /weekly|(?:^|[-_\s])7d\b|7\s*(?:days?|天|日)|每周/i.test(window.id + ' ' + window.label);
+}
+
+export function primaryQuotaWindow(account: WindowAccount, now: number): WindowView | undefined {
+  const pools = quotaPools(account.provider, account.windows);
+  const pool = account.provider === 'antigravity'
+    ? pools.find(({ id }) => id === 'gemini') ?? pools.find(({ id }) => id === '3p') ?? pools[0]
+    : pools[0];
+  const windows = pool?.windows.map(({ window }) => window) ?? [];
+  const current = windows.filter((window) => windowIsCurrent(window, now));
+  const candidates = current.length ? current : windows;
+  return candidates.find(isWeekly) ?? candidates.find((window) => remainingPercent(window) !== undefined) ?? candidates[0];
+}
+
+export function creditSpending(account: WindowAccount, window: WindowView, now: number): WindowAmount | undefined {
+  if (remainingPercent(window) !== 0 || !windowIsCurrent(window, now) || primaryQuotaWindow(account, now)?.id !== window.id) return undefined;
+  return account.balances?.find((balance) => {
+    const amount = numericAmount(balance.amount);
+    return isCreditAmount(account.provider, balance) && Number.isFinite(amount) && amount > 0;
+  });
+}
+
+export function overviewQuotaWindow(account: WindowAccount, now: number): WindowView | undefined {
+  const primary = primaryQuotaWindow(account, now);
+  if (!primary || account.provider === 'antigravity' || creditSpending(account, primary, now)) return primary;
+  return account.windows.find((window) => {
+    const remaining = remainingPercent(window);
+    return /(?:^|[-_\s])5h\b|5\s*(?:hours?|小时)/i.test(window.id + ' ' + window.label) &&
+      windowIsCurrent(window, now) && remaining !== undefined && remaining < 20;
+  }) ?? primary;
 }
 
 function hasNewerCodexReading(window: WindowView, confirmedWindows: readonly WindowView[]): boolean {

@@ -1,11 +1,11 @@
 import { ChevronRight } from 'lucide-react';
-import type { TokenPlanEstimate, WindowAccount, WindowView } from '../api.js';
+import type { TokenPlanEstimate, WindowAccount, WindowAmount, WindowView } from '../api.js';
 import { AnimatedMetric } from '../components/AnimatedMetric.js';
 import { Button } from '../components/ui/button.js';
 import { useI18n } from '../i18n/index.js';
-import { parseUtcTimestamp } from '../format.js';
+import { formatCreditAmount, parseUtcTimestamp } from '../format.js';
 import { compareQuotaRounds } from './quotaComparison.js';
-import { remainingPercent, windowName } from './quotaData.js';
+import { creditSpending, isCreditAmount, remainingPercent, windowName } from './quotaData.js';
 import { windowForecast } from './quotaForecast.js';
 
 export function ProviderDot({ provider }: { provider: string }) {
@@ -30,6 +30,37 @@ export function QuotaBadge({ window }: { window: WindowView }) {
       count: comparison.referenceRounds, value: signedPercent(comparison.deltaPercent / 100),
     })}
   </span>;
+}
+
+export function QuotaBalance({ provider, balance }: { provider: string; balance: WindowAmount }) {
+  const { t, money } = useI18n();
+  const isCredit = isCreditAmount(provider, balance);
+  const amount = isCredit ? formatCreditAmount(balance.amount) : balance.amount;
+  return <div className="tm-inline tm-wallet">
+    <span>{t(isCredit ? 'credits' : 'wallet')}</span>
+    <strong title={balance.amount}>{amount}{!isCredit && balance.unit ? ' ' + balance.unit : ''}</strong>
+    {balance.valuation?.costMicros !== undefined && <span className="tm-cost">
+      {t('estimate', { amount: money(balance.valuation.costMicros) })} {t('apiEquivalent')}
+    </span>}
+  </div>;
+}
+
+export function CreditQuota({ provider, window, balance, now }: { provider: string; window: WindowView; balance: WindowAmount; now: number }) {
+  const i18n = useI18n();
+  const reset = window.resetAt ? parseUtcTimestamp(window.resetAt) : NaN;
+  const available = balance.valuation?.costMicros;
+  const plan = balance.modelPlan;
+  const plannedSpend = plan?.totalCostMicros;
+  const estimate = available !== undefined && plannedSpend && !plan?.error && plan?.totalTokens !== undefined
+    ? plan.totalTokens * available / plannedSpend : balance.valuation?.tokens;
+  return <div className="tm-credit-spending">
+    <div className="tm-inline flex-wrap">
+      <span className="tm-badge" data-tone="cost">{i18n.t('usingCredits')}</span>
+      <QuotaBalance provider={provider} balance={balance} />
+      {estimate !== undefined && <span className="tm-muted">{i18n.t('expectedTokens', { value: i18n.tokens(estimate) })}</span>}
+    </div>
+    {reset > now && <small className="tm-muted" title={i18n.time(reset)}>{i18n.t('baseQuotaReset', { time: i18n.duration(reset - now) })}</small>}
+  </div>;
 }
 
 export function PlanBreakdown({ forecast, view }: { forecast: ReturnType<typeof windowForecast>; view: 'quick' | 'monitor' | 'detail' }) {
@@ -66,6 +97,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now, quick = f
 }) {
   const i18n = useI18n();
   const forecast = windowForecast(window, plan, now);
+  const spending = creditSpending(account, window, now);
   const remaining = remainingPercent(window);
   const tone = remaining !== undefined && remaining <= 20 ? 'danger' : remaining !== undefined && remaining < 45 ? 'warn' : 'ok';
   const name = windowName(account, window);
@@ -78,42 +110,42 @@ export function ProviderQuotaCard({ account, window, title, plan, now, quick = f
     {single ? ' (' + single + ')' : null}
   </span>;
 
-  return <article className={'tm-quota-window ' + (quick ? 'tm-quota-quick' : '')} data-selected={selected}>
+  return <article className={'tm-quota-window ' + (quick ? 'tm-quota-quick' : '')} data-selected={selected} onClick={onOpen}>
     <div className="tm-quota-window-heading">
       {title && <div className="tm-inline min-w-0"><ProviderDot provider={account.provider} />
         <strong className="truncate" title={title}>{title}</strong>
       </div>}
       <span className={quick ? 'tm-badge' : 'tm-window-name'} title={name}>{name}</span>
-      {!quick && <AnimatedMetric className="tm-quota-percent tm-mono" value={remaining}
+      {!quick && !spending && <AnimatedMetric className="tm-quota-percent tm-mono" value={remaining}
         format={(value) => i18n.percent(value / 100)} />}
-      {single && available}
+      {!spending && single && available}
       <div className="grow" />
-      <ResetTime window={window} now={now} />
+      {!spending && <ResetTime window={window} now={now} />}
     </div>
-    {!single && <div className="tm-quota-amount">
+    {spending && <CreditQuota provider={account.provider} window={window} balance={spending} now={now} />}
+    {!spending && !single && <div className="tm-quota-amount">
       {quick && <AnimatedMetric className="tm-quota-percent tm-mono" value={remaining}
         format={(value) => i18n.percent(value / 100)} />}
       {available}
     </div>}
-    {remaining !== undefined ? <div className="tm-quota-meter" data-tone={tone} role="progressbar"
+    {!spending && remaining !== undefined ? <div className="tm-quota-meter" data-tone={tone} role="progressbar"
       aria-label={i18n.t('remaining', { value: i18n.percent(remaining / 100) })} aria-valuenow={remaining}>
       <span style={{ transform: 'scaleX(' + remaining / 100 + ')' }} />
     </div> : null}
-    {!quick && <PlanBreakdown forecast={forecast} view="monitor" />}
+    {!spending && !quick && <PlanBreakdown forecast={forecast} view="monitor" />}
     <div className="tm-quota-window-foot">
       <span className="tm-cost">{i18n.t('fullWindow')} <AnimatedMetric value={forecast.full}
         format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} /></span>
       <QuotaBadge window={window} />
       {window.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
       {window.incomplete && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
-      <Button className="tm-card-hit" size="xs" variant="ghost" onClick={onOpen}
+      <Button type="button" className="tm-card-hit" size="xs" variant="ghost"
         aria-label={i18n.t('windowDetail') + ' · ' + (title ? title + ' · ' : '') + name}>
         {!quick && <>{i18n.t('details')} <ChevronRight /></>}
       </Button>
     </div>
-    {quick && <PlanBreakdown forecast={forecast} view="quick" />}
-    {quick && account.balances?.map((balance) => <span className="tm-muted" key={balance.label}>
-      {balance.isCredit ? i18n.t('credits') : i18n.t('wallet')} {balance.amount}
-    </span>)}
+    {!spending && quick && <PlanBreakdown forecast={forecast} view="quick" />}
+    {quick && account.balances?.filter((balance) => balance !== spending).map((balance, index) =>
+      <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
   </article>;
 }

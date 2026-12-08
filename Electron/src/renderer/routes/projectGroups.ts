@@ -9,6 +9,7 @@ export function projectGroups(projects: ProjectCard[], merge: boolean) {
     const group = {
       ...(main ?? members[0]), members: ids, pathLabel: path,
       displayName: main?.displayName ?? path.split('/').at(-1) ?? members[0].displayName,
+      isGitRepo: members.some(({ isGitRepo }) => isGitRepo),
       worktrees: members.filter(({ pathLabel }) => pathLabel !== path).length,
       sessionsCount: 0, costUsdMicros: 0, costUnknownEvents: 0,
       tokensTotal: 0, tokenUnreportedEvents: 0, spark: Array<number>(14).fill(0),

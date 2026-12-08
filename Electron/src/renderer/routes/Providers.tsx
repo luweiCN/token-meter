@@ -7,8 +7,8 @@ import { TabList, Tabs } from '../components/ui/tabs.js';
 import { usePlanPreview } from '../hooks/usePlanPreview.js';
 import { useI18n } from '../i18n/index.js';
 import { parseUtcTimestamp } from '../format.js';
-import { ProviderDot, ProviderQuotaCard } from './ProviderQuotaCard.js';
-import { quotaSelection, quotaTitle, remainingPercent, windowName, type ProviderQuota } from './quotaData.js';
+import { ProviderDot, ProviderQuotaCard, QuotaBalance } from './ProviderQuotaCard.js';
+import { creditSpending, primaryQuotaWindow, quotaSelection, quotaTitle, remainingPercent, windowName, type ProviderQuota } from './quotaData.js';
 import { quotaProjection } from './quotaForecast.js';
 import { QuotaWindowSheet } from './QuotaWindowSheet.js';
 import { TokenEstimator, type PlanSelection } from './TokenEstimator.js';
@@ -148,6 +148,8 @@ function QuotaAccount({ account, quota, saved, selectedWindow, selectedPlan, sho
 }) {
   const i18n = useI18n();
   const title = quotaTitle(quota, account);
+  const primary = primaryQuotaWindow(account, now);
+  const spending = primary && creditSpending(account, primary, now);
   const plan = saved?.plans.find((entry) => entry.id === (selectedPlan ?? saved.activeId));
   const requests = account.windows.map((item) => quotaProjection(item, account.provider, plan));
   const needsPreview = Boolean(plan && account.windows.some((item, index) =>
@@ -177,13 +179,8 @@ function QuotaAccount({ account, quota, saved, selectedWindow, selectedPlan, sho
       return <ProviderQuotaCard key={key} account={account} window={item} plan={estimateFor(item, index)}
         selected={detailOpen && key === selectedWindow} now={now} onOpen={() => onOpen(key)} />;
     })}
-    {account.balances?.map((balance, index) => <div key={index} className="tm-inline tm-wallet">
-      <span>{balance.isCredit ? i18n.t('credits') : i18n.t('wallet')}</span>
-      <strong>{Number.isFinite(Number(balance.amount)) ? i18n.n(Number(balance.amount)) : balance.amount} {balance.unit}</strong>
-      {balance.valuation?.costMicros !== undefined && <span className="tm-cost">
-        {i18n.t('estimate', { amount: i18n.money(balance.valuation.costMicros) })} {i18n.t('apiEquivalent')}
-      </span>}
-    </div>)}
+    {account.balances?.filter((balance) => balance !== spending).map((balance, index) =>
+      <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
     {current && <QuotaWindowSheet account={account} accountCount={accountCount} title={title} selected={current} open={detailOpen}
       estimate={estimateFor(current, account.windows.indexOf(current))}
       onSelect={(id) => onOpen(quotaSelection(account, id))} onClose={onClose} />}

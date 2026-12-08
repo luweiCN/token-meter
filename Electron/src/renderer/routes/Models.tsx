@@ -1,9 +1,10 @@
 import { ChevronDown } from 'lucide-react';
-import { Fragment, useCallback, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { ModelUsageItem, WindowDeviceModel } from '../api.js';
 import { UsageStack } from '../charts/UsageStack.js';
 import { ProviderBrandMark } from '../components/ProviderBrandMark.js';
 import { Button } from '../components/ui/button.js';
+import { Pagination } from '../components/ui/pagination.js';
 import { usageEpochs } from '../components/ui/date-time-range.js';
 import { useI18n } from '../i18n/index.js';
 import { providerLabel } from '../providers.js';
@@ -114,14 +115,17 @@ export function mergeModelDevices(local: ModelUsageItem[], remote: WindowDeviceM
 }
 
 const other = '__other';
+const PAGE_SIZE = 20;
 
 export function Models({ context }: { context: AnalyticsScope }) {
   const { t, n, tokens, money, percent, time } = useI18n();
   const { filter, range, multi, local, scope, revision } = context;
   const [expanded, setExpanded] = useState<string>();
+  const [page, setPage] = useState(0);
   const [sort, setSort] = useState<{ key: 'tokensTotal' | 'costUsdMicros' | 'sessionsCount' | 'lastUsedEpochMs'; descending: boolean }>({
     key: 'tokensTotal', descending: true,
   });
+  useEffect(() => { setPage(0); setExpanded(undefined); }, [filter, scope]);
   const showLocal = local || scope === 'all';
   const showRemote = multi && !local;
   const load = useCallback(async () => {
@@ -155,6 +159,7 @@ export function Models({ context }: { context: AnalyticsScope }) {
     bucket: trendBucket(row.bucket, grain), value: row.tokens, series: topIds.has(row.model) ? row.model : other,
   })) ?? [];
   const total = rows.reduce((sum, row) => sum + row.tokensTotal, 0);
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1));
   const oneDay = !!range.start && range.start === range.end;
   return <>
     {(failed || value?.remoteMissing) && <p role="status" className="tm-state tm-warn">{t('loadFailed')}</p>}
@@ -175,7 +180,7 @@ export function Models({ context }: { context: AnalyticsScope }) {
           <th><SortButton column="sessionsCount" label={t('sessions')} /></th>
           <th><SortButton column="lastUsedEpochMs" label={t('lastUsed')} /></th>
         </tr></thead>
-        <tbody>{rows.map((row) => {
+        <tbody>{rows.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((row) => {
           const info = localByModel.get(row.model);
           const share = total > 0 ? Math.min(1, row.tokensTotal / total) : 0;
           const open = expanded === row.model;
@@ -208,11 +213,15 @@ export function Models({ context }: { context: AnalyticsScope }) {
           </td></tr>}</Fragment>;
         })}</tbody>
       </table></div> : <p className="tm-state">{value ? t('noUsageRows') : t('loading')}</p>}
+      <Pagination page={currentPage} pageSize={PAGE_SIZE} total={rows.length} onPageChange={(next) => {
+        setPage(next);
+        setExpanded(undefined);
+      }} />
     </section>
   </>;
 
   function SortButton({ column, label }: { column: typeof sort.key; label: string }) {
     return <Button variant="ghost" size="sm" aria-pressed={sort.key === column}
-      onClick={() => setSort({ key: column, descending: sort.key !== column || !sort.descending })}>{label}</Button>;
+      onClick={() => { setSort({ key: column, descending: sort.key !== column || !sort.descending }); setPage(0); }}>{label}</Button>;
   }
 }

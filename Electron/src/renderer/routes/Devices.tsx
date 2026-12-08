@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Laptop, ShieldCheck } from 'lucide-react';
+import { ArrowLeftRight, Laptop, Link2, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { TrustedDevice } from '../../shared/pairing.js';
 import type { DeviceReport } from '../api.js';
@@ -83,7 +83,7 @@ export function Devices({ invitation = null, onInvitationHandled }: { invitation
       {!report && !error && <p role="status">{t('loading')}</p>}
       <div className="tm-section-head">
         <h2>{t('deviceTopology')}</h2>
-        <Button variant="ghost" size="sm" onClick={() => setManage({})}>{t('managePairing')}</Button>
+        <Button variant="outline" size="sm" onClick={() => setManage({})}><Link2 aria-hidden="true" />{t('managePairing')}</Button>
       </div>
       <ol className="tm-device-list">
         {cards.map((device) => {

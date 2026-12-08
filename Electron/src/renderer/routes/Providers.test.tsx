@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import { useCallback, useState } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { ActiveTokenPlan, TokenPlanEstimate, TokenPlanPreview, WindowAccount, WindowReport, WindowView } from '../api.js';
+import { formatCreditAmount } from '../format.js';
 import { Providers } from './Providers.js';
-import { groupQuotas, quotaProviderCard, quotaSelection } from './quotaData.js';
+import { creditSpending, groupQuotas, overviewQuotaWindow, quotaProviderCard, quotaSelection } from './quotaData.js';
 import { windowForecast } from './quotaForecast.js';
 import { quotaPoolId, type TokenQuotaPool } from './tokenEstimate.js';
 
@@ -187,4 +188,37 @@ it('scales the available budget by the actual priced plan mix and keeps unavaila
   expect(fitted.tokens).toBe(8_000_000);
   expect(fitted.allocations[0].remaining).toBe(8_000_000);
   expect(windowForecast(window, { allocations: [], error: 'missing rate' })).toMatchObject({ tokens: undefined, available: 16_000_000 });
+});
+
+it('selects the current weekly Gemini pool ahead of an exhausted Claude / GPT pool', () => {
+  const now = Date.parse('2030-12-01T00:00:00Z');
+  const thirdParty = quota('3p-weekly', 'Claude / GPT 7d', { remainingPercent: 0 });
+  const short = quota('gemini-5h', 'Gemini 5h', { remainingPercent: 9 });
+  const weekly = quota('gemini-weekly', 'Gemini 7d', { remainingPercent: 68 });
+  const expired = quota('gemini-weekly', 'Gemini 7d', { ...weekly, resetAt: '2030-11-27T00:00:00Z' });
+  expect(overviewQuotaWindow(account('antigravity', [thirdParty, short, weekly]), now)).toBe(weekly);
+  expect(overviewQuotaWindow(account('antigravity', [thirdParty, short, expired]), now)).toBe(short);
+  expect(overviewQuotaWindow(account('antigravity', [thirdParty, expired]), now)).toBe(expired);
+  expect(overviewQuotaWindow(account('antigravity', [thirdParty]), now)).toBe(thirdParty);
+  const codexWeekly = quota('codex-secondary', '7d', { remainingPercent: 68 });
+  const codexShort = quota('codex-primary', '5h', { remainingPercent: 20 });
+  expect(overviewQuotaWindow(account('codex', [codexShort, codexWeekly]), now)).toBe(codexWeekly);
+  expect(overviewQuotaWindow(account('codex', [{ ...codexShort, remainingPercent: 19 }, codexWeekly]), now)?.id).toBe(codexShort.id);
+});
+
+it('shows the raw credit balance on hover and enters credit spending only for an active, exhausted primary window', () => {
+  const resetAt = new Date(Date.now() + 3_600_000).toISOString();
+  const weekly = quota('codex-secondary', '7d', { remainingPercent: 0, resetAt });
+  const short = quota('codex-primary', '5h', { remainingPercent: 0, resetAt });
+  const balance = { label: 'Credits', amount: '12.3456', isCredit: true, valuation: { step: 5, samples: [], costMicros: 2_000_000, tokens: 300_000 } };
+  const group = account('codex', [short, weekly], { balances: [balance] });
+  expect(creditSpending(group, short, Date.now())).toBeUndefined();
+  expect(creditSpending(group, weekly, Date.parse(resetAt))).toBeUndefined();
+  expect(creditSpending({ ...group, balances: [{ ...balance, amount: '0' }] }, weekly, Date.now())).toBeUndefined();
+  mount([group]);
+  expect(screen.getByText('Using credits')).toBeTruthy();
+  expect(screen.getByText('12.35')).toHaveProperty('title', '12.3456');
+  expect(screen.getByText(/300K/)).toBeTruthy();
+  expect(formatCreditAmount('42.5000')).toBe('42.5');
+  expect(formatCreditAmount('0.001')).toBe('<0.01');
 });

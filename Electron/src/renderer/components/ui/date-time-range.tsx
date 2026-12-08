@@ -57,16 +57,22 @@ export function DateTimeRangePicker({ value, onChange }: { value: Range; onChang
   const epochs = usageEpochs({ ...draft, end: draft.end ?? draft.start });
   const valid = !!draft.start && (epochs.fromEpochMs ?? 0) <= (epochs.toEpochMs ?? Infinity);
   const rangeLabel = value.start ? [
-    date(new Date(value.start + 'T00:00:00')) + (value.startTime ? ' ' + value.startTime : ''),
-    value.end ? date(new Date(value.end + 'T00:00:00')) + (value.endTime ? ' ' + value.endTime : '') : '',
+    date(new Date(value.start + 'T00:00:00')),
+    value.end && value.end !== value.start ? date(new Date(value.end + 'T00:00:00')) : '',
   ].filter(Boolean).join(' – ') : '';
-  const summary = [value.preset ? t(value.preset) : '', rangeLabel].filter(Boolean).join(' · ') || t('dateRange');
+  const summary = value.preset ? t(value.preset) : rangeLabel || t('dateRange');
+  const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
+  const fullRange = [
+    value.start && fullDate.format(new Date(value.start + 'T00:00:00')) + (value.startTime ? ' ' + value.startTime : ''),
+    value.end && fullDate.format(new Date(value.end + 'T00:00:00')) + (value.endTime ? ' ' + value.endTime : ''),
+  ].filter(Boolean).join(' – ');
 
   return <Popover open={open} onOpenChange={(next) => { if (next) setDraft(value); setOpen(next); }}>
     <PopoverTrigger asChild>
-      <Button variant="outline" size="sm" aria-label={t('dateRange') + ' · ' + summary}><CalendarDays />{summary}</Button>
+      <Button variant="outline" size="sm" className="tm-date-trigger" title={fullRange || undefined}
+        aria-label={t('dateRange') + ' · ' + summary}><CalendarDays aria-hidden="true" />{summary}</Button>
     </PopoverTrigger>
-    <PopoverContent align="end" className="tm-date-popover">
+    <PopoverContent align="start" collisionPadding={12} className="tm-date-popover">
       <div className="tm-range-presets">
         {presets.map(({ key }) => <Button key={key} size="sm" variant={value.preset === key ? 'secondary' : 'ghost'}
           onClick={() => { onChange(presetRange(key)); setOpen(false); }}>{t(key)}</Button>)}
@@ -82,9 +88,9 @@ export function DateTimeRangePicker({ value, onChange }: { value: Range; onChang
           event.preventDefault();
           if (valid) { onChange({ ...draft, end: draft.end ?? draft.start, preset: undefined }); setOpen(false); }
         }}>
-          <label>{t('startTime')}<Input type="time" value={draft.startTime ?? ''} disabled={!draft.start}
+          <label>{t('rangeStart')}<Input type="time" aria-label={t('startTime')} value={draft.startTime ?? ''} disabled={!draft.start}
             onChange={(event) => setDraft({ ...draft, startTime: event.target.value || undefined })} /></label>
-          <label>{t('endTime')}<Input type="time" value={draft.endTime ?? ''} disabled={!draft.start}
+          <label>{t('rangeEnd')}<Input type="time" aria-label={t('endTime')} value={draft.endTime ?? ''} disabled={!draft.start}
             onChange={(event) => setDraft({ ...draft, endTime: event.target.value || undefined })} /></label>
           <div className="tm-inline justify-end">
             <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>{t('cancel')}</Button>

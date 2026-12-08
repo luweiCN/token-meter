@@ -334,6 +334,7 @@ function installTokenMeterApi(): TokenMeterApi {
       list: vi.fn(async () => [
         {
           id: 1, displayName: 'token-meter', pathLabel: '~/code/ai/token-meter',
+          isGitRepo: true,
           sessionsCount: 42, costUsdMicros: 1_300_000, costUnknownEvents: 0,
           tokensTotal: 999, spark: Array.from({ length: 14 }, () => 0), lastActiveDate: '2026-07-10'
         }

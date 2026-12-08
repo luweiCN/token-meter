@@ -2,17 +2,17 @@ import { ArrowRight, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sessionEventState } from '../../shared/liveSession.js';
 import type { ActivityRow, OverviewPayload, SessionStateEvent, SubagentRow } from '../api.js';
+import { UsageStack } from '../charts/UsageStack.js';
 import { AnimatedMetric } from '../components/AnimatedMetric.js';
 import { Button } from '../components/ui/button.js';
 import { Choice } from '../components/ui/choice.js';
 import { Sheet } from '../components/ui/sheet.js';
-import { TabList, Tabs } from '../components/ui/tabs.js';
-import { ControlTooltip } from '../components/ui/tooltip.js';
 import { useAutoRefresh } from '../hooks/useAutoRefresh.js';
 import { useI18n } from '../i18n/index.js';
 import { providerLabel } from '../providers.js';
 import { ProviderQuotaCard } from './ProviderQuotaCard.js';
-import { quotaSelection, quotaTitle, remainingPercent, type ProviderQuota } from './quotaData.js';
+import { overviewQuotaWindow, quotaSelection, quotaTitle, type ProviderQuota } from './quotaData.js';
+import { QuotaWindowSheet } from './QuotaWindowSheet.js';
 import { localUsage, useDeviceOverview, type DeviceInventory, type UsageAmount, type UsageSummary } from './overviewScopes.js';
 
 function patchSession(payload: OverviewPayload, event: SessionStateEvent): OverviewPayload {
@@ -24,9 +24,9 @@ function patchSession(payload: OverviewPayload, event: SessionStateEvent): Overv
   return { ...payload, sessionRail: rail.map((row, at) => at === index ? { ...row, state } : row) };
 }
 
-export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpenAnalytics, intervalMs = 60_000 }: {
-  inventory?: DeviceInventory; quotas: ProviderQuota[];
-  onOpenQuota: (key?: string) => void; onOpenSessions: () => void; onOpenAnalytics: () => void; intervalMs?: number;
+export function Overview({ inventory, inventoryPending = false, quotas, onOpenQuota, onOpenSessions, onOpenAnalytics, intervalMs = 60_000 }: {
+  inventory?: DeviceInventory; inventoryPending?: boolean; quotas: ProviderQuota[];
+  onOpenQuota: () => void; onOpenSessions: () => void; onOpenAnalytics: () => void; intervalMs?: number;
 }) {
   const i18n = useI18n();
   const [data, setData] = useState<OverviewPayload>();
@@ -34,6 +34,7 @@ export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpe
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [scope, setScope] = useState('all');
+  const [selectedWindow, setSelectedWindow] = useState<string>();
   const queued = useRef<SessionStateEvent[] | null>(null);
   const devices = inventory?.report.devices ?? [];
   const multi = devices.length > 1;
@@ -79,11 +80,13 @@ export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpe
   const summary = showRemote ? remote.summary : ready && localUsage(ready);
   const shownDevices = showRemote ? devices.filter((device) => scopeValue === 'all' || device.id === scopeValue) : [];
   const now = Date.now();
-  const quotaCards = quotas.flatMap((quota) => quota.primary.flatMap((account) => {
-    const item = [...account.windows].filter((window) => remainingPercent(window) !== undefined)
-      .sort((a, b) => (remainingPercent(a) ?? 100) - (remainingPercent(b) ?? 100))[0];
+  const quotaAccounts = quotas.flatMap((quota) => quota.primary.map((account) => ({ quota, account })));
+  const selection = quotaAccounts.find(({ account }) => account.windows.some((window) => quotaSelection(account, window.id) === selectedWindow));
+  const currentWindow = selection?.account.windows.find((window) => quotaSelection(selection.account, window.id) === selectedWindow);
+  const quotaCards = quotaAccounts.flatMap(({ quota, account }) => {
+    const item = overviewQuotaWindow(account, now);
     return item ? [{ quota, account, item }] : [];
-  }));
+  });
 
   return <section className="tm-view">
     <header className="tm-topbar">
@@ -118,7 +121,7 @@ export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpe
             {summary.cacheHit !== undefined && <span>{i18n.t('cacheHit')} {i18n.percent(summary.cacheHit)}</span>}
           </div>
           <div className="tm-inline">
-            <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={summary.today?.tokens} format={(value) => i18n.tokens(value, true)} />
+            <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={reportedTokens(summary.today)} format={(value) => i18n.tokens(value, true)} />
             {summary.today && summary.yesterday !== undefined && summary.yesterday > 0 && !summary.today.unknownTokens &&
               <span className="tm-badge" data-tone={summary.today.tokens >= summary.yesterday ? 'ok' : 'muted'}>
                 {i18n.t(summary.sameTime ? 'yesterdaySameTime' : 'yesterdayComparison', {
@@ -130,6 +133,9 @@ export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpe
         </div>
         <SummaryTile title={i18n.t('week')} amount={summary.week} />
         <SummaryTile title={i18n.t('month')} amount={summary.month} />
+        <SummaryTile title={i18n.t('lifetime')} amount={summary.total}
+          sessions={!showRemote || scopeValue === 'all' ? ready?.kpis.totalSessions : undefined}
+          sessionNote={showRemote ? i18n.t(scopeValue === 'all' ? 'localOnly' : 'remoteSessionsUnavailable') : undefined} />
       </div> : !data && !failed ? <div className="tm-skeleton" role="status" aria-label={i18n.t('loading')} /> : (
         <div className="tm-panel tm-inline">
           <span>{i18n.t(data?.dataState === 'needs-reindex' ? 'reindexNeeded' : 'noUsage')}</span>
@@ -145,15 +151,23 @@ export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpe
           {quotaCards.map(({ quota, account, item }) => {
             const key = quotaSelection(account, item.id);
             return <ProviderQuotaCard key={key} account={account} window={item} title={quotaTitle(quota, account)}
-              plan={item.modelPlan} now={now} quick onOpen={() => onOpenQuota(key)} />;
+              plan={item.modelPlan} now={now} quick selected={key === selectedWindow} onOpen={() => setSelectedWindow(key)} />;
           })}
         </div> : <p className="tm-panel tm-muted">{i18n.t('noQuotas')}</p>}
+        {selection && currentWindow && <QuotaWindowSheet account={selection.account}
+          accountCount={selection.quota.primary.length + selection.quota.other.length}
+          title={quotaTitle(selection.quota, selection.account)} selected={currentWindow} estimate={currentWindow.modelPlan}
+          open onSelect={(id) => setSelectedWindow(quotaSelection(selection.account, id))} onClose={() => setSelectedWindow(undefined)} />}
       </section>
       {data && <LiveStrip sessions={data.sessionRail ?? []} todayCount={ready?.kpis.todaySessions}
         multi={multi} now={now} onOpenSessions={onOpenSessions} />}
-      {summary?.days && <UsagePulse days={summary.days} onOpenAnalytics={onOpenAnalytics} />}
+      {summary && <UsagePulse days={inventoryPending ? undefined : summary.days} failed={remote.failed} onOpenAnalytics={onOpenAnalytics} />}
     </div>
   </section>;
+}
+
+function reportedTokens(amount?: UsageAmount) {
+  return amount && (amount.tokens > 0 || amount.unknownTokens === 0) ? amount.tokens : undefined;
 }
 
 function Spend({ amount, hero }: { amount?: UsageAmount; hero?: boolean }) {
@@ -170,12 +184,18 @@ function Spend({ amount, hero }: { amount?: UsageAmount; hero?: boolean }) {
   </div>;
 }
 
-function SummaryTile({ title, amount }: { title: string; amount?: UsageAmount }) {
+function SummaryTile({ title, amount, sessions, sessionNote }: {
+  title: string; amount?: UsageAmount; sessions?: number; sessionNote?: string;
+}) {
   const i18n = useI18n();
   return <div className="tm-panel tm-summary">
     <h2>{title}</h2>
-    <AnimatedMetric value={amount?.tokens} className="tm-summary-number tm-mono" format={i18n.tokens} />
+    <AnimatedMetric value={reportedTokens(amount)} className="tm-summary-number tm-mono" format={i18n.tokens} />
     <Spend amount={amount} />
+    {sessions !== undefined && <small className="tm-muted">
+      {i18n.t('mainSessions', { count: sessions })}{sessionNote ? ' · ' + sessionNote : ''}
+    </small>}
+    {sessions === undefined && amount && sessionNote && <small className="tm-muted">{sessionNote}</small>}
   </div>;
 }
 
@@ -263,46 +283,42 @@ function LiveStrip({ sessions, todayCount, multi, now, onOpenSessions }: {
   </section>;
 }
 
-function UsagePulse({ days, onOpenAnalytics }: { days: UsageSummary['days']; onOpenAnalytics: () => void }) {
+function UsagePulse({ days = [], failed, onOpenAnalytics }: { days?: UsageSummary['days']; failed: boolean; onOpenAnalytics: () => void }) {
   const i18n = useI18n();
-  const [metric, setMetric] = useState('tokens');
-  const values = days.map(({ amount }) => metric === 'tokens' ? amount?.tokens
-    : amount && (amount.cost > 0 || amount.unknownCost === 0) ? amount.cost : undefined);
+  const [metric, setMetric] = useState<'tokens' | 'spend'>('tokens');
+  const values = days.map(({ amount }) => metric === 'tokens' ? reportedTokens(amount)
+    : amount.cost > 0 || amount.unknownCost === 0 ? amount.cost : undefined);
   const peak = Math.max(0, ...values.map((value) => value ?? 0));
   const peakIndex = values.findIndex((item) => item === peak);
   const format = metric === 'tokens' ? (value: number) => i18n.tokens(value, true) : i18n.money;
 
-  return <Tabs.Root value={metric} onValueChange={setMetric} className="tm-panel tm-pulse">
+  return <section className="tm-panel tm-pulse">
     <div className="tm-section-head">
       <h2>{i18n.t('pulse')}</h2>
-      {values.every((value) => value !== undefined) && <span className="tm-muted">
+      {values.length > 0 && values.every((value) => value !== undefined) && <span className="tm-muted">
         {i18n.t('dailyAverage', { value: format(values.reduce<number>((sum, value) => sum + (value ?? 0), 0) / days.length) })}
         {peak > 0 ? ' · ' + i18n.t('peak', { date: i18n.date(new Date(days[peakIndex].date + 'T00:00:00')), value: format(peak) }) : null}
       </span>}
-      <div className="grow" /><TabList label={i18n.t('pulse')} options={[
-        { value: 'tokens', label: i18n.t('tokens') }, { value: 'cost', label: i18n.t('spend') },
-      ]} />
+      <div className="grow" />
+      <div className="tm-tabs" role="group" aria-label={i18n.t('pulse')}>
+        {(['tokens', 'spend'] as const).map((item) => <Button key={item} size="xs"
+          variant={metric === item ? 'secondary' : 'ghost'} aria-pressed={metric === item} onClick={() => setMetric(item)}>
+          {i18n.t(item)}
+        </Button>)}
+      </div>
       <SectionLink onClick={onOpenAnalytics}>{i18n.t('analyticsLink')}</SectionLink>
     </div>
-    <Tabs.Content value={metric} key={metric} className="tm-pulse-plot" data-metric={metric}>
-      {days.map(({ date, amount }, index) => {
-        const value = values[index];
-        const day = i18n.date(new Date(date + 'T00:00:00'));
-        const current = index === days.length - 1;
-        const label = [day, value === undefined ? i18n.t('dash') : format(value),
-          metric === 'cost' && amount?.unknownCost ? i18n.t('unknownPrice', { count: amount.unknownCost }) : ''].filter(Boolean).join(' · ');
-        return <ControlTooltip key={date} label={label}>
-          <Button variant="ghost" className="tm-pulse-column" data-today={current} aria-label={label}>
-            <div className="tm-pulse-bar-area">
-              <span className="tm-pulse-stack" style={{ height: Math.max(3, peak && value ? 80 * value / peak : 0) + '%' }}>
-                <span className="tm-pulse-value">{value === undefined ? i18n.t('dash') : format(value)}</span>
-                <i className="tm-pulse-bar" style={{ animationDelay: index * 11 + 'ms' }} />
-              </span>
-            </div>
-            <span>{current ? i18n.t('todayLabel') : day}</span>
-          </Button>
-        </ControlTooltip>;
-      })}
-    </Tabs.Content>
-  </Tabs.Root>;
+    {days.length ? <UsageStack compact label={i18n.t('pulse')} buckets={days.map(({ date }) => date)}
+      series={[{ id: 'usage', label: i18n.t(metric),
+        color: metric === 'tokens' ? 'var(--accent)' : 'var(--cost)' }]}
+      rows={days.flatMap(({ date }, index) => values[index] === undefined ? []
+        : [{ bucket: date, series: 'usage', value: values[index] }])}
+      format={format} reading={(date, total) => {
+        const index = days.findIndex((day) => day.date === date);
+        const amount = days[index]?.amount;
+        const note = metric === 'spend' && amount?.unknownCost ? i18n.t('unknownPrice', { count: amount.unknownCost })
+          : metric === 'tokens' && amount?.unknownTokens ? i18n.t('unknownTokens', { count: amount.unknownTokens }) : '';
+        return [values[index] === undefined ? i18n.t('dash') : format(total), note].filter(Boolean).join(' · ');
+      }} /> : <p className="tm-state">{i18n.t(failed ? 'noUsageRows' : 'loading')}</p>}
+  </section>;
 }

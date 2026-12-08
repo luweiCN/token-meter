@@ -133,7 +133,7 @@ export function AnalyticsOverview({ context, onOpen }: {
           ]} />
         </Tabs.Root>
       </div>
-      {buckets.length ? <UsageStack key={metric + grouping} buckets={buckets} rows={plotted} series={series} format={fmt} label={t('analyticsTrend')} />
+      {buckets.length ? <UsageStack buckets={buckets} rows={plotted} series={series} format={fmt} label={t('analyticsTrend')} />
         : <p className="tm-state">{!value && !failed ? t('loading') : t('noUsageRows')}</p>}
     </section>
     <section className="tm-panel" aria-label={t('yearActivity')}>

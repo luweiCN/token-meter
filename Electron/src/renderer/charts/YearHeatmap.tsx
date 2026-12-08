@@ -5,7 +5,7 @@ import { useI18n } from '../i18n/index.js';
 import { buildCalendarGrid } from './calendar.js';
 import { placeHeatmapPopover } from './heatmapPlacement.js';
 import { logBucket } from './scale.js';
-import { TOKEN_HEATMAP_BANDS, tokenHeatmapBand } from './tokenHeatmap.js';
+import { tokenHeatmapBand } from './tokenHeatmap.js';
 
 export type HeatmapMetric = 'tokens' | 'costUsdMicros' | 'sessions' | 'events';
 const labels = { tokens: 'tokens', costUsdMicros: 'spend', sessions: 'sessions', events: 'events' } as const;
@@ -24,6 +24,10 @@ export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', mul
   const byProject = metric === 'sessions' || metric === 'events';
   const key = hover ? [hover.date, byProject, multi].join('/') : '';
   const pop = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (rail.current) rail.current.scrollLeft = rail.current.scrollWidth - rail.current.clientWidth;
+  }, [lastDay]);
   const [placement, setPlacement] = useState<ReturnType<typeof placeHeatmapPopover>>();
   useEffect(() => {
     if (!hover) return;
@@ -78,13 +82,11 @@ export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', mul
   const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: 'long' });
   const monthColumns = columns.flatMap((column, index) => column.some(({ date }) => date?.endsWith('-01')) ? [index] : []).slice(-12);
   const day = hover ? all.get(hover.date) : undefined;
-  const level = metric === 'tokens' ? tokenHeatmapBand(day?.tokens ?? 0).level : logBucket(day?.[metric] ?? 0, max);
-  const minimum = TOKEN_HEATMAP_BANDS[level]?.minimumTokens ?? 0;
-  const maximum = TOKEN_HEATMAP_BANDS[level + 1]?.minimumTokens;
-  const band = level === 0 ? t('noActivity') : metric !== 'tokens' ? t('relativeLevel', { level })
-    : maximum === undefined ? t('aboveTokenBand', { low: tokens(minimum, true) })
-    : minimum === 1 ? t('belowTokenBand', { high: tokens(maximum, true) })
-    : t('tokenBand', { low: tokens(minimum, true), high: tokens(maximum, true) });
+  const bandFor = (value: number) => {
+    if (metric === 'tokens') return tokenHeatmapBand(value);
+    const level = logBucket(value, max);
+    return { level, cssColor: 'var(--heat-' + level + ')' };
+  };
   const read = (row: DayReading, name: HeatmapMetric) => {
     if (name === 'tokens') return (!row.tokens && row.tokenUnreportedEvents ? t('dash') : tokens(row.tokens, true)) + (row.tokenUnreportedEvents ? ' †' : '');
     if (name === 'costUsdMicros') return (!row.costUsdMicros && row.costUnknownEvents ? t('dash') : money(row.costUsdMicros)) + (row.costUnknownEvents ? ' †' : '');
@@ -94,7 +96,7 @@ export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', mul
   const changeCell = (date: string, cell: HTMLElement) => setHover((old) => old?.cell === cell ? old : { date, cell });
 
   return <>
-    <div className="tm-heat-scroll">
+    <div className="tm-heat-scroll" ref={rail}>
       <div className="tm-heat-grid" style={{ '--weeks': columns.length } as CSSProperties}
         onMouseLeave={() => setHover(undefined)}>
         {columns.map((column, index) => {
@@ -103,13 +105,13 @@ export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', mul
             <span className="tm-heat-month">{monthStart && monthColumns.includes(index) ? month.format(dateOf(monthStart)) : null}</span>
             {column.map(({ date }, row) => {
               const value = date ? all.get(date)?.[metric] ?? 0 : 0;
-              const tokenBand = metric === 'tokens' ? tokenHeatmapBand(value) : null;
+              const band = bandFor(value);
               return date ? <button key={date} type="button" className="tm-heat-cell"
                 tabIndex={date === lastDay ? 0 : -1}
                 aria-label={t('dateActivity', { date: fullDate.format(dateOf(date)) })}
                 aria-describedby={hover?.date === date ? 'activity-reading' : undefined}
-                style={{ background: tokenBand?.cssColor ?? 'var(--heat-' + logBucket(value, max) + ')' }}
-                data-date={date} data-level={tokenBand?.level ?? logBucket(value, max)}
+                style={{ backgroundColor: band.cssColor }}
+                data-date={date} data-level={band.level}
                 onMouseEnter={(event) => changeCell(date, event.currentTarget)}
                 onFocus={(event) => changeCell(date, event.currentTarget)}
                 onBlur={() => setHover(undefined)}
@@ -138,12 +140,12 @@ export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', mul
         <div className="tm-heat-tip-body">
           <header className="tm-inline flex-wrap">
             <strong>{fullDate.format(dateOf(hover.date))}</strong>
-            <span className="tm-badge">{band}</span>
-            {day?.cacheHit != null && <span className="tm-muted">{t('cacheHit')} {i18n.percent(day.cacheHit)}</span>}
+            <i className="tm-heat-dot" style={{ backgroundColor: bandFor(day?.[metric] ?? 0).cssColor }} aria-hidden="true" />
+            {day?.cacheHit != null && <span className="tm-ok">{t('cacheHit')} {i18n.percent(day.cacheHit)}</span>}
           </header>
           <div className="tm-heat-readings">
-            {(Object.keys(labels) as HeatmapMetric[]).map((reading) => <div key={reading}>
-              <small className="tm-muted">{t(labels[reading])}</small><b>{read(day ?? emptyDay, reading)}</b>
+            {(Object.keys(labels) as HeatmapMetric[]).map((reading) => <div key={reading} data-reading={reading}>
+              <small>{t(labels[reading])}</small><b>{read(day ?? emptyDay, reading)}</b>
             </div>)}
           </div>
           {!!day?.costUnknownEvents && <small className="tm-warn">{t('unknownPrice', { count: day.costUnknownEvents })}</small>}
@@ -153,28 +155,28 @@ export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', mul
             <table><thead><tr>
               <th scope="col">{t(byProject ? 'projects' : 'model')}</th>
               {byProject ? <><td>{t('sessions')}</td><td>{t('events')}</td></>
-                : <><td>{t('tokens')}</td><td>{t('spend')}</td><td>{t('cacheHit')}</td></>}
+                : <><td className="tm-token">{t('tokens')}</td><td className="tm-cost">{t('spend')}</td><td className="tm-ok">{t('cacheHit')}</td></>}
             </tr></thead><tbody>
               {[...detail.rows].sort((a, b) => b[metric] - a[metric]).slice(0, 6).map((row) => <tr key={row.label}>
                 <th scope="row" title={row.label}>{row.label === '未归属项目' ? t('unknownProject') : row.label}</th>
                 {byProject ? <><td>{read(row, 'sessions')}</td><td>{read(row, 'events')}</td></>
-                  : <><td>{read(row, 'tokens')}</td><td>{read(row, 'costUsdMicros')}</td>
-                    <td>{row.cacheHit != null ? i18n.percent(row.cacheHit) : t('dash')}</td></>}
+                  : <><td className="tm-token">{read(row, 'tokens')}</td><td className="tm-cost">{read(row, 'costUsdMicros')}</td>
+                    <td className="tm-ok">{row.cacheHit != null ? i18n.percent(row.cacheHit) : t('dash')}</td></>}
               </tr>)}
             </tbody></table>
           </>}
           {detail?.key === key && detail.devices && detail.devices.length > 1 && <>
             <h4>{t('deviceBreakdown')}</h4>
             <table><thead><tr>
-              <th scope="col">{t('devices')}</th><td>{t('tokens')}</td><td>{t('spend')}</td><td>{t('cacheHit')}</td>
+              <th scope="col">{t('devices')}</th><td className="tm-token">{t('tokens')}</td><td className="tm-cost">{t('spend')}</td><td className="tm-ok">{t('cacheHit')}</td>
             </tr></thead><tbody>{detail.devices.slice(0, 6).map((device) => {
               const eligible = device.input != null && device.cacheRead != null && device.cacheWrite != null
                 ? device.input + device.cacheRead + device.cacheWrite : 0;
               return <tr key={device.id}>
                 <th scope="row" title={device.name}>{device.name}</th>
-                <td>{!device.tokens && device.unknownTokens ? t('dash') : tokens(device.tokens, true)}{device.unknownTokens ? ' †' : ''}</td>
-                <td>{device.costMicros == null || (!device.costMicros && device.unknownCost) ? t('dash') : money(device.costMicros)}{device.unknownCost ? ' †' : ''}</td>
-                <td>{eligible > 0 && device.cacheRead != null ? i18n.percent(device.cacheRead / eligible) : t('dash')}</td>
+                <td className="tm-token">{!device.tokens && device.unknownTokens ? t('dash') : tokens(device.tokens, true)}{device.unknownTokens ? ' †' : ''}</td>
+                <td className="tm-cost">{device.costMicros == null || (!device.costMicros && device.unknownCost) ? t('dash') : money(device.costMicros)}{device.unknownCost ? ' †' : ''}</td>
+                <td className="tm-ok">{eligible > 0 && device.cacheRead != null ? i18n.percent(device.cacheRead / eligible) : t('dash')}</td>
               </tr>;
             })}</tbody></table>
           </>}

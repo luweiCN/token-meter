@@ -43,12 +43,11 @@ export function AppShell() {
     section: 'window',
     key: 0
   });
-  const [windowRequest, setWindowRequest] = useState<string>();
   const [quotaReport, setQuotaReport] = useState<WindowReport | null>(null);
   const [quotaFailed, setQuotaFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [scanError, setScanError] = useState(false);
-  const inventory = useDeviceInventory();
+  const { inventory, pending: inventoryPending } = useDeviceInventory();
   const loadQuota = useCallback(async () => {
     try {
       setQuotaReport(await window.tokenMeter.windows.report({}));
@@ -206,7 +205,6 @@ export function AppShell() {
   }
 
   function navigate(next: RouteName) {
-    setWindowRequest(undefined);
     if (next === 'settings' && route !== 'settings') setSettingsNav({ section: 'window', key: 0 });
     setRoute(next);
   }
@@ -218,14 +216,14 @@ export function AppShell() {
       refresh={() => void refresh()} refreshing={refreshing} deviceCount={inventory?.report.devices.length ?? 0}
       quotaAlert={hasQuotaAlert}>
       {scanError && <p className="tm-state tm-warn" role="status">{i18n.t('loadFailed')}</p>}
-      {route === 'dashboard' && <Overview quotas={quotas} inventory={inventory}
-        onOpenQuota={(key) => { setWindowRequest(key); setRoute('providers'); }}
+      {route === 'dashboard' && <Overview quotas={quotas} inventory={inventory} inventoryPending={inventoryPending}
+        onOpenQuota={() => navigate('providers')}
         onOpenSessions={() => navigate('sessions')} onOpenAnalytics={() => navigate('analysis')} />}
       {analytics && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
         <Analytics route={route as AnalyticsView} onRoute={navigate} inventory={inventory} />
       </Suspense>}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
-      {route === 'providers' && <Providers quotas={quotas} initialWindow={windowRequest}
+      {route === 'providers' && <Providers quotas={quotas}
         loading={!quotaReport && !quotaFailed} failed={quotaFailed}
         onReload={reloadQuota} onManageProviders={openProviderSettings} />}
       {route === 'settings' && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>

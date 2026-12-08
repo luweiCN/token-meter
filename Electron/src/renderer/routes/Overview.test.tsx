@@ -2,9 +2,10 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ActivityRow, DeviceReport, OverviewReady, SessionStateEvent } from '../api.js';
+import type { ActivityRow, DeviceReport, OverviewReady, SessionStateEvent, WindowAccount } from '../api.js';
 import { TooltipProvider } from '../components/ui/tooltip.js';
 import { Overview } from './Overview.js';
+import { quotaProviderCard } from './quotaData.js';
 import type { DeviceInventory } from './overviewScopes.js';
 
 let sessionEvent: ((event: SessionStateEvent) => void) | undefined;
@@ -41,13 +42,13 @@ const report: DeviceReport = {
   ],
   agents: [], quotas: [], tokens: 270, costMicros: 200_000, unknownCost: 3, unknownTokens: 1,
 };
-const queryDevices = vi.fn(async () => report);
+const queryDevices = vi.fn(async (_scope: string, _from: string, _to: string) => report);
 
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView ??= () => {};
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
   vi.spyOn(navigator, 'language', 'get').mockReturnValue('en');
-  queryDevices.mockClear();
+  queryDevices.mockReset().mockResolvedValue(report);
   vi.stubGlobal('tokenMeter', {
     overview: {
       query: vi.fn(async () => fixture), onInvalidate: () => () => {},
@@ -103,6 +104,7 @@ it('defaults to all devices, switches to remote and local usage, and labels loca
   await waitFor(() => expect(hero.getByText('150')).toBeTruthy());
   expect(hero.queryByText(/main sessions/)).toBeNull();
   expect(hero.getByText('† Missing token counts (1)')).toBeTruthy();
+  expect(await screen.findByText('All-time session count unavailable for this device')).toBeTruthy();
 
   scope.focus();
   await user.keyboard('{Enter}');
@@ -110,4 +112,58 @@ it('defaults to all devices, switches to remote and local usage, and labels loca
   await waitFor(() => expect(hero.getByText('120')).toBeTruthy());
   expect(hero.getByText('2 main sessions')).toBeTruthy();
   expect(queryDevices).toHaveBeenCalledWith('', '2026-12-03', '2026-12-03');
+});
+
+it('opens window details in Overview and keeps the all-time local KPI visible after closing it', async () => {
+  const user = userEvent.setup();
+  const onOpenQuota = vi.fn();
+  const account: WindowAccount = {
+    provider: 'codex', label: 'Pro', devices: [], tokens: 0, costMicros: 0, windows: [
+      { id: 'codex-secondary', label: '7d', remainingPercent: 0, resetAt: '2099-12-09T10:00:00Z', tokens: 1, costMicros: 0 },
+    ],
+    balances: [{ label: 'Credits', amount: '0.005', isCredit: true }],
+  };
+  render(<TooltipProvider><Overview quotas={[quotaProviderCard('codex', 'Codex', [account])]} onOpenQuota={onOpenQuota}
+    onOpenSessions={vi.fn()} onOpenAnalytics={vi.fn()} /></TooltipProvider>);
+  const total = await screen.findByRole('heading', { name: 'All-time total' });
+  expect(total.parentElement?.textContent).toContain('300');
+  expect(total.parentElement?.textContent).toContain('10 main sessions');
+  expect(screen.getByText('<0.01')).toHaveProperty('title', '0.005');
+  await user.click(screen.getByRole('button', { name: /Codex/ }));
+  const sheet = await screen.findByRole('dialog', { name: /Codex.*Window details/ });
+  expect(within(sheet).getByText('Using credits')).toBeTruthy();
+  expect(onOpenQuota).not.toHaveBeenCalled();
+  await user.keyboard('{Escape}');
+  await user.click(screen.getByRole('button', { name: 'Open Quotas' }));
+  expect(onOpenQuota).toHaveBeenCalledOnce();
+});
+
+it('waits for all seven device readings and preserves the actual ratio across metric changes', async () => {
+  const user = userEvent.setup();
+  let finishHistory = () => {};
+  const history = new Promise<void>((resolve) => { finishHistory = resolve; });
+  queryDevices.mockImplementation(async (_, from, to) => {
+    await history;
+    return {
+      ...report, costMicros: from === to && from === '2026-12-03' ? 1_000_000 : 600_000,
+      tokens: !from ? 17_000 : from === to && from === '2026-12-03' ? 2_700 : 1_200,
+    };
+  });
+  mount({ today: fixture.today, requestedAt: Date.now(), report });
+  expect(document.querySelector('.tm-usage-bar')).toBeNull();
+  await act(async () => { finishHistory(); });
+  const today = await waitFor(() => {
+    const bar = document.querySelector<HTMLElement>('.tm-usage-target[data-latest="true"] .tm-usage-bar');
+    expect(bar?.style.getPropertyValue('--bar-ratio')).toBe('0.1');
+    return bar!;
+  });
+  const lifetime = await screen.findByRole('heading', { name: 'All-time total' });
+  expect(lifetime.parentElement?.textContent).toContain('17K');
+  expect(lifetime.parentElement?.textContent).toContain('10 main sessions · Local only');
+  const controls = screen.getByRole('group', { name: '7-day usage pulse' });
+  await user.click(within(controls).getByRole('button', { name: 'Spend' }));
+  expect(today.isConnected).toBe(true);
+  expect(today.style.getPropertyValue('--bar-ratio')).toBe('0.2');
+  expect(queryDevices).toHaveBeenCalledWith('', '', '');
+  queryDevices.mockResolvedValue(report);
 });

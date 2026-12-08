@@ -1,5 +1,9 @@
 import type Database from 'better-sqlite3';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { nextLocalDay, type UsageFilter } from '../shared/usageFilter.js';
+import { mainWorktreePath } from '../shared/worktree.js';
 
 /// 项目卡片一枚（OpenDesign 稿 view-projects）。成本/token 从 daily_rollup
 /// 按 project_id 聚合；会话数是主会话口径（与会话页一致）。
@@ -8,6 +12,9 @@ export interface ProjectCard {
   displayName: string;
   /// 已脱敏：~ 开头的相对家目录路径。
   pathLabel: string;
+  isGitRepo: boolean;
+  /// 使用与 pathLabel 相同的脱敏规则。
+  gitRootPath?: string;
   sessionsCount: number;
   costUsdMicros: number;
   costUnknownEvents: number;
@@ -44,6 +51,26 @@ export interface ProjectDetail {
 }
 
 const SPARK_DAYS = 14;
+
+function gitRoot(path: string, cache: Map<string, string | undefined>): string | undefined {
+  const absolute = path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
+  if (!isAbsolute(absolute)) return undefined;
+  let candidate = normalize(absolute);
+  const checked: string[] = [];
+  while (!cache.has(candidate)) {
+    checked.push(candidate);
+    if (existsSync(join(candidate, '.git'))) {
+      cache.set(candidate, candidate);
+      break;
+    }
+    const parent = dirname(candidate);
+    if (parent === candidate) break;
+    candidate = parent;
+  }
+  const root = cache.get(candidate);
+  for (const directory of checked) cache.set(directory, root);
+  return root;
+}
 
 function scope(filter: UsageFilter) {
   const precise = filter.fromEpochMs !== undefined || filter.toEpochMs !== undefined;
@@ -95,7 +122,7 @@ export class ProjectsRepository {
          GROUP BY p.id
          ORDER BY costUsdMicros DESC, tokensTotal DESC`
       )
-      .all(...usage.params, filter.search || null, filter.search || null) as Array<Omit<ProjectCard, 'pathLabel' | 'sessionsCount' | 'spark'> & { canonicalPath: string }>;
+      .all(...usage.params, filter.search || null, filter.search || null) as Array<Omit<ProjectCard, 'pathLabel' | 'sessionsCount' | 'spark' | 'isGitRepo' | 'gitRootPath'> & { canonicalPath: string }>;
 
     const sessionCounts = new Map(
       (this.db
@@ -131,12 +158,19 @@ export class ProjectsRepository {
       inner.set(row.date, row.cost);
     }
 
-    return totals.map(({ canonicalPath, ...rest }) => ({
-      ...rest,
-      pathLabel: redactPath(canonicalPath),
-      sessionsCount: sessionCounts.get(rest.id) ?? 0,
-      spark: dates.map((date) => sparkByProject.get(rest.id)?.get(date) ?? 0)
-    }));
+    const roots = new Map<string, string | undefined>();
+    return totals.map(({ canonicalPath, ...rest }) => {
+      const worktreeRoot = mainWorktreePath(canonicalPath);
+      const root = (worktreeRoot && gitRoot(worktreeRoot, roots)) || gitRoot(canonicalPath, roots);
+      return {
+        ...rest,
+        pathLabel: redactPath(canonicalPath),
+        isGitRepo: root !== undefined,
+        gitRootPath: root ? redactPath(root) : undefined,
+        sessionsCount: sessionCounts.get(rest.id) ?? 0,
+        spark: dates.map((date) => sparkByProject.get(rest.id)?.get(date) ?? 0)
+      };
+    });
   }
 
   detail(projectId: number, filter: UsageFilter = {}, memberIds: number[] = []): ProjectDetail | null {

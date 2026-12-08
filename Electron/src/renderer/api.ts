@@ -5,6 +5,9 @@ export type { AppLanguage } from '../shared/appLanguage.js';
 import type { PairingAPI } from '../shared/pairing.js';
 import type { DayModelRow, DayProjectRow, OverviewPayload, SubagentRow } from '../main/overviewRepository.js';
 
+import type { ProjectCard, ProjectDetail } from '../main/projectsRepository.js';
+export type { ProjectCard, ProjectDetail } from '../main/projectsRepository.js';
+
 export type { OverviewPayload, OverviewReady, OverviewEmpty } from '../main/overviewRepository.js';
 export type {
   OverviewKpis,
@@ -511,44 +514,6 @@ export interface SessionProjectOption {
   id: number;
   displayName: string;
   sessionsCount: number;
-}
-
-/// 项目卡片（view-projects）。成本/token 从 daily_rollup 按项目聚合。
-export interface ProjectCard {
-  id: number;
-  displayName: string;
-  pathLabel: string;
-  sessionsCount: number;
-  costUsdMicros: number;
-  costUnknownEvents: number;
-  tokensTotal: number;
-  tokenUnreportedEvents: number;
-  /// 近 14 天每日花费（USD micros），日对齐补零。
-  spark: number[];
-  lastActiveDate: string | null;
-}
-
-export interface ProjectDetail {
-  id: number;
-  displayName: string;
-  pathLabel: string;
-  sessionsCount: number;
-  activeDays: number;
-  lastActiveDate: string | null;
-  costUsdMicros: number;
-  costUnknownEvents: number;
-  tokensTotal: number;
-  tokenUnreportedEvents: number;
-  dailyCost: Array<{ date: string; costUsdMicros: number }>;
-  models: Array<{ model: string; tokens: number; tokenUnreportedEvents: number; costUsdMicros: number }>;
-  agents: Array<{
-    providerId: string;
-    tokens: number;
-    tokenUnreportedEvents: number;
-    costUsdMicros: number;
-    creditsPicos: string;
-    creditEvents: number;
-  }>;
 }
 
 export interface ScanRootSummary {
