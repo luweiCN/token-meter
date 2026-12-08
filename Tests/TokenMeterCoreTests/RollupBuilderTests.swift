@@ -2,6 +2,53 @@ import XCTest
 @testable import TokenMeterCore
 
 final class RollupBuilderTests: XCTestCase {
+    func testIncrementalEqualsFullAfterSubagentReparentingAndEventChanges() throws {
+        let database = try makeDatabase()
+        let builder = RollupBuilder(database: database)
+        try database.execute("""
+            INSERT INTO agent_sessions (id, source_kind, source_session_key, root_session_key, scan_root_id, project_id, provider_id, source_revision)
+            VALUES (2, 'claude_jsonl', 'child', 's1', 1, 1, 'claude-code', 'r'),
+                   (3, 'claude_jsonl', 'grandchild', 'child', 1, 1, 'claude-code', 'r');
+            """)
+        try insertEvent(database, seq: 1, iso: "2026-07-08T15:30:00Z", model: "known", input: 10, cost: 100)
+        try insertEvent(database, seq: 2, iso: "2026-07-08T16:30:00Z", model: "unknown", input: 20, cost: nil)
+        try insertEvent(database, seq: 3, iso: "2026-07-09T16:30:00Z", model: "unknown", input: 30, cost: nil)
+        try insertEvent(database, seq: 4, iso: "2026-07-06T10:00:00Z", model: "known", input: 40, cost: 400)
+        try database.execute("""
+            UPDATE usage_events SET session_id = 2 WHERE event_seq = 2;
+            UPDATE usage_events SET session_id = 3 WHERE event_seq = 3;
+            """)
+        let writer = UsageEventWriter(database: database, costCalculator: CostCalculator(canonicalModels: [:]))
+        try writer.flattenRootSessionKeys()
+        try builder.rebuildAll()
+
+        try database.execute("""
+            UPDATE agent_sessions SET root_session_key = NULL WHERE id = 2;
+            UPDATE agent_sessions SET root_session_key = 'child' WHERE id = 3;
+            UPDATE usage_events SET observed_epoch_ms = observed_epoch_ms + 86400000, tokens_input = 50 WHERE event_seq = 2;
+            DELETE FROM usage_events WHERE event_seq = 1;
+            CREATE TEMP TRIGGER keep_unrelated_date BEFORE DELETE ON daily_rollup
+            WHEN old.usage_date = '2026-07-06' BEGIN SELECT RAISE(ABORT, 'unrelated date'); END;
+            """)
+        let changes = try builder.rebuildPending(forceFull: false, flatten: writer.flattenRootSessionKeys)
+        XCTAssertEqual(changes.sessionIds, [1, 2, 3])
+        XCTAssertEqual(changes.usageDates, ["2026-07-08", "2026-07-09", "2026-07-10"])
+        XCTAssertFalse(changes.requiresFullRollup)
+        try builder.rebuildIncremental(sessionIds: changes.sessionIds, usageDates: changes.usageDates)
+
+        let sessionSQL = "SELECT * FROM session_rollup ORDER BY session_id"
+        let dailySQL = "SELECT * FROM daily_rollup ORDER BY usage_date, provider_id, source_kind, project_id, model_canonical"
+        let activitySQL = "SELECT * FROM daily_active_sessions ORDER BY usage_date, provider_id, root_session_key"
+        let queries = [sessionSQL, dailySQL, activitySQL]
+        let incremental = try queries.map { try database.query($0) }
+        XCTAssertEqual(incremental[2].last?.string("root_session_key"), "claude_jsonl:child")
+        XCTAssertEqual(incremental[2].last?.int("sessions_count"), 2)
+        XCTAssertEqual(incremental[1].last?.int("cost_unknown_events"), 2)
+        try database.execute("DROP TRIGGER keep_unrelated_date")
+        try builder.rebuildAll()
+        XCTAssertEqual(try queries.map { try database.query($0) }, incremental)
+    }
+
     override func setUp() {
         super.setUp()
         // 不设 TZ 的话，UTC 环境下 UTC 日期与本地日期相同，

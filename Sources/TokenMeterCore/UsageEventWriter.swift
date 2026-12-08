@@ -101,6 +101,7 @@ public final class UsageEventWriter {
               SELECT root_key FROM ultimate WHERE child_id = agent_sessions.id
             )
             WHERE id IN (SELECT child_id FROM ultimate)
+              AND root_session_key IS NOT (SELECT root_key FROM ultimate WHERE child_id = agent_sessions.id)
             """
         )
     }

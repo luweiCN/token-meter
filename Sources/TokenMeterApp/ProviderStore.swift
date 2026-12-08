@@ -150,8 +150,6 @@ final class ProviderStore: ObservableObject {
                 try TokenMeterDatabaseMigrator.migrate(openedDatabase)
                 try settingsStore.importConfigIfNeeded(config)
                 self.settingsSnapshot = try settingsStore.snapshot()
-                // 瞬态表：上个进程留下的 live 会话状态全部作废。
-                try liveSessions?.clearAll()
             } catch {
                 self.localIndexStatusText = "本地会话索引不可用"
             }
@@ -323,11 +321,33 @@ final class ProviderStore: ObservableObject {
 
     /// hooks 上报入口（IPC agent.sessionEvent）：写 live_sessions 表，
     /// Electron 的 isLive 判定直读该表。
-    func applyAgentSessionEvent(_ event: AgentSessionEvent) throws {
+    func applyAgentSessionEvent(_ event: AgentSessionEvent) throws -> [(agentKind: String, sessionId: String)] {
         guard let liveSessions else {
             throw ProviderStoreError.liveSessionsUnavailable
         }
-        try liveSessions.apply(event)
+        return try liveSessions.apply(event)
+    }
+
+    func reapAgentSessions() throws -> [(agentKind: String, sessionId: String)] {
+        try liveSessions?.reapDeadProcesses() ?? []
+    }
+
+    var hasActiveAgentSessions: Bool {
+        (try? liveSessions?.hasActiveSessions()) == true
+    }
+
+    func watchedLogRoots(settings: SettingsSnapshot?) throws -> [(rootId: Int64, paths: [String])] {
+        guard let database else { return [] }
+        return try LocalAgentScanner.enabledRoots(in: database, settings: settings).compactMap { row in
+            guard let id = row.int("id"), let primary = row.string("root_path") else { return nil }
+            var paths = [primary, row.string("auxiliary_path")].compactMap { $0 }
+            let sourceDatabase = row.string("source_db_path") ??
+                (row.string("kind") == SourceKind.opencodeSQLite.rawValue ? primary : nil)
+            if let sourceDatabase {
+                paths += [sourceDatabase, sourceDatabase + "-wal", sourceDatabase + "-journal"]
+            }
+            return (id, paths)
+        }
     }
 
     func seedDefaultScanRoots() {
@@ -470,7 +490,7 @@ final class ProviderStore: ObservableObject {
     }
 
     @discardableResult
-    func refreshLocalAgentIndex() async -> LocalIndexRefreshResult {
+    func refreshLocalAgentIndex(rootIDs: Set<Int64>? = nil) async -> LocalIndexRefreshResult {
         guard !isScanPaused else {
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已暂停")
         }
@@ -478,7 +498,7 @@ final class ProviderStore: ObservableObject {
         // 单飞：await scanner 时会让出 MainActor，定时器 / IPC 双入口能重入本函数。
         // 不挡的话增量扫描会并发堆叠（实测 16 路把 CPU 顶到 150%+），必须显式互斥。
         guard !isRefreshingLocalIndex else {
-            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行")
+            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行", busy: true)
         }
         isRefreshingLocalIndex = true
         defer { isRefreshingLocalIndex = false }
@@ -490,20 +510,25 @@ final class ProviderStore: ObservableObject {
 
         let enabledRoots: [SQLiteRow]
         do {
-            enabledRoots = try LocalAgentScanner.enabledRoots(in: database, settings: settingsSnapshot)
+            let roots = try LocalAgentScanner.enabledRoots(in: database, settings: settingsSnapshot)
+            enabledRoots = rootIDs.map { ids in roots.filter { $0.int("id").map(ids.contains) == true } } ?? roots
         } catch {
             localIndexStatusText = "本地会话索引不可用"
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .unavailable, message: localIndexStatusText)
         }
         let ids = enabledRoots.compactMap { $0.int("id") }
         let failedIDs: Set<Int64>
+        let changed: Bool
         do {
-            failedIDs = Set(try await scanner.scanRoots(ids: ids).keys)
+            let result = try await scanner.scanRootsWithChanges(ids: ids)
+            failedIDs = Set(result.failures.keys)
+            changed = result.changed
         } catch LocalAgentScannerError.scanAlreadyInProgress {
-            await reloadTodaySummary()
-            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行")
+            if rootIDs == nil { await reloadTodaySummary() }
+            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行", busy: true)
         } catch {
             failedIDs = Set(ids)
+            changed = false
         }
         let failures = failedIDs.count
         let scanned = ids.count - failures
@@ -530,9 +555,9 @@ final class ProviderStore: ObservableObject {
         if scanned > 0 {
             localIndexUpdatedAt = Date()
         }
-        await reloadTodaySummary()
+        if changed || rootIDs == nil { await reloadTodaySummary() }
 
-        return LocalIndexRefreshResult(scanned: scanned, failures: failures, status: status, message: localIndexStatusText)
+        return LocalIndexRefreshResult(scanned: scanned, failures: failures, status: status, message: localIndexStatusText, changed: changed)
     }
 
 
@@ -556,4 +581,15 @@ struct LocalIndexRefreshResult {
     let failures: Int
     let status: LocalIndexRefreshStatus
     let message: String
+    let changed: Bool
+    let busy: Bool
+
+    init(scanned: Int, failures: Int, status: LocalIndexRefreshStatus, message: String, changed: Bool = false, busy: Bool = false) {
+        self.scanned = scanned
+        self.failures = failures
+        self.status = status
+        self.message = message
+        self.changed = changed
+        self.busy = busy
+    }
 }

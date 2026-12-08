@@ -2,7 +2,7 @@
 // managed by TokenMeter; reinstalling or updating the app overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 // TOKENMETER_INTEGRATION_ID=omp
-// TOKENMETER_INTEGRATION_VERSION=2
+// TOKENMETER_INTEGRATION_VERSION=3
 // @ts-nocheck
 //
 // 只做生命周期上报（TokenMeter 的实时会话点亮），不做完整的运行状态机。
@@ -84,7 +84,7 @@ export default function (pi) {
   });
 
   on("agent_end", (_event, ctx) => {
-    send("heartbeat", remember(ctx), process.cwd());
+    send("idle", remember(ctx), process.cwd());
   });
 
   // 工具等待批准 = 阻塞（herdr 同语义的 tool_approval named block）；

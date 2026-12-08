@@ -1,10 +1,10 @@
 #!/bin/sh
 # installed by TokenMeter
 # managed by TokenMeter; reinstalling or updating the app overwrites this file.
-# TOKENMETER_INTEGRATION_VERSION=2
+# TOKENMETER_INTEGRATION_VERSION=3
 #
 # 用法：tokenmeter-agent-hook.sh <agentKind> <event>
-#   agentKind: claudeCode | codex     event: start | heartbeat | blocked | stop
+#   agentKind: claudeCode | codex     event: start | heartbeat | blocked | idle | stop
 # stdin 是 agent 的 hook JSON（含 session_id / cwd）。
 # $PPID 即 agent 进程（生态同款取法，supacode 亦如此）——start 事件靠它
 # 把同进程的旧会话置 ended（/resume 切会话场景）。
@@ -41,6 +41,17 @@ finally:
         os.unlink(input_path)
     except Exception:
         pass
+
+if not isinstance(payload, dict):
+    raise SystemExit(0)
+
+if (
+    agent == "claudeCode"
+    and event == "blocked"
+    and payload.get("hook_event_name") == "Notification"
+    and payload.get("notification_type") == "idle_prompt"
+):
+    event = "idle"
 
 session_id = str(payload.get("session_id") or payload.get("sessionId") or "")
 cwd = str(payload.get("cwd") or "")

@@ -3,6 +3,32 @@ import Foundation
 @testable import TokenMeterCore
 
 final class SettingsStoreTests: XCTestCase {
+    func testAppLanguageMigrationDefaultsAndRoundTrip() throws {
+        let database = try SQLiteDatabase(path: ":memory:")
+        try database.execute("CREATE TABLE app_settings (id INTEGER PRIMARY KEY); INSERT INTO app_settings VALUES (1)")
+        try TokenMeterDatabaseMigrator.migrate(database)
+        let store = SettingsStore(database: database)
+        XCTAssertEqual(try store.snapshot().appLanguage, .system)
+        XCTAssertEqual(try database.query("SELECT app_language FROM app_settings WHERE id = 1").first?.string("app_language"), "system")
+
+        for (version, language) in [AppLanguage.zhCN, .en, .system].enumerated() {
+            let patch = SettingsPatch(appLanguage: language)
+            let data = try JSONEncoder().encode(patch)
+            XCTAssertEqual(try (JSONSerialization.jsonObject(with: data) as? [String: String])?["appLanguage"], language.rawValue)
+            let decoded = try JSONDecoder().decode(SettingsPatch.self, from: data)
+            let applied = try store.apply(decoded, expectedVersion: version, updatedBy: .swift)
+            try TokenMeterDatabaseMigrator.migrate(database)
+            let snapshot = try store.snapshot()
+            XCTAssertEqual(snapshot.version, applied.requestedVersion)
+            XCTAssertEqual(snapshot.appLanguage, language)
+            XCTAssertEqual(try JSONDecoder().decode(SettingsSnapshot.self, from: JSONEncoder().encode(snapshot)), snapshot)
+        }
+
+        XCTAssertEqual(try JSONDecoder().decode(SettingsSnapshot.self, from: Data(#"{"version":1}"#.utf8)).appLanguage, .system)
+        let legacyPatch = try JSONDecoder().decode(SettingsPatch.self, from: Data(#"{"autoRefreshSeconds":90}"#.utf8))
+        XCTAssertNil(legacyPatch.appLanguage)
+    }
+
     func testResetAutoRedeemDefaultsOffAndRequiresExplicitOne() throws {
         let database = try SQLiteDatabase(path: ":memory:")
         try TokenMeterDatabaseMigrator.migrate(database)

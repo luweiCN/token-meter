@@ -48,7 +48,7 @@ public final class SettingsStore {
     }
 
     public func snapshot() throws -> SettingsSnapshot {
-        let version = Int(try database.query("SELECT coalesce(max(version), 0) AS version FROM settings")[0].int("version") ?? 0)
+        let version = try settingsVersion()
         let primaryProviderId = try settingString("menuBar.primaryProviderId")
         let autoRefreshSeconds = Int(try settingInt("scan.autoRefreshSeconds") ?? 300)
         let enabledAgentKinds = try settingStringArray("filters.enabledAgentKinds") ?? []
@@ -85,7 +85,9 @@ public final class SettingsStore {
             menuBarAppearance: menuBarAppearance(),
             displayCurrency: (try? settingString("display.currency"))
                 .flatMap(DisplayCurrency.init(rawValue:)) ?? .cny,
-            codexResetAutoRedeemEnabled: (try? settingInt("codex.resetCredits.autoRedeemEnabled")) == 1
+            codexResetAutoRedeemEnabled: (try? settingInt("codex.resetCredits.autoRedeemEnabled")) == 1,
+            appLanguage: try database.query("SELECT app_language FROM app_settings WHERE id = 1")
+                .first?.string("app_language").flatMap(AppLanguage.init(rawValue:)) ?? .system
         )
     }
 
@@ -154,6 +156,11 @@ public final class SettingsStore {
             if let enabledAgentKinds = patch.enabledAgentKinds {
                 try validateEnabledAgentKinds(enabledAgentKinds)
                 try setJSON("filters.enabledAgentKinds", json: jsonString(enabledAgentKinds), version: nextVersion, updatedBy: updatedBy)
+            }
+            if let appLanguage = patch.appLanguage {
+                try database.execute("UPDATE app_settings SET app_language = ? WHERE id = 1", [.text(appLanguage.rawValue)])
+                // 保持 Electron 现有 max(version) 序列，语言值仅存在 app_settings。
+                try setJSON("appSettings.revision", json: "null", version: nextVersion, updatedBy: updatedBy)
             }
             try database.execute("COMMIT")
         } catch {

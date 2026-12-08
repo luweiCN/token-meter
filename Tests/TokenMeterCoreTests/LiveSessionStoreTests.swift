@@ -1,7 +1,85 @@
+import Darwin
 import XCTest
 @testable import TokenMeterCore
 
 final class LiveSessionStoreTests: XCTestCase {
+    func testFourStatesAndSameProcessSwitch() throws {
+        let (store, database) = try makeStore()
+        for (kind, state, blocked) in [
+            ("start", "running", 0), ("blocked", "running", 1), ("heartbeat", "running", 0),
+            ("idle", "idle", 0), ("stop", "ended", 0)
+        ] {
+            try database.execute("UPDATE live_sessions SET last_seen_at = '2000-01-01 00:00:00'")
+            try store.apply(XCTUnwrap(event(kind, ownerPid: kind == "start" ? "42" : nil)))
+            let row = try XCTUnwrap(database.query("SELECT * FROM live_sessions").first)
+            XCTAssertEqual(row.string("state"), state)
+            XCTAssertEqual(row.int("blocked"), Int64(blocked))
+            XCTAssertEqual(row.int("owner_pid"), 42)
+            XCTAssertNotEqual(row.string("last_seen_at"), "2000-01-01 00:00:00")
+        }
+
+        try store.apply(XCTUnwrap(event("idle")))
+        let switched = try store.apply(XCTUnwrap(event("start", sessionId: "s2", ownerPid: "42")))
+        XCTAssertEqual(switched.map(\.sessionId), ["s1"])
+        XCTAssertEqual(try store.runningSessions().map(\.sessionId), ["s2"])
+    }
+
+    func testReapsExitedProcessesAndExpiredSessions() throws {
+        let (store, database) = try makeStore()
+        for (kind, sessionId, pid) in [
+            ("blocked", "dead-running", "42"), ("idle", "dead-idle", "42"),
+            ("heartbeat", "live-running", "43"), ("idle", "expired-idle", "43"),
+            ("idle", "fresh-idle", "43"), ("heartbeat", "orphan", nil), ("idle", "idle-orphan", nil)
+        ] {
+            try store.apply(XCTUnwrap(event(kind, sessionId: sessionId, ownerPid: pid)))
+        }
+        try database.execute("""
+            UPDATE live_sessions SET last_seen_at = datetime('now', '-6 minutes')
+            WHERE session_id IN ('orphan', 'live-running')
+            """)
+        try database.execute("""
+            UPDATE live_sessions SET last_seen_at = datetime('now', '-31 minutes')
+            WHERE session_id IN ('expired-idle', 'idle-orphan')
+            """)
+        var probes: [Int32] = []
+        let ended = try store.reapDeadProcesses { pid in
+            probes.append(pid)
+            return pid == 43
+        }
+        XCTAssertEqual(ended.map(\.sessionId), ["dead-idle", "dead-running", "expired-idle", "idle-orphan", "orphan"])
+        XCTAssertEqual(probes, [42, 43])
+        XCTAssertEqual(try store.runningSessions().map(\.sessionId), ["live-running"])
+        XCTAssertEqual(try database.query("SELECT blocked FROM live_sessions WHERE session_id = 'dead-running'").first?.int("blocked"), 0)
+        XCTAssertTrue(try store.reapDeadProcesses { _ in true }.isEmpty)
+    }
+
+    func testSignalProbeTreatsEPERMAsAliveAndESRCHAsExited() {
+        XCTAssertTrue(LiveSessionStore.defaultProcessAlive(getpid()))
+        for (failure, alive) in [(EPERM, true), (ESRCH, false), (EINTR, true)] {
+            XCTAssertEqual(LiveSessionStore.processAlive(42) { pid, signal in
+                XCTAssertEqual(pid, 42)
+                XCTAssertEqual(signal, 0)
+                errno = failure
+                return -1
+            }, alive)
+        }
+    }
+
+    func testLegacyMigrationPreservesRowsAndAllowsIdle() throws {
+        let database = try SQLiteDatabase(path: ":memory:")
+        try database.execute(TokenMeterDatabaseSchema.runtimeTables.replacingOccurrences(of: ", 'idle'", with: ""))
+        try database.execute("""
+            INSERT INTO live_sessions(agent_kind, session_id, cwd, owner_pid, state, blocked, started_at, last_seen_at)
+            VALUES ('claudeCode', 's1', '/project', 11, 'running', 1, '2000-01-01', '2000-01-02')
+            """)
+        let oldRows = try database.query("SELECT * FROM live_sessions")
+        try TokenMeterDatabaseMigrator.migrate(database)
+        try TokenMeterDatabaseMigrator.migrate(database)
+        XCTAssertEqual(try database.query("SELECT * FROM live_sessions"), oldRows)
+        try LiveSessionStore(database: database).apply(XCTUnwrap(event("idle")))
+        XCTAssertEqual(try database.query("SELECT state FROM live_sessions").first?.string("state"), "idle")
+    }
+
     private func makeStore() throws -> (store: LiveSessionStore, database: SQLiteDatabase) {
         let database = try SQLiteDatabase(path: ":memory:")
         try database.execute(TokenMeterDatabaseSchema.runtimeTables)

@@ -32,24 +32,14 @@ public enum TokenMeterDatabaseSchema {
     /// 19：Qoder 正数 Credits + 全零 Token 计数器改判为 Token 未提供，重扫历史事件
     public static let derivedVersion: Int64 = 20
 
-    /// 用户配置。永不删除。这三张表存的是无法从会话文件重建的东西：
-    /// - settings：过滤器 / 菜单栏偏好 / 自动刷新间隔
-    /// - provider_config_overrides：各 provider 的启用、显示名、菜单顺序
-    /// - scan_roots：扫描哪些目录（用户可能加了自定义路径），及其扫描状态列
-    /// 全是 CREATE TABLE IF NOT EXISTS，幂等，每次启动都跑也安全。以后要加列，请用
-    /// `ALTER TABLE ... ADD COLUMN`（同样幂等），永远不要把配置表卷进 derivedVersion 的重建。
-    /// 运行时瞬态状态。既非用户配置（可随时清）也非派生数据（不卷入 derivedVersion 重建）：
-    /// - live_sessions：hooks 上报的「运行中」会话。真相在各 agent 的 hooks 事件流里，
-    ///   app 重启后旧状态无意义，启动时 DROP+CREATE 整表重建——僵尸会话由此消失，
-    ///   无需 TTL 逻辑，加列也直接改这里、不走 ALTER 迁移。
+    /// Hook 状态独立于用量索引，跨扫描进程与应用重启保留。
     public static let runtimeTables = """
-    DROP TABLE IF EXISTS live_sessions;
-    CREATE TABLE live_sessions (
+    CREATE TABLE IF NOT EXISTS live_sessions (
       agent_kind TEXT NOT NULL,
       session_id TEXT NOT NULL,
       cwd TEXT,
       owner_pid INTEGER,
-      state TEXT NOT NULL CHECK (state IN ('running', 'ended')),
+      state TEXT NOT NULL CHECK (state IN ('running', 'idle', 'ended')),
       blocked INTEGER NOT NULL DEFAULT 0 CHECK (blocked IN (0, 1)),
       started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -57,7 +47,79 @@ public enum TokenMeterDatabaseSchema {
     );
     """
 
+    // 与事件或会话归属变更同时提交，游标领先或进程退出时，下轮仍能补齐投影。
+    static let rollupTrackingTables = """
+    CREATE TABLE IF NOT EXISTS rollup_dirty_sessions (session_id INTEGER PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS rollup_dirty_dates (usage_date TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS rollup_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      requires_full INTEGER NOT NULL,
+      time_zone TEXT
+    );
+    INSERT INTO rollup_state(id, requires_full)
+    VALUES (1, EXISTS (SELECT 1 FROM usage_events LIMIT 1))
+    ON CONFLICT(id) DO NOTHING;
+
+    CREATE TRIGGER IF NOT EXISTS rollup_usage_insert AFTER INSERT ON usage_events BEGIN
+      \(trackUsage("new"))
+    END;
+    CREATE TRIGGER IF NOT EXISTS rollup_usage_delete AFTER DELETE ON usage_events BEGIN
+      \(trackUsage("old"))
+    END;
+    CREATE TRIGGER IF NOT EXISTS rollup_usage_update
+    AFTER UPDATE OF session_id, observed_epoch_ms, model_canonical, tokens_input, tokens_output,
+      tokens_reasoning, tokens_cache_read, tokens_cache_write_5m, tokens_cache_write_1h,
+      cost_usd_micros, cost_source, tokens_reported, credits_picos ON usage_events
+    WHEN old.session_id IS NOT new.session_id OR old.observed_epoch_ms IS NOT new.observed_epoch_ms
+      OR old.model_canonical IS NOT new.model_canonical
+      OR old.tokens_input IS NOT new.tokens_input OR old.tokens_output IS NOT new.tokens_output
+      OR old.tokens_reasoning IS NOT new.tokens_reasoning OR old.tokens_cache_read IS NOT new.tokens_cache_read
+      OR old.tokens_cache_write_5m IS NOT new.tokens_cache_write_5m
+      OR old.tokens_cache_write_1h IS NOT new.tokens_cache_write_1h
+      OR old.cost_usd_micros IS NOT new.cost_usd_micros OR old.cost_source IS NOT new.cost_source
+      OR old.tokens_reported IS NOT new.tokens_reported OR old.credits_picos IS NOT new.credits_picos
+    BEGIN
+      \(trackUsage("old"))
+      \(trackUsage("new"))
+    END;
+    CREATE TRIGGER IF NOT EXISTS rollup_session_update
+    AFTER UPDATE OF status, provider_id, source_kind, project_id, root_session_key, source_session_key ON agent_sessions
+    WHEN (old.status = 'deleted') != (new.status = 'deleted')
+      OR old.provider_id IS NOT new.provider_id OR old.source_kind IS NOT new.source_kind
+      OR old.project_id IS NOT new.project_id OR old.root_session_key IS NOT new.root_session_key
+      OR old.source_session_key IS NOT new.source_session_key
+    BEGIN
+      INSERT INTO rollup_dirty_sessions
+      SELECT new.id WHERE EXISTS (SELECT 1 FROM usage_events WHERE session_id = new.id)
+      ON CONFLICT DO NOTHING;
+      INSERT INTO rollup_dirty_dates
+      SELECT DISTINCT \(localUsageDate("observed_epoch_ms")) FROM usage_events
+      WHERE session_id = new.id AND \(localUsageDate("observed_epoch_ms")) IS NOT NULL
+      ON CONFLICT DO NOTHING;
+    END;
+    CREATE TRIGGER IF NOT EXISTS rollup_scan_root_delete AFTER DELETE ON scan_roots BEGIN
+      UPDATE rollup_state SET requires_full = 1 WHERE id = 1;
+    END;
+    """
+
+    static func localUsageDate(_ epochMilliseconds: String) -> String {
+        "date(\(epochMilliseconds) / 1000, 'unixepoch', 'localtime')"
+    }
+
+    private static func trackUsage(_ row: String) -> String {
+        let date = localUsageDate("\(row).observed_epoch_ms")
+        return """
+        INSERT INTO rollup_dirty_sessions VALUES (\(row).session_id) ON CONFLICT DO NOTHING;
+        INSERT INTO rollup_dirty_dates SELECT \(date) WHERE \(date) IS NOT NULL ON CONFLICT DO NOTHING;
+        """
+    }
+
     public static let configTables = """
+    CREATE TABLE IF NOT EXISTS app_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      app_language TEXT NOT NULL DEFAULT 'system' CHECK (app_language IN ('system', 'zh-CN', 'en'))
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL,
