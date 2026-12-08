@@ -51,3 +51,10 @@ extension PromptCacheUsage {
             + strings("缓存读取 / 输入 \(counts) Token", "Cached / input tokens \(counts)")
     }
 }
+
+extension DailyUsage {
+    func estimatedCost(currency: DisplayCurrency, usdToCny: Double, strings: MenuBarStrings) -> String {
+        let cost = formattedCost(currency: currency, usdToCny: usdToCny, strings: strings)
+        return unknownCost > 0 && costMicros == 0 ? cost : "≈\(cost)"
+    }
+}

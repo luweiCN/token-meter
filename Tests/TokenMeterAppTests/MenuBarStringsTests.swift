@@ -73,6 +73,22 @@ final class MenuBarStringsTests: XCTestCase {
         ], tintWarn: Color(hex: 0xD97706).opacity(0.09), tintDanger: Color(hex: 0xDC2626).opacity(0.08))
     }
 
+    func testDataTintsAndQuotaColorsMatchBothThemes() {
+        XCTAssertEqual(MBTheme.dark.cost, Color(hex: 0xA78BFA))
+        XCTAssertEqual(MBTheme.light.cost, Color(hex: 0x7C3AED))
+        for (theme, alpha) in [(MBTheme.dark, 0.12), (.light, 0.10)] {
+            XCTAssertEqual(theme.tintAccent, theme.accent.opacity(alpha))
+            XCTAssertEqual(theme.tintCost, theme.cost.opacity(alpha))
+            XCTAssertEqual(theme.tintOk, theme.ok.opacity(alpha))
+            XCTAssertEqual(theme.quotaColors(.ok).stroke, theme.ok)
+            XCTAssertEqual(theme.quotaColors(.ok).tint, theme.tintOk)
+            XCTAssertEqual(theme.quotaColors(.warning).stroke, theme.warn)
+            XCTAssertEqual(theme.quotaColors(.warning).tint, theme.tintWarn)
+            XCTAssertEqual(theme.quotaColors(.bad).stroke, theme.danger)
+            XCTAssertEqual(theme.quotaColors(.bad).tint, theme.tintDanger)
+        }
+    }
+
     private func assertPalette(_ theme: MBTheme, _ rgb: [UInt32], tintWarn: Color, tintDanger: Color) {
         XCTAssertEqual([
             theme.bg, theme.surface, theme.surface2, theme.fg, theme.fg2, theme.muted,
