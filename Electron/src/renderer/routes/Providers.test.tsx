@@ -9,6 +9,7 @@ import { useCallback, useState } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import type { ActiveTokenPlan, MenubarWindowOrder, TokenPlanEstimate, TokenPlanPreview, WindowAccount, WindowReport, WindowView } from '../api.js';
 import { formatCreditAmount } from '../format.js';
+import { ProviderQuotaCard, QuotaBadge } from './ProviderQuotaCard.js';
 import { Providers } from './Providers.js';
 import { creditSpending, groupQuotas, orderedQuotaWindows, overviewQuotaWindow, quotaProviderCard, quotaSelection } from './quotaData.js';
 import { windowForecast } from './quotaForecast.js';
@@ -188,6 +189,42 @@ it('scales the available budget by the actual priced plan mix and keeps unavaila
   expect(fitted.tokens).toBe(8_000_000);
   expect(fitted.allocations[0].remaining).toBe(8_000_000);
   expect(windowForecast(window, { allocations: [], error: 'missing rate' })).toMatchObject({ tokens: undefined, available: 16_000_000 });
+});
+
+it.each([
+  ['zh-CN', 1121, '较近 2 轮 +12.1%', 'ok'],
+  ['en', 1121, '+12.1% vs 2-round avg.', 'ok'],
+  ['en', 900, '-10% vs 2-round avg.', 'warn'],
+  ['zh-CN', 997, '稳定 -0.3%', 'ok'],
+] as const)('displays the localized %s comparison for a round cost of %i', (language, cost, text, tone) => {
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue(language);
+  const samples = (costMicros: number) => [{ from: 0, to: 5, costMicros }, { from: 5, to: 10, costMicros }];
+  render(<QuotaBadge window={quota('weekly', '7d', { basis: {
+    current: { readings: [], samples: samples(cost) },
+    previous: { readings: [], samples: samples(1000) },
+    earlier: [{ from: '2030-12-01', through: '2030-12-08', samples: samples(1000) }],
+  } })} />);
+  expect(screen.getByText(text).getAttribute('data-tone')).toBe(tone);
+});
+
+it.each([true, false])('omits zero model estimates and preserves official remaining quota (quick=%s)', (quick) => {
+  const window = quota('weekly', '7d', { remainingPercent: 50, valuation });
+  const group = account('codex', [window]);
+  const plan: TokenPlanEstimate = {
+    totalTokens: 4_000_000, totalCostMicros: 16_000_000,
+    allocations: [
+      { modelId: 'used', label: 'Active model', mode: 'tokens', tokens: 4_000_000, costMicros: 16_000_000 },
+      { modelId: 'zero', label: 'Zero model', mode: 'tokens', tokens: 0, costMicros: 0 },
+    ],
+  };
+  const props = { account: group, plan, quick, now: Date.now(), onOpen: vi.fn() };
+  const { rerender } = render(<ProviderQuotaCard {...props} window={window} />);
+  expect(screen.getByText(/Active model/)).toBeTruthy();
+  expect(screen.queryByText('Zero model')).toBeNull();
+
+  rerender(<ProviderQuotaCard {...props} window={{ ...window, remainingPercent: 0, valuation: { ...valuation, costMicros: 0 } }} />);
+  expect(screen.getByRole('progressbar', { name: '0% left' })).toBeTruthy();
+  expect(screen.queryByText(/Active model|Zero model|Est\. 0$/)).toBeNull();
 });
 
 it('selects the current weekly Gemini pool ahead of an exhausted Claude / GPT pool', () => {

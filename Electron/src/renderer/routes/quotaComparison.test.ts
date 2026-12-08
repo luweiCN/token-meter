@@ -38,6 +38,20 @@ describe('quota round comparison', () => {
     expect(result.deltaPercent).toBeCloseTo(2);
   });
 
+  it.each([
+    [900_100, 'stable'],
+    [1_099_900, 'stable'],
+    [1_100_000, 'increase'],
+    [1_121_000, 'increase'],
+  ] as const)('classifies a comparable round cost of %i as %s', (cost, status) => {
+    const result = compareQuotaRounds({
+      current: { readings: [], samples: segments(cost) },
+      previous: { readings: [], samples: segments(1_000_000) },
+      earlier: [{ from: time, through: time, samples: segments(1_000_000) }],
+    });
+    expect(result).toMatchObject({ referenceRounds: 2, status });
+  });
+
   it('remains pending without enough reference rounds or a positive reference', () => {
     expect(compareQuotaRounds(undefined).status).toBe('pending');
     const current = { readings: [], samples: segments(1_000_000) };

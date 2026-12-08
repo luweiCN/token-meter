@@ -23,13 +23,12 @@ export function ResetTime({ window, now }: { window: WindowView; now: number }) 
 
 export function QuotaBadge({ window }: { window: WindowView }) {
   const { t, signedPercent } = useI18n();
-  const comparison = compareQuotaRounds(window.basis);
-  const tone = comparison.status === 'shrink' ? 'warn' : comparison.status === 'stable' ? 'ok' : 'muted';
-  return <span className="tm-badge" data-tone={tone}>
-    {comparison.deltaPercent === null ? t('pending') : t(comparison.status, {
-      count: comparison.referenceRounds, value: signedPercent(comparison.deltaPercent / 100),
-    })}
-  </span>;
+  const { status, deltaPercent, referenceRounds } = compareQuotaRounds(window.basis);
+  const tone = status === 'shrink' ? 'warn' : status === 'pending' ? 'muted' : 'ok';
+  const label = deltaPercent === null ? t('pending') : t(status === 'stable' ? 'stable' : 'quotaRoundChange', {
+    count: referenceRounds, value: signedPercent(deltaPercent / 100),
+  });
+  return <span className="tm-badge" data-tone={tone}>{label}</span>;
 }
 
 export function QuotaBalance({ provider, balance }: { provider: string; balance: WindowAmount }) {
@@ -57,7 +56,7 @@ export function CreditQuota({ provider, window, balance, now }: { provider: stri
     <div className="tm-inline flex-wrap">
       <span className="tm-badge" data-tone="cost">{i18n.t('usingCredits')}</span>
       <QuotaBalance provider={provider} balance={balance} />
-      {estimate !== undefined && <span className="tm-muted">{i18n.t('expectedTokens', { value: i18n.tokens(estimate) })}</span>}
+      {estimate !== undefined && Math.round(estimate) > 0 && <span className="tm-muted">{i18n.t('expectedTokens', { value: i18n.tokens(estimate) })}</span>}
     </div>
     {reset > now && <small className="tm-muted" title={i18n.time(reset)}>{i18n.t('baseQuotaReset', { time: i18n.duration(reset - now) })}</small>}
   </div>;

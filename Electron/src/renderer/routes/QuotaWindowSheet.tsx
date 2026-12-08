@@ -54,7 +54,7 @@ export function QuotaWindowSheet({ account, title, selected, estimate, accountCo
     [i18n.t('currentWindow'), i18n.money(compared.currentFullMicros ?? forecast.full), 'cost'],
     [i18n.t('historicalAverage', { count: compared.referenceRounds || 4 }), i18n.money(compared.referenceFullMicros ?? undefined), ''],
     [i18n.t('deviation'), compared.deltaPercent === null ? i18n.t('pending') : i18n.signedPercent(compared.deltaPercent / 100),
-      compared.status === 'shrink' ? 'warn' : compared.status === 'stable' ? 'ok' : ''],
+      compared.status === 'shrink' ? 'warn' : compared.status === 'pending' ? '' : 'ok'],
   ];
   const samples = selected.basis?.current.samples ?? selected.valuation?.samples ?? [];
   const now = Date.now();

@@ -2,7 +2,7 @@ import type { MeterSample, QuotaWindowBasis } from '../api.js';
 
 const STEP = 5;
 const EPSILON = 0.000001;
-const SHRINK_THRESHOLD_PERCENT = -10;
+const CHANGE_THRESHOLD_PERCENT = 10;
 
 export function pricedQuotaSegments(samples: readonly MeterSample[] = []) {
   return samples.flatMap((sample) => {
@@ -21,7 +21,7 @@ export function historicalRounds(basis: QuotaWindowBasis) {
 
 interface QuotaComparison {
   deltaPercent: number | null;
-  status: 'shrink' | 'stable' | 'pending';
+  status: 'shrink' | 'stable' | 'increase' | 'pending';
   referenceRounds: number;
   currentFullMicros: number | null;
   referenceFullMicros: number | null;
@@ -50,9 +50,11 @@ export function compareQuotaRounds(basis?: QuotaWindowBasis): QuotaComparison {
   if (reference <= 0) return { ...pending, referenceRounds: rounds.length };
   const currentComparable = rounds.reduce((sum, round) => sum + round.now, 0) / rounds.length;
   const deltaPercent = (currentComparable / reference - 1) * 100;
+  const status = Math.abs(deltaPercent) < CHANGE_THRESHOLD_PERCENT - EPSILON
+    ? 'stable' : deltaPercent < 0 ? 'shrink' : 'increase';
   return {
     deltaPercent,
-    status: deltaPercent <= SHRINK_THRESHOLD_PERCENT + EPSILON ? 'shrink' : 'stable',
+    status,
     referenceRounds: rounds.length,
     currentFullMicros: currentComparable,
     referenceFullMicros: reference,

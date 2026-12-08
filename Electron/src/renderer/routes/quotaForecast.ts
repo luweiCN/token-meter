@@ -25,11 +25,12 @@ export function windowForecast(window: WindowView, plan?: TokenPlanEstimate, now
     remaining: row.tokens * factor,
     share: row.costMicros !== undefined && plan.totalCostMicros
       ? row.costMicros / plan.totalCostMicros : undefined,
-  }]).sort((a, b) => (b.share ?? 0) - (a.share ?? 0)) : [];
+  }]).filter(({ remaining }) => Math.round(remaining) > 0).sort((a, b) => (b.share ?? 0) - (a.share ?? 0)) : [];
+  const tokens = modeled ? plan.totalTokens! * factor : plan ? undefined : valuation?.tokens;
   return {
     available,
     full,
-    tokens: modeled ? plan.totalTokens! * factor : plan ? undefined : valuation?.tokens,
+    tokens: tokens !== undefined && Math.round(tokens) > 0 ? tokens : undefined,
     allocations,
   };
 }
