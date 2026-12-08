@@ -1,508 +1,284 @@
-import { ChevronRight, Pencil, Plus, X } from 'lucide-react';
-import { Dialog } from 'radix-ui';
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
-
-import type { QuotaPlannerModel, TokenPlanAllocation, TokenPlanEstimate, TokenPlanPreview, TokenPlanResult } from '../api.js';
-import { DetailDialog } from '../components/DetailDialog.js';
-import { ProviderBrandMark } from '../components/ProviderBrandMark.js';
-import { Button } from '../components/ui.js';
+import { Plus, X } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import type { TokenPlanAllocation, TokenPlanEstimate, TokenPlanPreview } from '../api.js';
+import { AnimatedMetric } from '../components/AnimatedMetric.js';
+import { Button } from '../components/ui/button.js';
+import { Choice } from '../components/ui/choice.js';
 import { Input } from '../components/ui/input.js';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select.js';
-import { formatTokens } from '../format.js';
-import { QuotaMoney } from './QuotaMoney.js';
+import { ProviderDot } from './ProviderQuotaCard.js';
+import { usePlanPreview } from '../hooks/usePlanPreview.js';
+import { useI18n } from '../i18n/index.js';
+import type { ProviderQuota } from './quotaData.js';
 import {
-  parseBudgetShare, parseTokenCount, percentOfBudget, planInput, planPoolEntries, TOKEN_MILLION,
-  type TokenEstimatorScope, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool
+  parseBudgetShare, parseTokenCount, percentOfBudget, planInput, TOKEN_MILLION,
+  type TokenEstimatorScope, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool,
 } from './tokenEstimate.js';
 import type { ProviderTokenPlans, TokenPlanChange } from './tokenPlanStore.js';
-import './tokenEstimator.css';
 
-interface DraftEntry extends TokenPlanEntry {
-  key: string;
-}
+export type PlanSelection = { provider: string; id?: string };
+interface Draft extends TokenPlanEntry { key: string; }
 
-const percentLabel = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
-const priceLabel = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
-const defaultPlanValue = 'default';
-const missingBudgetIssue = '暂无可分配的 API 预算';
-
-function PlanSelect({ label, value, options, onChange }: {
-  label: string;
-  value: string;
-  options: readonly { value: string; label: string }[];
-  onChange: (value: string) => void;
+export function TokenEstimator({ quotas, saved, selection, onSelect, onChange, saving }: {
+  quotas: ProviderQuota[]; saved: ReadonlyMap<string, ProviderTokenPlans>;
+  selection: PlanSelection | null; onSelect: (value: PlanSelection | null) => void;
+  onChange: (provider: string, change: TokenPlanChange) => Promise<boolean>; saving: boolean;
 }) {
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger aria-label={label} className="token-plan-select" size="sm">
-        <SelectValue placeholder="请选择" />
-      </SelectTrigger>
-      <SelectContent className="token-plan-select-menu" position="popper" align="start">
-        {options.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
+  const i18n = useI18n();
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLocaleLowerCase(i18n.locale);
+  const available = quotas.filter((quota) => quota.scopes.some((scope) => scope.models.length));
+  const visible = quotas.flatMap((quota) => {
+    const plans = (saved.get(quota.id)?.plans ?? []).filter((plan) =>
+      (plan.name + ' ' + quota.name).toLocaleLowerCase(i18n.locale).includes(query));
+    return plans.length ? [{ quota, plans }] : [];
+  });
+  const selected = selection ?? (visible[0] ? { provider: visible[0].quota.id, id: visible[0].plans[0].id } : null);
+  const quota = quotas.find(({ id }) => id === selected?.provider);
+  const collection = quota ? saved.get(quota.id) : undefined;
+  const plan = collection?.plans.find(({ id }) => id === selected?.id);
+
+  return <div className="tm-plans-layout">
+    <aside className="tm-plans-list">
+      <Input type="search" aria-label={i18n.t('searchPlans')} placeholder={i18n.t('searchPlans')}
+        value={search} onChange={(event) => setSearch(event.target.value)} />
+      {visible.map(({ quota: group, plans }) => <section key={group.id}>
+        <h3 className="tm-inline"><ProviderDot provider={group.id} />{group.name}</h3>
+        {plans.map((item) => <Button variant="outline" className="tm-plan-entry" key={item.id}
+          data-selected={item.id === selected?.id && group.id === selected.provider}
+          onClick={() => onSelect({ provider: group.id, id: item.id })}>
+          <strong className="truncate" title={item.name}>{item.name}</strong>
+          {saved.get(group.id)?.activeId === item.id && <span className="tm-badge" data-tone="ok">{i18n.t('defaultBadge')}</span>}
+        </Button>)}
+      </section>)}
+      {!visible.length && <p className="tm-muted">{i18n.t('noPlan')}</p>}
+    </aside>
+    <div className="tm-plans-main">
+      {selected && !selected.id && <Choice label={i18n.t('chooseProvider')} value={selected.provider || undefined}
+        options={available.map(({ id, name }) => ({ value: id, label: name }))}
+        onChange={(provider) => onSelect({ provider })} />}
+      {quota && (quota.scopes.length > 0 || plan) ? (
+        <PlanEditor key={quota.id + ':' + (plan?.id ?? '')} scopes={quota.scopes} plan={plan}
+          provider={quota.name} active={Boolean(plan && collection?.activeId === plan.id)} saving={saving}
+          onSave={async (next) => {
+            const ok = await onChange(quota.id, { type: 'save', plan: next });
+            if (ok) onSelect({ provider: quota.id, id: next.id });
+            return ok;
+          }}
+          onDefault={(id) => onChange(quota.id, { type: 'select', id })}
+          onDelete={async (id) => {
+            const ok = await onChange(quota.id, { type: 'delete', id });
+            if (ok) onSelect(null);
+            return ok;
+          }} />
+      ) : !selected && <p className="tm-muted">{i18n.t('noPlan')}</p>}
+    </div>
+  </div>;
 }
 
-function startScope(scopes: readonly TokenEstimatorScope[]): TokenEstimatorScope {
-  return scopes.reduce((best, next) =>
-    (next.models.length ? next.budgetMicros ?? -1 : -2) > (best.models.length ? best.budgetMicros ?? -1 : -2)
-      ? next : best);
+function preferredScope(scopes: TokenEstimatorScope[]) {
+  return scopes.reduce((best, item) => (item.models.length ? item.budgetMicros ?? -1 : -2) >
+    (best.models.length ? best.budgetMicros ?? -1 : -2) ? item : best);
 }
 
-function blankEntry(scope: TokenEstimatorScope, entries: readonly DraftEntry[]): DraftEntry {
-  const models = scope.models.filter((model) => !entries.some((entry) => entry.modelId === model.id));
-  const model = models.find((item) => (item.usdPerMillion ?? 0) > 0) ?? models[0];
-  const usedShares = entries.reduce((total, entry) =>
-    total + (entry.mode === 'share' ? parseBudgetShare(entry.value) ?? 0 : 0), 0);
-  const fixed = scope.budgetMicros === undefined;
+function newEntry(scope: TokenEstimatorScope, entries: Draft[]): Draft {
+  const available = scope.models.filter((model) => !entries.some((entry) => entry.modelId === model.id));
+  const model = available.find((item) => (item.usdPerMillion ?? 0) > 0) ?? available[0];
+  const used = entries.reduce((total, entry) => total + (entry.mode === 'share' ? parseBudgetShare(entry.value) ?? 0 : 0), 0);
+  const mode = entries[0]?.mode ?? (scope.budgetMicros === undefined ? 'tokens' : 'share');
   return {
-    key: crypto.randomUUID(), modelId: model?.id ?? '', pool: scope.pool,
-    mode: fixed ? 'tokens' : 'share', value: fixed ? '' : String(Math.max(0, (10_000 - usedShares) / 100)),
+    key: crypto.randomUUID(), modelId: model?.id ?? '', pool: scope.pool, mode,
+    value: mode === 'tokens' ? '' : String(Math.max(0, (10_000 - used) / 100)),
   };
 }
 
-function draftEntry(entry: TokenPlanEntry): DraftEntry {
-  const tokens = entry.mode === 'tokens' ? parseTokenCount(entry.value) : undefined;
-  return { ...entry, key: crypto.randomUUID(), value: tokens === undefined ? entry.value : String(tokens / TOKEN_MILLION) };
-}
-
-function normalizeEntry({ modelId, mode, value, pool }: DraftEntry): TokenPlanEntry {
-  const tokens = mode === 'tokens' ? parseTokenCount(value, true) : undefined;
-  return { modelId, mode, pool, value: mode === 'tokens' ? String(tokens ?? '') : value.trim() };
-}
-
-function usePlanPreview(requests: TokenPlanPreview[]) {
-  const requestKey = JSON.stringify(requests);
-  const [completed, setCompleted] = useState<{ requestKey: string; results?: TokenPlanEstimate[] }>();
-  useEffect(() => {
-    let obsolete = false;
-    const timer = window.setTimeout(() => {
-      window.tokenMeter.windows.previewTokenPlans(JSON.parse(requestKey)).then((results) => {
-        if (!obsolete) setCompleted({ requestKey, results });
-      }).catch(() => {
-        if (!obsolete) setCompleted({ requestKey });
-      });
-    }, 100);
-    return () => {
-      obsolete = true;
-      window.clearTimeout(timer);
-    };
-  }, [requestKey]);
-  return completed?.requestKey === requestKey ? completed : undefined;
-}
-
-export function AddTokenPlan({ providers, saved, onChange }: {
-  providers: readonly { id: string; name: string; scopes: readonly TokenEstimatorScope[] }[];
-  saved: ReadonlyMap<string, ProviderTokenPlans>;
-  onChange: (provider: string, change: TokenPlanChange) => boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const [providerId, setProviderId] = useState<string>();
-  const provider = providers.find((choice) => choice.id === providerId);
-
-  function changeOpen(value: boolean) {
-    setOpen(value);
-    if (!value) setProviderId(undefined);
-  }
-
-  return (
-    <Dialog.Root open={open} onOpenChange={changeOpen}>
-      <Dialog.Trigger asChild>
-        <Button variant="primary" className="quota-action-btn" disabled={providers.length === 0}>
-          <Plus size={14} aria-hidden="true" />添加 Token 方案
-        </Button>
-      </Dialog.Trigger>
-      <DetailDialog title={provider ? provider.name + ' · 添加 Token 方案' : '选择供应商'} wide={Boolean(provider)}
-        preventOutsideClose={Boolean(provider)} className={provider ? 'token-estimator-dialog' : undefined}
-        back={provider ? { label: '返回供应商列表', onClick: () => setProviderId(undefined) } : undefined}>
-        {provider ? (
-          <PlanEditor scopes={provider.scopes} suggestedName={'方案 ' + ((saved.get(provider.id)?.plans.length ?? 0) + 1)}
-            onChange={(change) => onChange(provider.id, change)} onDone={() => changeOpen(false)} />
-        ) : (
-          <div className="token-plan-providers">
-            {providers.map((choice) => (
-              <Button variant="ghost" key={choice.id} className="token-plan-provider" onClick={() => setProviderId(choice.id)}>
-                <ProviderBrandMark providerId={choice.id} />
-                <span>{choice.name}</span><ChevronRight size={15} aria-hidden="true" />
-              </Button>
-            ))}
-          </div>
-        )}
-      </DetailDialog>
-    </Dialog.Root>
-  );
-}
-
-export function QuotaPlanPicker({ saved, onChange, onEdit, canEdit }: {
-  saved: ProviderTokenPlans;
-  onChange: (change: TokenPlanChange) => boolean;
-  onEdit: (plan: TokenPlan) => void;
-  canEdit: boolean;
-}) {
-  const [status, setStatus] = useState('');
-  const active = saved.plans.find((plan) => plan.id === saved.activeId);
-  return (
-    <div className="quota-estimate-controls">
-      <span>Token 方案</span>
-      <PlanSelect label="Token 方案" value={active?.id ?? defaultPlanValue}
-        options={[{ value: defaultPlanValue, label: '未应用方案' }, ...saved.plans.map((plan) => ({ value: plan.id, label: plan.name }))]}
-        onChange={(value) => setStatus(onChange({ type: 'select', id: value === defaultPlanValue ? null : value })
-          ? '' : '无法切换方案，请检查本地存储权限。')} />
-      {active && canEdit ? (
-        <Button variant="ghost" className="token-plan-edit" aria-label="编辑当前 Token 方案" title="编辑方案" onClick={() => onEdit(active)}>
-          <Pencil size={14} aria-hidden="true" />
-        </Button>
-      ) : null}
-      {status ? <span className="token-estimator-error" role="status">{status}</span> : null}
-    </div>
-  );
-}
-
-export function PlanEditor({ scopes, plan, suggestedName, onChange, onDone }: {
-  scopes: readonly TokenEstimatorScope[];
-  plan?: TokenPlan;
-  suggestedName?: string;
-  onChange: (change: TokenPlanChange) => boolean;
-  onDone: () => void;
-}) {
-  const byPool = new Map<TokenQuotaPool, TokenEstimatorScope[]>();
+function scopeGroups(scopes: readonly TokenEstimatorScope[]) {
+  const groups = new Map<TokenQuotaPool, TokenEstimatorScope[]>();
   for (const scope of scopes) {
     const pool = scope.pool ?? '';
-    const references = byPool.get(pool);
-    if (references) references.push(scope);
-    else byPool.set(pool, [scope]);
+    const matches = groups.get(pool) ?? [];
+    matches.push(scope);
+    groups.set(pool, matches);
   }
+  return groups;
+}
+
+function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault, onDelete }: {
+  scopes: TokenEstimatorScope[]; plan?: TokenPlan; provider: string; active: boolean; saving: boolean;
+  onSave: (value: TokenPlan) => Promise<boolean>;
+  onDefault: (id: string) => Promise<boolean>; onDelete: (id: string) => Promise<boolean>;
+}) {
+  const i18n = useI18n();
+  const groups = scopeGroups(scopes);
+  const [name, setName] = useState(plan?.name ?? '');
   const [scopeIds, setScopeIds] = useState(plan?.referenceScopes ?? {});
-  const [name, setName] = useState(plan?.name ?? suggestedName ?? '');
-  const [entries, setEntries] = useState<DraftEntry[]>(() => {
-    if (plan) return plan.entries.map(draftEntry);
-    if (byPool.size > 1) return [];
-    const scope = startScope(scopes);
-    return scope.models.length ? [blankEntry(scope, [])] : [];
+  const [confirm, setConfirm] = useState(false);
+  const [failure, setFailure] = useState(false);
+  const [draft, setDraft] = useState<Draft[]>(() => plan
+    ? plan.entries.map((entry) => ({
+        ...entry, key: crypto.randomUUID(),
+        value: entry.mode === 'tokens' ? String((parseTokenCount(entry.value) ?? 0) / TOKEN_MILLION) : entry.value,
+      }))
+    : [...groups.values()].filter((scope) => preferredScope(scope).models.length > 0)
+      .map((scope) => newEntry(preferredScope(scope), [])));
+
+  const sections = [...groups].map(([pool, choices]) => {
+    const scope = choices.find(({ id }) => id === scopeIds[pool]) ?? preferredScope(choices);
+    return { pool, choices, scope, rows: draft.filter((row) => (row.pool ?? '') === pool) };
   });
-  const [status, setStatus] = useState('');
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const nameId = useId();
-  const normalized = useMemo(() => entries.map(normalizeEntry), [entries]);
-  const sections = [...byPool].map(([pool, references]) => ({
-    pool,
-    references,
-    scope: references.find((item) => item.id === scopeIds[pool]) ?? startScope(references),
-    rows: entries.filter((entry) => (entry.pool ?? '') === pool),
+  const referenceScopes = Object.fromEntries(sections.map(({ pool, scope }) => [pool, scope.id]));
+  const normalized = draft.map(({ modelId, mode, value, pool }): TokenPlanEntry => ({
+    modelId, mode, pool, value: mode === 'tokens' ? String(parseTokenCount(value, true) ?? '') : value.trim(),
   }));
   const requests = sections.map(({ pool, scope }): TokenPlanPreview => ({
     scope: { budgetMicros: scope.budgetMicros, models: scope.models },
-    entries: planPoolEntries(normalized, pool).map(planInput),
+    entries: normalized.filter((entry) => (entry.pool ?? '') === pool).map(planInput),
   }));
   const preview = usePlanPreview(requests);
-  const errors = sections.map(({ rows, scope }, index) => {
-    if (!rows.length) return undefined;
-    if (scope.models.length && rows.some((row) => !scope.models.some((model) => model.id === row.modelId))) {
-      return '请选择此额度可用的模型。';
-    }
-    return preview?.results?.[index]?.error;
-  });
-  const canSave = Boolean(preview?.results && !errors.some(Boolean) && normalized.length && name.trim());
+  const previewReady = Boolean(preview?.items && sections.every(({ rows }, index) =>
+    !rows.length || (!preview.items?.[index]?.error && !preview.items?.[index]?.allocations.some((item) => item.issue))));
+  const validInputs = normalized.length > 0 && normalized.every((entry) =>
+    sections.some(({ pool, scope }) => pool === (entry.pool ?? '') && scope.models.some(({ id }) => id === entry.modelId)) &&
+    planInput(entry).quantity !== undefined);
+  const canSave = name.trim() !== '' && previewReady && validInputs && !saving;
 
-  function patchRow(key: string, patch: Partial<TokenPlanEntry>) {
-    setEntries((previous) => previous.map((entry) => entry.key === key ? { ...entry, ...patch } : entry));
+  function patch(key: string, fields: Partial<Draft>) {
+    setDraft((old) => old.map((row) => row.key === key ? { ...row, ...fields } : row));
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canSave) return;
-    const referenceScopes = Object.fromEntries(sections.map(({ pool, scope }) => [pool, scope.id]));
-    const saved = { id: plan?.id ?? crypto.randomUUID(), name: name.trim(), entries: normalized, referenceScopes };
-    if (onChange({ type: 'save', plan: saved })) onDone();
-    else setStatus('无法保存方案，请检查本地存储权限。');
+    setFailure(!await onSave({ id: plan?.id ?? crypto.randomUUID(), name: name.trim(), entries: normalized, referenceScopes }));
   }
 
-  function remove(id: string) {
-    if (onChange({ type: 'delete', id })) onDone();
-    else setStatus('无法删除方案，请检查本地存储权限。');
-  }
+  return <form className="tm-plan-editor" onSubmit={save}>
+    <header className="tm-plan-header">
+      <Input aria-label={i18n.t('planName')} placeholder={i18n.t('planNameExample')} value={name}
+        required maxLength={60} onChange={(event) => setName(event.target.value)} />
+      <span className="tm-badge" data-tone="info">{provider}</span>
+      {active && <span className="tm-badge" data-tone="ok">{i18n.t('defaultPlan')}</span>}
+      <div className="grow" />
+      {plan && !active && <Button type="button" variant="ghost" size="sm" disabled={saving}
+        onClick={async () => setFailure(!await onDefault(plan.id))}>{i18n.t('setDefault')}</Button>}
+      {plan && <Button type="button" variant="outline" size="sm" disabled={saving}
+        onClick={async () => setFailure(!await onSave({ ...plan, id: crypto.randomUUID(), name: i18n.t('copyName', { name: plan.name }) }))}>
+        {i18n.t('duplicate')}
+      </Button>}
+      {plan && <Button type="button" variant="outline" size="sm" className="tm-danger" disabled={saving}
+        onClick={() => setConfirm(true)}>{i18n.t('delete')}</Button>}
+      <Button type="submit" size="sm" disabled={!canSave}>{i18n.t('save')}</Button>
+    </header>
+    {confirm && plan && <div className="tm-inline" role="status">{i18n.t('confirmDelete', { name: plan.name })}
+      <Button type="button" size="xs" variant="ghost" onClick={() => setConfirm(false)}>{i18n.t('cancel')}</Button>
+      <Button type="button" size="xs" variant="destructive" disabled={saving}
+        onClick={async () => setFailure(!await onDelete(plan.id))}>{i18n.t('delete')}</Button>
+    </div>}
+    {failure && <p className="tm-danger" role="alert">{i18n.t('saveFailed')}</p>}
+    <div className="tm-editor-columns">
+      <div className="tm-editor-pools">{sections.map(({ pool, choices, scope, rows }, index) => {
+        const estimate = preview?.items?.[index];
+        const mode = rows[0]?.mode ?? 'share';
+        const share = rows.reduce((sum, row) => sum + (row.mode === 'share' ? parseBudgetShare(row.value) ?? 0 : 0), 0);
+        const label = scope.poolLabel || (pool === 'other' ? i18n.t('otherPool') : i18n.t('models'));
+        const seeScope = (item: TokenEstimatorScope) => item.label || i18n.t(item.providerOnly ? 'providerModels' : 'credits');
 
-  return (
-    <form className="token-estimator" onSubmit={save}>
-      <div className="token-estimator-overview">
-        <div className="token-estimator-plan">
-          <label htmlFor={nameId}>
-            <span>方案名称</span>
-            <Input id={nameId} placeholder="例如日常开发" value={name} required maxLength={60}
-              onChange={(event) => setName(event.target.value)} />
-          </label>
-        </div>
-      </div>
-      <div className="token-estimator-body">
-        {sections.map(({ pool, references, scope, rows }, index) => (
-          <PlanPoolEditor key={pool} scope={scope} references={references} rows={rows}
-            estimate={preview?.results?.[index]} error={errors[index]}
-            onScopeChange={(id) => setScopeIds((previous) => ({ ...previous, [pool]: id }))}
-            patchRow={patchRow} onAdd={(entry) => setEntries((previous) => [...previous, entry])}
-            onRemove={(key) => setEntries((previous) => previous.filter((row) => row.key !== key))} />
-        ))}
-        {preview && !preview.results ? <p className="token-estimator-error" role="status">暂时无法读取试算结果。</p> : null}
-        {status ? <p className="token-estimator-error" role="status">{status}</p> : null}
-      </div>
-      <footer className="token-estimator-actions">
-        {plan && confirmRemove ? (
-          <>
-            <span className="token-estimator-confirm">确认删除「{plan.name}」？</span>
-            <Button variant="ghost" onClick={() => setConfirmRemove(false)}>取消</Button>
-            <Button variant="danger" onClick={() => remove(plan.id)}>确认删除</Button>
-          </>
-        ) : (
-          <>
-            {plan ? <Button variant="ghost" onClick={() => setConfirmRemove(true)}>删除方案</Button> : null}
-            <div className="token-estimator-submit">
-              <Button variant="ghost" onClick={onDone}>取消</Button>
-              <Button type="submit" variant="primary" disabled={!canSave}>保存并应用</Button>
+        function changeMode(value: TokenPlanEntry['mode']) {
+          setDraft((old) => old.map((entry) => {
+            if ((entry.pool ?? '') !== pool || entry.mode === value) return entry;
+            const allocation = estimate?.allocations.find((item) => item.modelId === entry.modelId);
+            const percent = allocation?.costMicros === undefined ? undefined : percentOfBudget(allocation.costMicros, scope.budgetMicros);
+            const suggested = value === 'tokens' ? (allocation?.tokens === undefined ? undefined : allocation.tokens / TOKEN_MILLION) : percent;
+            return { ...entry, mode: value, value: suggested === undefined ? '' : String(Number(suggested.toFixed(4))) };
+          }));
+        }
+
+        return <section className="tm-panel tm-editor-pool" key={pool}>
+          <header className="tm-inline">
+            <h3>{label}</h3><div className="grow" />
+            <div className="tm-inline">
+              <Button type="button" variant="ghost" size="xs" aria-pressed={mode === 'share'}
+                disabled={scope.budgetMicros === undefined || !rows.length} onClick={() => changeMode('share')}>{i18n.t('budget')}</Button>
+              <Button type="button" variant="ghost" size="xs" aria-pressed={mode === 'tokens'}
+                disabled={!rows.length} onClick={() => changeMode('tokens')}>{i18n.t('target')}</Button>
             </div>
-          </>
-        )}
-      </footer>
-    </form>
-  );
-}
-
-function PlanPoolEditor({ scope, references, rows, estimate, error, onScopeChange, patchRow, onAdd, onRemove }: {
-  scope: TokenEstimatorScope;
-  references: readonly TokenEstimatorScope[];
-  rows: readonly DraftEntry[];
-  estimate?: TokenPlanEstimate;
-  error?: string;
-  onScopeChange: (id: string) => void;
-  patchRow: (key: string, patch: Partial<TokenPlanEntry>) => void;
-  onAdd: (entry: DraftEntry) => void;
-  onRemove: (key: string) => void;
-}) {
-  const errorId = useId();
-  const hasFixed = rows.some((entry) => entry.mode === 'tokens');
-  const lastShare = rows.map((entry) => entry.mode).lastIndexOf('share');
-  const autoShareIndex = hasFixed ? lastShare : -1;
-  const shareTotal = rows.reduce((sum, entry) => sum + (entry.mode === 'share' ? parseBudgetShare(entry.value) ?? 0 : 0), 0);
-  const canAdd = scope.models.some((model) => !rows.some((row) => row.modelId === model.id));
-  const budgetNotice = planBudgetNotice(estimate);
-
-  return (
-    <section className="token-estimator-pool" aria-label={scope.poolLabel ?? '模型分配'}>
-      {scope.poolLabel || !scope.providerOnly ? (
-        <div className="token-estimator-pool-heading">
-          {scope.poolLabel ? <h3>{scope.poolLabel}</h3> : null}
-          {!scope.providerOnly ? (
-            <div className="token-estimator-field">
-              <span>试算额度</span>
-              <PlanSelect label="试算额度" value={scope.id} options={references.map(({ id, label }) => ({ value: id, label }))}
-                onChange={onScopeChange} />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      <PlanTotals estimate={estimate} referenceBudget={scope.budgetMicros} />
-      {budgetNotice ? <p className="token-estimator-note">{budgetNotice}</p> : null}
-      {!scope.poolLabel || (lastShare >= 0 && !hasFixed) ? <div className="token-estimator-distribution">
-        {!scope.poolLabel ? <h3>模型分配</h3> : null}
-        {lastShare >= 0 && !hasFixed ? (
-          <span data-valid={shareTotal === 10_000}>比例合计 {percentLabel.format(shareTotal / 100)}%</span>
-        ) : null}
-      </div> : null}
-      {rows.length === 0 ? (
-        <p className="token-estimator-empty">{scope.models.length ? '这个额度池还没有配置模型。' : '等待这个额度池的模型列表。'}</p>
-      ) : null}
-      <div className="token-estimator-rows">
-        {rows.map((entry, index) => {
-          const model = scope.models.find((item) => item.id === entry.modelId);
-          const allocation = estimate?.allocations[index];
-          const auto = index === autoShareIndex;
-          const fixed = entry.mode === 'tokens';
-          const otherModels = scope.models.filter((item) => item.id === entry.modelId || !rows.some((row) => row.modelId === item.id));
-          const models = otherModels.map((item) => ({ value: item.id, label: item.label }));
-          if (!model && entry.modelId) models.unshift({ value: entry.modelId, label: entry.modelId });
-          const fullPercent = allocation?.costMicros === undefined ? undefined : percentOfBudget(allocation.costMicros, scope.budgetMicros);
-          const shareLeft = Math.max(0, 10_000 - rows.reduce((sum, row, rowIndex) =>
-            sum + (row.key !== entry.key && rowIndex !== autoShareIndex && row.mode === 'share'
-              ? parseBudgetShare(row.value) ?? 0 : 0), 0));
-          const field = fixed ? 'Token 数量（百万）' : auto ? '自动分配占比' : hasFixed ? '余量比例 %' : '比例 %';
-          const invalidValue = !auto && entry.value !== '' &&
-            (fixed ? parseTokenCount(entry.value, true) : parseBudgetShare(entry.value)) === undefined;
-          return (
-            <section className="token-estimator-row" key={entry.key} aria-label={'模型 ' + (index + 1)}>
-              <div className="token-estimator-controls">
-                <div className="token-estimator-field">
-                  <span>模型</span>
-                  <PlanSelect label="模型" value={entry.modelId} options={models} onChange={(modelId) => patchRow(entry.key, { modelId })} />
-                </div>
-                {allocation ? (
-                  <div className="token-estimator-allocation">
-                    <ModelEstimateMetrics allocation={allocation} />
-                    {fullPercent !== undefined && !auto ? <span>占预算 {percentLabel.format(fullPercent)}%</span> : null}
-                  </div>
-                ) : null}
-                <Button variant="ghost" className="token-estimator-remove" aria-label={'移除模型 ' + (index + 1)}
-                  onClick={() => onRemove(entry.key)}>
-                  <X size={15} aria-hidden="true" />
-                </Button>
-              </div>
-              <div className="token-estimator-amount-controls">
-                {!scope.providerOnly ? <div className="token-estimator-field">
-                  <span>分配方式</span>
-                  <PlanSelect label="分配方式" value={entry.mode}
-                    options={[{ value: 'share', label: '预算比例' }, { value: 'tokens', label: '固定 Token' }]}
-                    onChange={(value) => patchRow(entry.key, {
-                      mode: value === 'tokens' ? 'tokens' : 'share',
-                      value: value === 'tokens' ? '' : String(shareLeft / 100),
-                    })} />
-                </div> : null}
-                <label>
-                  <span>{field}</span>
-                  <span className="token-estimator-quantity" data-unit={fixed ? 'tokens' : 'percent'}>
-                    <Input aria-label={field} inputMode="decimal" maxLength={40} readOnly={auto}
-                      aria-invalid={invalidValue || undefined} aria-describedby={invalidValue && error ? errorId : undefined}
-                      value={auto ? (fullPercent === undefined ? '' : percentLabel.format(fullPercent)) : entry.value}
-                      placeholder={auto ? '待估算' : fixed ? '如 70,000' : '50'}
-                      onChange={(event) => patchRow(entry.key, { value: event.target.value })}
-                      onBlur={auto ? undefined : () => {
-                        if (fixed) {
-                          const tokens = parseTokenCount(entry.value, true);
-                          const display = tokens === undefined ? entry.value : String(tokens / TOKEN_MILLION);
-                          if (display !== entry.value) patchRow(entry.key, { value: display });
-                        } else if (hasFixed && (parseBudgetShare(entry.value) ?? 0) > shareLeft) {
-                          patchRow(entry.key, { value: String(shareLeft / 100) });
-                        }
-                      }} />
-                    <span aria-hidden="true">{fixed ? 'M Token' : '%'}</span>
-                  </span>
-                </label>
-              </div>
-              {model || allocation ? <ModelRateDetails model={model} allocation={allocation} /> : null}
-              {allocation?.issue && allocation.issue !== missingBudgetIssue ? <p className="token-estimator-note">{allocation.issue}</p> : null}
-            </section>
-          );
-        })}
-      </div>
-      <div className="token-estimator-distribution">
-        <Button disabled={!canAdd} onClick={() => onAdd(blankEntry(scope, rows))}>
-          <Plus size={14} aria-hidden="true" />添加模型
-        </Button>
-      </div>
-      {autoShareIndex >= 0 ? <p className="token-estimator-note">预算先满足固定用量，最后一个比例模型自动用完余量。</p> : null}
-      {error ? <p className="token-estimator-error" role="status" id={errorId}>{error}</p> : null}
-    </section>
-  );
-}
-
-function planBudgetNotice(estimate?: TokenPlanEstimate): string | undefined {
-  if (!estimate?.allocations.some((allocation) => allocation.mode === 'share')) return undefined;
-  if (estimate.budgetMicros === undefined) {
-    return '参考额度还没有金额预估，暂时无法按比例分配。有可用单价时，可填写固定 Token 数量估算费用。';
-  }
-  if (estimate.differenceMicros === undefined) return '固定 Token 项还没有费用估算，暂时无法分配剩余额度。';
-}
-
-function PlanTotals({ estimate, referenceBudget }: { estimate?: TokenPlanEstimate; referenceBudget?: number }) {
-  const { totalTokens, totalCostMicros, differenceMicros } = estimate ?? {};
-  const shortage = differenceMicros !== undefined && differenceMicros < 0;
-  if (totalTokens === undefined && totalCostMicros === undefined && referenceBudget === undefined && !differenceMicros) return null;
-  return (
-    <dl className="token-estimator-budget">
-      {totalTokens !== undefined ? <div><dt>预计 Token</dt><dd>{formatTokens(totalTokens)}</dd></div> : null}
-      {totalCostMicros !== undefined ? <div><dt>预计费用（API 等值）</dt><dd><QuotaMoney micros={totalCostMicros} approximate /></dd></div> : null}
-      {referenceBudget !== undefined ? <div><dt>参考额度折算金额</dt><dd><QuotaMoney micros={referenceBudget} approximate /></dd></div> : null}
-      {differenceMicros ? (
-        <div data-shortage={shortage}>
-          <dt>{shortage ? '超出参考额度' : '参考额度余额'}</dt>
-          <dd><QuotaMoney micros={Math.abs(differenceMicros)} approximate /></dd>
-        </div>
-      ) : null}
-    </dl>
-  );
-}
-
-function ModelEstimateMetrics({ allocation }: { allocation: TokenPlanAllocation }) {
-  const { tokens, costMicros, mode } = allocation;
-  return (
-    <>
-      {tokens !== undefined ? <strong>{mode === 'tokens' ? '目标 ' : ''}{formatTokens(tokens)} Token</strong> : null}
-      {costMicros !== undefined ? <span>预计费用 <QuotaMoney micros={costMicros} /></span> : null}
-    </>
-  );
-}
-
-function ModelRateDetails({ allocation, model }: { allocation?: TokenPlanAllocation; model?: QuotaPlannerModel }) {
-  const apiPrice = allocation?.apiPrice ?? model?.apiPrice;
-  const historicalPrice = allocation?.usdPerMillion ?? model?.usdPerMillion;
-  const history = allocation?.promptCache ?? model?.promptCache;
-  const predicted = allocation?.cacheReadTokens;
-  const rates = [
-    ['输入', apiPrice?.inputPerMTok], ['输出', apiPrice?.outputPerMTok],
-    ['缓存读取', apiPrice?.cacheReadPerMTok], ['缓存写入', apiPrice?.cacheWritePerMTok],
-  ] as const;
-
-  return (
-    <div className="token-model-details">
-      {rates.some(([, rate]) => rate !== undefined) ? (
-        <section aria-label="API 单价">
-          <h4>API 单价 <small>每 100 万 Token</small></h4>
-          <dl>
-            {rates.map(([label, rate]) => rate === undefined ? null : (
-              <div key={label}><dt>{label}</dt><dd>US${priceLabel.format(rate)}</dd></div>
-            ))}
-          </dl>
-        </section>
-      ) : null}
-      <section aria-label="历史用量">
-        <h4>历史用量</h4>
-        <dl>
-          {historicalPrice !== undefined ? (
-            <div>
-              <dt>估算单价</dt>
-              <dd>US${priceLabel.format(historicalPrice)} <small>/ 100 万 Token</small></dd>
-            </div>
-          ) : null}
-          <div>
-            <dt title="按活跃日计算缓存读取量占全部输入量的比例，再取中位数。">缓存命中率</dt>
-            <dd>{history ? <>{percentLabel.format(history.medianHitRate * 100)}% <small>· {history.days} 天中位数</small></> : '暂无记录'}</dd>
+          </header>
+          <div className="tm-inline tm-reference">
+            {choices.length > 1 ? <Choice label={i18n.t('referenceWindow')} value={scope.id}
+              options={choices.map((item) => ({ value: item.id, label: seeScope(item) }))}
+              onChange={(id) => setScopeIds((old) => ({ ...old, [pool]: id }))} /> : <span>{seeScope(scope)}</span>}
+            {scope.budgetMicros === undefined ? i18n.t('noBudget') : i18n.t('estimate', { amount: i18n.money(scope.budgetMicros) })}
           </div>
-          {predicted !== undefined ? <div><dt>预计缓存读取</dt><dd>{formatTokens(predicted)} Token</dd></div> : null}
-        </dl>
-        {historicalPrice !== undefined ? <p>{model?.mixSource === 'pool'
-          ? '估算单价按同额度池的历史用量折算。' : '估算单价按历史的输入、输出和缓存比例折算。'}</p> : null}
-      </section>
+          {rows.map((row) => {
+            const allocation = estimate?.allocations.find(({ modelId }) => modelId === row.modelId);
+            const model = scope.models.find(({ id }) => id === row.modelId);
+            const options = scope.models.filter(({ id }) => id === row.modelId || !rows.some((item) => item.modelId === id));
+            return <div className="tm-editor-row" key={row.key}>
+              <Choice label={i18n.t('model')} value={model?.id} options={options.map((item) => ({ value: item.id, label: item.label }))}
+                onChange={(modelId) => patch(row.key, { modelId })} />
+              <div className="tm-quantity">
+                <Input aria-label={i18n.t(row.mode === 'share' ? 'budget' : 'target')} inputMode="decimal"
+                  value={row.value} onChange={(event) => patch(row.key, { value: event.target.value })} />
+                <small>{row.mode === 'share' ? '%' : 'M'}</small>
+              </div>
+              <AnimatedMetric className="tm-token tm-mono" value={allocation?.tokens} format={i18n.compact} />
+              <Button type="button" size="icon-xs" variant="ghost" aria-label={i18n.t('removeModel', { model: model?.label ?? row.modelId })}
+                onClick={() => setDraft((old) => old.filter((item) => item.key !== row.key))}><X /></Button>
+              {allocation?.issue && <span className="tm-warn">{i18n.t(model?.unavailable === 'price' ? 'noPrice' :
+                model?.unavailable === 'usage' ? 'noUsageMix' : 'planUnavailable')}</span>}
+            </div>;
+          })}
+          <footer className="tm-inline">
+            {mode === 'share' && rows.length > 0 && <span className="tm-badge" data-tone={share === 10_000 ? 'ok' : 'muted'}>
+              {i18n.t('budgetTotal', { value: i18n.percent(share / 10_000) })}
+            </span>}
+            {rows.length > 0 && estimate?.error && <span className="tm-warn" role="status">{i18n.t('planUnavailable')}</span>}
+            <div className="grow" />
+            <Button type="button" size="xs" variant="outline" disabled={rows.length >= scope.models.length}
+              onClick={() => setDraft((old) => [...old, newEntry(scope, rows)])}><Plus />{i18n.t('addModel')}</Button>
+          </footer>
+        </section>;
+      })}</div>
+      <PlanResult estimates={preview?.items?.filter((_, index) => sections[index].rows.length > 0) ?? []} />
     </div>
-  );
+  </form>;
 }
 
-export function PlanSummary({ estimate, providerOnly }: {
-  estimate: TokenPlanResult;
-  providerOnly?: boolean;
-}) {
-  const budgetNotice = planBudgetNotice(estimate);
-  return (
-    <section className="quota-plan-summary" aria-label="模型方案">
-      <h3 className="quota-estimate-heading">{providerOnly ? '模型用量' : estimate.name}</h3>
-      {estimate.error ? <p className="token-estimator-note">{estimate.error}</p> : (
-        <>
-          <PlanTotals estimate={estimate} />
-          {budgetNotice ? <p className="token-estimator-note">{budgetNotice}</p> : null}
-          <ul>
-            {estimate.allocations.map((item) => (
-              <li key={item.modelId}>
-                <div className="quota-plan-model">
-                  <h4>{item.label}</h4>
-                  <div className="token-estimator-allocation"><ModelEstimateMetrics allocation={item} /></div>
-                </div>
-                <ModelRateDetails allocation={item} />
-                {item.issue && item.issue !== missingBudgetIssue ? <p className="token-estimator-note">{item.issue}</p> : null}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </section>
-  );
+function total(estimates: TokenPlanEstimate[], key: 'totalCostMicros' | 'totalTokens') {
+  if (!estimates.length || estimates.some((item) => item[key] === undefined || item.error)) return undefined;
+  return estimates.reduce((sum, item) => sum + (item[key] ?? 0), 0);
+}
+
+function PlanResult({ estimates }: { estimates: TokenPlanEstimate[] }) {
+  const i18n = useI18n();
+  const dollars = new Intl.NumberFormat(i18n.locale, {
+    style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 4,
+  });
+  const price = (value?: number) => value === undefined ? i18n.t('dash') : dollars.format(value);
+  const list = estimates.flatMap((item) => item.allocations);
+  return <section className="tm-panel tm-plan-result">
+    <h3>{i18n.t('planResult')}</h3>
+    <div className="tm-result-hero">
+      <span className="tm-muted">{i18n.t('estimatedAvailable')}</span>
+      <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={total(estimates, 'totalTokens')} format={i18n.compact} />
+      <span className="tm-cost">{i18n.t('estimatePrice')} <AnimatedMetric value={total(estimates, 'totalCostMicros')}
+        format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} /></span>
+    </div>
+    {list.length > 0 && <section className="tm-detail-section">
+      <h3>{i18n.t('modelCost')}</h3>
+      <div className="tm-table-frame"><table>
+        <thead><tr><th>{i18n.t('model')}</th><th>{i18n.t('apiPrice')}</th><th>{i18n.t('cacheHit')}</th><th>{i18n.t('effectivePrice')}</th></tr></thead>
+        <tbody>{list.map((row: TokenPlanAllocation, index) => <tr key={row.modelId + ':' + index}>
+          <td className="truncate" title={row.label}>{row.label}</td>
+          <td title={row.apiPrice && i18n.t('officialRateDetails', {
+            input: price(row.apiPrice.inputPerMTok), output: price(row.apiPrice.outputPerMTok),
+            read: price(row.apiPrice.cacheReadPerMTok), write: price(row.apiPrice.cacheWritePerMTok),
+          })}>{price(row.apiPrice?.inputPerMTok)}/{price(row.apiPrice?.outputPerMTok)}</td>
+          <td className="tm-ok" title={row.promptCache && i18n.t('observationDays', { count: row.promptCache.days })}>
+            {row.promptCache ? i18n.percent(row.promptCache.medianHitRate) : i18n.t('dash')}
+          </td>
+          <td className="tm-cost">{price(row.usdPerMillion)}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>}
+  </section>;
 }

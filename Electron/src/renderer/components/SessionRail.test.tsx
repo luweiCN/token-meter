@@ -10,7 +10,7 @@ const base: ActivityRow = {
   providerId: 'codex', projectName: 'proj', primaryModel: 'gpt-5.5',
   tokensTotal: 1800, tokenUnreportedEvents: 0, firstEventEpochMs: 0, costUsdMicros: 3000, costUnknownEvents: 0,
   creditsPicos: '0', creditEvents: 0,
-  msSinceLastEvent: 60_000, isLive: false, isBlocked: false, subagentCount: 2,
+  msSinceLastEvent: 60_000, state: 'ended', subagentCount: 2,
   models: ['gpt-5.5', 'gpt-5.6-sol']
 };
 
@@ -39,10 +39,10 @@ describe('SessionRail sub-agent drill-down', () => {
       <SessionRail
         now={Date.now()}
         sessions={[
-          { ...base, sessionId: 1, isLive: true },
-          { ...base, sessionId: 2, isLive: false, msSinceLastEvent: 5 * 60_000 },
-          { ...base, sessionId: 3, isLive: false, msSinceLastEvent: 30 * 60_000 },
-          { ...base, sessionId: 4, isLive: true, isBlocked: true }
+          { ...base, sessionId: 1, state: 'working' },
+          { ...base, sessionId: 2, state: 'idle', msSinceLastEvent: 5 * 60_000 },
+          { ...base, sessionId: 3, state: 'ended', msSinceLastEvent: 30 * 60_000 },
+          { ...base, sessionId: 4, state: 'blocked' }
         ]}
       />
     );
@@ -52,11 +52,11 @@ describe('SessionRail sub-agent drill-down', () => {
     expect(screen.getByText('阻塞').closest('.lcard')?.getAttribute('data-state')).toBe('blocked');
   });
 
-  it('never shows blocked for a non-live session even if the flag lingers', () => {
+  it('preserves an explicit ended state even when the last event is recent', () => {
     render(
-      <SessionRail now={Date.now()} sessions={[{ ...base, isLive: false, isBlocked: true }]} />
+      <SessionRail now={Date.now()} sessions={[{ ...base, state: 'ended' }]} />
     );
-    expect(screen.getByText('等待输入').closest('.lcard')?.getAttribute('data-state')).toBe('idle');
+    expect(screen.getByText('已结束').closest('.lcard')?.getAttribute('data-state')).toBe('done');
   });
 
   it('shows a sub-agent count badge when a session has sub-agents', () => {

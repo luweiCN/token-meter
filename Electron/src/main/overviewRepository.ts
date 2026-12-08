@@ -1,3 +1,4 @@
+import { liveSources, type LiveSessionState } from '../shared/liveSession.js';
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { isAllowed, type Granularity } from './granularity.js';
@@ -15,14 +16,10 @@ const defaultCorpusExists = (rootPath: string): boolean => {
   }
 };
 
-/// 2 分钟内消耗过 token 的会话打实心脉冲点（OpenDesign 稿：「运行中判定：
-/// 2 分钟内有新事件写入日志」）。
-///
-/// 这【不是】「正在运行」。没有可靠的非侵入方法回答那个问题（spec §7.2.1）：
-/// 本机 14 个并发 agent 进程里，进程存在、CPU、子进程数三个信号全无区分度；
-/// 网络连接数只对 claude 有效，持有 session 文件只对 codex 有效，且两者都是
-/// 实现细节，agent 改版即静默失效。这里只陈述磁盘上的事实。
-const LIVE_WINDOW_MS = 2 * 60_000;
+const WORKING_WINDOW_MS = 90_000;
+const IDLE_WINDOW_MS = 600_000;
+const sourceKinds = Object.entries(liveSources).map(([agent, [kind]]) => `WHEN '${agent}' THEN '${kind}'`).join(' ');
+const liveSourceKindSQL = `CASE ls.agent_kind ${sourceKinds} END`;
 
 export interface ActivityRow {
   sessionId: number;
@@ -44,10 +41,7 @@ export interface ActivityRow {
   creditsPicos: string;
   creditEvents: number;
   msSinceLastEvent: number;
-  isLive: boolean;
-  /// hooks 上报的「阻塞」：agent 停下来等用户（权限确认 / 提问 / 等输入）。
-  /// 只有 hooks 上报的 running 会话才可能为 true——mtime 推断没有这个概念。
-  isBlocked: boolean;
+  state: LiveSessionState;
   subagentCount: number;
 }
 
@@ -65,7 +59,7 @@ export interface SubagentRow {
   lastEventMs: number;
 }
 
-type ActivityQueryRow = Omit<ActivityRow, 'msSinceLastEvent' | 'isLive' | 'isBlocked' | 'models'>
+type ActivityQueryRow = Omit<ActivityRow, 'msSinceLastEvent' | 'state' | 'models'>
   & { lastEventEpochMs: number; models: string | null; liveState?: string | null; liveBlocked?: number | null };
 
 const ACTIVITY_SELECT =
@@ -155,6 +149,7 @@ export interface HeatmapDay {
   sessions: number;
   events: number;
   tokenUnreportedEvents: number;
+  costUnknownEvents?: number;
 }
 
 export interface DayModelRow {
@@ -211,6 +206,8 @@ const SESSION_RAIL_LIMIT = 10;
 export interface OverviewReady {
   dataState: 'ready';
   today: string;
+  todayCacheHit?: number;
+  yesterdaySameTimeTokens?: number;
   kpis: OverviewKpis;
   trend: TrendBucket[];
   trendRange: { from: string; to: string; granularity: Granularity };
@@ -225,6 +222,7 @@ export interface OverviewReady {
 
 export interface OverviewEmpty {
   dataState: 'never-used' | 'needs-reindex';
+  sessionRail?: ActivityRow[];
 }
 
 export type OverviewPayload = OverviewReady | OverviewEmpty;
@@ -250,7 +248,10 @@ export class OverviewRepository {
   /// v1 库里那些表尚不存在，跑了就 no such table。renderer 只接这一个 KB 级结果。
   buildOverview(corpusExists: (rootPath: string) => boolean = defaultCorpusExists): OverviewPayload {
     const state = this.dataState(corpusExists);
-    if (state !== 'ready') return { dataState: state };
+    if (state !== 'ready') {
+      const pending = this.tableExists('live_sessions') ? this.placeholderSessions(this.now()) : [];
+      return pending.length > 0 ? { dataState: state, sessionRail: pending.slice(0, SESSION_RAIL_LIMIT) } : { dataState: state };
+    }
 
     const to = this.localDate(0);
     const trendFrom = this.localDate(-(TREND_DAYS - 1));
@@ -260,6 +261,8 @@ export class OverviewRepository {
     return {
       dataState: 'ready',
       today: to,
+      todayCacheHit: this.todayCacheHit(to),
+      yesterdaySameTimeTokens: this.yesterdaySameTimeTokens(),
       kpis,
       trend: this.trend(trendFrom, to, 'day'),
       trendRange: { from: trendFrom, to, granularity: 'day' },
@@ -276,6 +279,47 @@ export class OverviewRepository {
       providerCredits: this.providerCredits(),
       sessionRail: this.sessionRail(SESSION_RAIL_LIMIT)
     };
+  }
+
+  private yesterdaySameTimeTokens(): number {
+    const end = new Date(this.now());
+    end.setDate(end.getDate() - 1);
+    const start = new Date(end);
+    start.setHours(0, 0, 0, 0);
+    return (this.db.prepare(`
+      SELECT coalesce(sum(tokens_input + tokens_output + tokens_cache_read +
+                    tokens_cache_write_5m + tokens_cache_write_1h), 0) AS tokens
+      FROM usage_events WHERE observed_epoch_ms BETWEEN ? AND ?
+    `).get(start.getTime(), end.getTime()) as { tokens: number }).tokens;
+  }
+
+  private todayCacheHit(today: string): number | undefined {
+    const row = this.db.prepare(`
+      SELECT sum(tokens_cache_read) AS hit, sum(tokens_input + tokens_cache_read +
+                    tokens_cache_write_5m + tokens_cache_write_1h) AS total
+      FROM daily_rollup WHERE usage_date = ?
+    `).get(today) as { hit: number | null; total: number | null };
+    return row.total ? (row.hit ?? 0) / row.total : undefined;
+  }
+
+  windowModelCache(provider: string, from: number, to: number) {
+    if (!this.tableExists('usage_events')) return [];
+    const providerId = provider === 'antigravity' ? 'antigravity-cli' : provider;
+    return this.db.prepare(`
+      SELECT e.model_canonical AS model,
+             sum(e.tokens_input + e.tokens_output + e.tokens_cache_read +
+                 e.tokens_cache_write_5m + e.tokens_cache_write_1h) AS tokens,
+             sum(e.tokens_cache_read) AS cacheRead,
+             sum(e.tokens_input + e.tokens_cache_read + e.tokens_cache_write_5m + e.tokens_cache_write_1h) AS input,
+             sum(e.cost_source = 'unknown') AS unknownCost
+        FROM usage_events e
+        JOIN agent_sessions s ON s.id = e.session_id
+       WHERE s.provider_id = ? AND s.status != 'deleted' AND e.model_canonical IS NOT NULL
+         AND e.observed_epoch_ms BETWEEN ? AND ?
+       GROUP BY e.model_canonical
+    `).all(providerId, from, to) as {
+      model: string; tokens: number; cacheRead: number; input: number; unknownCost: number;
+    }[];
   }
 
   private tableExists(name: string): boolean {
@@ -310,16 +354,13 @@ export class OverviewRepository {
     return rows.map(r => this.toActivityRow(r, now));
   }
 
-  /// 右栏会话列表（spec §7.2）：进行中的置顶高亮，各组内按最近事件倒序。
-  /// 就是 recentActivity 加上时长（firstEventEpochMs）与成本，只是把 live 的钉在最前。
-  /// 用同一个 `now` 算阈值与 isLive，边界不会因两次读表而漂移。
-  /// 右栏会话列表（spec §7.2）+ 子代理归并（spec §6）：只列主会话（root_session_key IS NULL），
-  /// 每条 token/cost = 自己 + 所有指向它的子会话之和，isLive 与排序用归并后的最近活动时间，并带子代理数量。
+  /// 会话带只列主会话，其 Token 与费用包含归并的子会话。Hook 上报的活跃会话排在磁盘推断之前。
   /// 子会话按 (source_kind, root_session_key) 聚合，匹配父的 (source_kind, source_session_key)。
   /// Claude 子代理不是独立会话（root_session_key 全 NULL）→ 子会话集为空、退化成自己（其 rollup
   /// 已含 sidechain 事件）；Claude 的 subagentCount 由 subagentBreakdown 走 source_file 分组另算。
   sessionRail(limit: number): ActivityRow[] {
     const now = this.now();
+    if (!this.tableExists('live_sessions')) return this.recentActivity(limit);
     const rows = this.db.prepare(
       `SELECT sr.session_id AS sessionId,
               s.source_kind AS sourceKind,
@@ -376,30 +417,19 @@ export class OverviewRepository {
          GROUP BY e.session_id
          ) sc ON sc.sid = sr.session_id
     LEFT JOIN (
-           -- hooks 上报的会话状态（live_sessions 由 Swift 写入）。有上报记录的
-           -- 会话完全以上报为准——SessionEnd 一到立即熄灭，不受 mtime 时间窗
-           -- 干扰。心跳停摆 5 分钟的记录掉出关联、回退推断：Codex 没有
-           -- SessionEnd 事件、退出无从上报，只能靠停摆兜底（PostToolUse 心跳
-           -- 保证活跃长任务不会误灭）。
-           SELECT ls.session_id AS lsid,
-                  ls.state AS lstate,
-                  ls.blocked AS lblocked,
-                  CASE ls.agent_kind
-                    WHEN 'claudeCode' THEN 'claude_jsonl'
-                    WHEN 'codex' THEN 'codex_jsonl'
-                    WHEN 'omp' THEN 'omp_jsonl'
-                    WHEN 'opencode' THEN 'opencode_sqlite'
-                    WHEN 'reasonix' THEN 'reasonix_stats'
-                    WHEN 'grok' THEN 'grok_jsonl'
-                  END AS lkind
+           SELECT ls.session_id AS lsid, ls.state AS lstate, ls.blocked AS lblocked,
+                  ${liveSourceKindSQL} AS lkind,
+                  CAST(strftime('%s', ls.last_seen_at) AS INTEGER) * 1000 AS lastSeenMs
              FROM live_sessions ls
-            WHERE ls.last_seen_at >= datetime('now', '-5 minutes')
          ) live ON live.lsid = s.source_session_key AND live.lkind = s.source_kind
         WHERE s.status != 'deleted' AND s.root_session_key IS NULL
-     ORDER BY (max(sr.last_event_epoch_ms, coalesce(sub.last_event, 0)) > ?) DESC,
-              max(sr.last_event_epoch_ms, coalesce(sub.last_event, 0)) DESC
+     ORDER BY CASE WHEN live.lstate IN ('running', 'idle') THEN 0
+                   WHEN live.lstate IS NULL AND max(sr.last_event_epoch_ms, coalesce(sub.last_event, 0)) >= ? THEN 1
+                   ELSE 2 END,
+              CASE WHEN live.lstate IN ('running', 'idle') THEN coalesce(live.lastSeenMs, 0)
+                   ELSE max(sr.last_event_epoch_ms, coalesce(sub.last_event, 0)) END DESC
         LIMIT ?`
-    ).all(now - LIVE_WINDOW_MS, limit) as ActivityQueryRow[];
+    ).all(now - IDLE_WINDOW_MS, limit) as ActivityQueryRow[];
     const indexed = rows.map(r => this.toActivityRow(r, now));
 
     // 新会话占位卡：hooks 的 start 事件到达（live_sessions 已写）但扫描尚未把
@@ -408,11 +438,7 @@ export class OverviewRepository {
     // NOT EXISTS 不再命中、被真实卡无缝替换；stop/同进程互斥置 ended 即消失。
     const placeholders = this.placeholderSessions(now);
     if (placeholders.length === 0) return indexed;
-    return [...placeholders, ...indexed]
-      .sort((a, b) =>
-        (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0)
-        || (a.msSinceLastEvent - b.msSinceLastEvent))
-      .slice(0, limit);
+    return [...placeholders, ...indexed].slice(0, limit);
   }
 
   private placeholderSessions(now: number): ActivityRow[] {
@@ -422,44 +448,30 @@ export class OverviewRepository {
               ls.blocked AS blocked,
               CAST(strftime('%s', ls.started_at) AS INTEGER) * 1000 AS startedEpochMs,
               CAST(strftime('%s', ls.last_seen_at) AS INTEGER) * 1000 AS lastSeenEpochMs,
-              CASE ls.agent_kind
-                WHEN 'claudeCode' THEN 'claude_jsonl'
-                WHEN 'codex' THEN 'codex_jsonl'
-                WHEN 'omp' THEN 'omp_jsonl'
-                WHEN 'opencode' THEN 'opencode_sqlite'
-                WHEN 'reasonix' THEN 'reasonix_stats'
-                WHEN 'grok' THEN 'grok_jsonl'
-              END AS sourceKind
+              ls.agent_kind AS agent, ls.state AS state
          FROM live_sessions ls
-        WHERE ls.state = 'running'
-          AND ls.last_seen_at >= datetime('now', '-5 minutes')
+        WHERE ls.state IN ('running', 'idle')
           AND NOT EXISTS (
-                SELECT 1 FROM agent_sessions s
+                SELECT 1 FROM agent_sessions s JOIN session_rollup sr ON sr.session_id = s.id
                  WHERE s.source_session_key = ls.session_id
-                   AND s.status != 'deleted'
-                   AND s.source_kind = CASE ls.agent_kind
-                         WHEN 'claudeCode' THEN 'claude_jsonl'
-                         WHEN 'codex' THEN 'codex_jsonl'
-                         WHEN 'omp' THEN 'omp_jsonl'
-                         WHEN 'opencode' THEN 'opencode_sqlite'
-                         WHEN 'reasonix' THEN 'reasonix_stats'
-                         WHEN 'grok' THEN 'grok_jsonl'
-                       END)
+                   AND s.status != 'deleted' AND s.root_session_key IS NULL
+                   AND s.source_kind = ${liveSourceKindSQL})
      ORDER BY ls.last_seen_at DESC`
     ).all() as Array<{
       sessionKey: string; cwd: string | null; blocked: number;
-      startedEpochMs: number; lastSeenEpochMs: number; sourceKind: string | null;
+      startedEpochMs: number; lastSeenEpochMs: number; agent: keyof typeof liveSources; state: string;
     }>;
 
     return rows.flatMap((r) => {
-      if (!r.sourceKind) return [];
+      const source = Object.hasOwn(liveSources, r.agent) ? liveSources[r.agent] : undefined;
+      if (!source) return [];
       const dirName = r.cwd?.split('/').filter(Boolean).pop();
       return [{
         sessionId: 0,   // 尚无库 id；渲染层的 key 用 sourceKind:sourceSessionKey
-        sourceKind: r.sourceKind,
+        sourceKind: source[0],
         sourceSessionKey: r.sessionKey,
-        providerId: r.sourceKind,
-        projectName: dirName ?? '新会话',
+        providerId: source[1],
+        projectName: dirName ?? '',
         primaryModel: null,
         models: [],
         tokensTotal: 0,
@@ -470,8 +482,7 @@ export class OverviewRepository {
         creditsPicos: '0',
         creditEvents: 0,
         msSinceLastEvent: Math.max(0, now - r.lastSeenEpochMs),
-        isLive: true,
-        isBlocked: r.blocked === 1,
+        state: r.state === 'idle' ? 'idle' : r.blocked === 1 ? 'blocked' : 'working',
         subagentCount: 0
       }];
     });
@@ -482,16 +493,16 @@ export class OverviewRepository {
     const { lastEventEpochMs, models, liveState, liveBlocked, ...rest } = r;
     // recentActivity 走 ACTIVITY_SELECT 不带 subagentCount/models → 兜默认；sessionRail 归并查询带真实值。
     // models 从 group_concat 的逗号串拆成数组（主会话自己用过的所有模型，排除子代理）。
-    // isLive：有 hooks 上报记录的会话完全以上报为准（ended 立即熄灭）；
-    // 没有记录（未装 hooks 的 agent、装 hooks 前已开启的会话）回退时间窗推断。
-    // isBlocked 只可能来自 hooks 上报（blocked 事件），且仅对 running 会话有意义。
     return {
       ...rest,
       models: models ? models.split(',') : [],
       subagentCount: r.subagentCount ?? 0,
       msSinceLastEvent,
-      isLive: liveState != null ? liveState === 'running' : msSinceLastEvent < LIVE_WINDOW_MS,
-      isBlocked: liveState === 'running' && liveBlocked === 1
+      state: liveState === 'running' ? (liveBlocked === 1 ? 'blocked' : 'working')
+        : liveState === 'idle' ? 'idle'
+        : liveState === 'ended' ? 'ended'
+        : msSinceLastEvent <= WORKING_WINDOW_MS ? 'working'
+        : msSinceLastEvent <= IDLE_WINDOW_MS ? 'idle' : 'ended'
     };
   }
 
@@ -782,6 +793,7 @@ export class OverviewRepository {
               coalesce(sum(d.tokens_input + d.tokens_output + d.tokens_cache_read
                            + d.tokens_cache_write_5m + d.tokens_cache_write_1h), 0) AS tokens,
               coalesce(sum(d.cost_usd_micros), 0) AS costUsdMicros,
+              sum(d.cost_unknown_events) AS costUnknownEvents,
               coalesce(max(s.sessions), 0) AS sessions,
               coalesce(sum(d.events_count), 0) AS events,
               coalesce(sum(d.token_unreported_events), 0) AS tokenUnreportedEvents

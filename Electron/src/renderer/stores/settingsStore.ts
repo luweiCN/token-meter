@@ -15,18 +15,23 @@ const initialSnapshot: SettingsSnapshot = {
   menubarAppearance: MENUBAR_APPEARANCE_DEFAULT,
   // 加载完成前的占位：与 format.ts 的默认美元口径一致，加载后按设置切人民币。
   displayCurrency: 'usd',
+  appLanguage: 'system',
   exchangeRateUsdToCny: 6.76
 };
 
 export type SettingsPatchInput = SettingsPatch | ((current: SettingsSnapshot) => SettingsPatch);
 
 let snapshot = initialSnapshot;
+let loadRequest = 0;
 let listeners: Array<() => void> = [];
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 export const settingsStore = {
   async load() {
-    snapshot = await window.tokenMeter.settings.get();
+    const request = ++loadRequest;
+    const next = await window.tokenMeter.settings.get();
+    if (request !== loadRequest) return;
+    snapshot = next;
     setMoneyDisplay(snapshot.displayCurrency, snapshot.exchangeRateUsdToCny);
     emit();
   },

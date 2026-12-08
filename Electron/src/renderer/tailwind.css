@@ -9,42 +9,47 @@
 @import "tailwindcss/utilities.css";
 @import "tw-animate-css";
 
-/* dark 变体跟随现有 <html data-theme> 机制(theme.ts),不吃 media query。 */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* shadcn 语义色 ← styles.css 品牌 token(inline:utility 直接内联 var() 引用,
-   深浅切换由 data-theme 上品牌 token 的值切换自动带动,无需重复定义两套)。
-   注意 shadcn 的「muted/accent」是背景语义,与 styles.css 同名文字色 token
-   不是一回事——这里只做 --color-* 命名空间的映射,绝不动品牌 token 本身。 */
 @theme inline {
   --color-background: var(--bg);
   --color-foreground: var(--fg);
+  --color-sidebar: var(--sidebar-bg);
   --color-card: var(--surface);
   --color-card-foreground: var(--fg);
-  --color-popover: var(--surface-solid);
+  --color-popover: var(--surface-popover);
   --color-popover-foreground: var(--fg);
-  --color-primary: var(--accent);
+  --color-primary: var(--accent-solid);
   --color-primary-foreground: var(--on-accent);
-  --color-secondary: var(--surface2);
+  --color-secondary: var(--surface-2);
   --color-secondary-foreground: var(--fg);
-  --color-muted: var(--surface2);
-  --color-muted-foreground: var(--muted);
+  --color-muted: var(--surface-2);
+  --color-muted-foreground: var(--fg-muted);
   --color-accent: var(--surface-hover);
-  --color-accent-foreground: var(--text-bright);
-  --color-destructive: var(--danger);
+  --color-accent-foreground: var(--fg);
+  --color-destructive: var(--danger-solid);
   --color-destructive-foreground: #ffffff;
   --color-border: var(--border);
   --color-input: var(--border-strong);
   --color-ring: var(--focus);
 
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-}
+  /* TokenMeter 语义数据扩展 */
+  --color-tm-token: var(--accent);
+  --color-tm-cost: var(--cost);
+  --color-tm-ok: var(--ok);
+  --color-tm-warn: var(--warn);
+  --color-tm-danger: var(--danger);
+  --color-tm-info: var(--info);
 
-:root {
-  --radius: 0.5rem;
+  /* Radius Scale */
+  --radius-sm: 0.375rem;  /* 6px: segmented item, small tag */
+  --radius-md: 0.5rem;    /* 8px: button, input, select, nav item */
+  --radius-lg: 0.75rem;   /* 12px: card, panel */
+  --radius-xl: 0.875rem;  /* 14px: modal, showcase container */
+
+  /* Typography */
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
 }
 
 /* ── 作用域 preflight ────────────────────────────────────────────────

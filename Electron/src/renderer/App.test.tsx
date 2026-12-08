@@ -146,6 +146,7 @@ const settingsSnapshot: SettingsSnapshot = {
   autoRefreshSeconds: 300,
   quotaUsedThresholdPercent: 0,
   codexResetAutoRedeemEnabled: false,
+  appLanguage: 'zh-CN',
   displayCurrency: 'cny',
   exchangeRateUsdToCny: 6.76,
   menubarAppearance: {
@@ -384,6 +385,7 @@ describe('AppShell renderer routes', () => {
   let api: TokenMeterApi;
 
   beforeEach(() => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
     document.body.innerHTML = '<div id="root"></div>';
     api = installTokenMeterApi();
     api.settings.get.mockResolvedValue(settingsSnapshot);
@@ -404,16 +406,15 @@ describe('AppShell renderer routes', () => {
   it('renders Chinese primary route buttons and marks the active route', async () => {
     render(<AppShell />);
 
-    const nav = screen.getByRole('navigation');
+    const nav = await screen.findByRole('navigation', { name: '主导航' });
     expect(within(nav).getByRole('button', { name: '总览' }).getAttribute('aria-current')).toBe('page');
-    expect(within(nav).getByRole('button', { name: '会话和项目' }).getAttribute('aria-current')).toBeNull();
+    expect(within(nav).getByRole('button', { name: '用量分析' }).getAttribute('aria-current')).toBeNull();
     expect(within(nav).getByRole('button', { name: '设置' }).getAttribute('aria-current')).toBeNull();
     // 索引状态已并入设置页数据区，侧栏不再单列。
     expect(within(nav).queryByRole('button', { name: '索引状态' })).toBeNull();
-    expect((within(nav).getByRole('button', { name: '会话和项目' }) as HTMLButtonElement).disabled).toBe(false);
-    expect((within(nav).getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(nav).getByRole('button', { name: '用量分析' }) as HTMLButtonElement).disabled).toBe(false);
     expect(within(nav).getAllByRole('button').map((button) => button.textContent)).toEqual(
-      ['总览', '额度', '模型', '设备', '会话和项目', '设置']
+      ['总览', '额度', '用量分析', '设备', '设置']
     );
     // 「查询」已移除（用户裁定 2026-07-17：不需要该页）。
     expect(within(nav).queryByRole('button', { name: '查询' })).toBeNull();
@@ -425,7 +426,7 @@ describe('AppShell renderer routes', () => {
     // 概览页（Overview）自持数据，App 不再把索引摘要塞进首页；索引健康在「索引状态」页。
     render(<AppShell />);
 
-    expect(await screen.findByText('数据结构已更新，需要重新索引一次')).toBeTruthy();
+    expect(await screen.findByText('扫描本机记录以开始统计用量')).toBeTruthy();
     await waitFor(() => {
       expect(api.overview.query).toHaveBeenCalledTimes(1);
     });
@@ -497,7 +498,7 @@ describe('AppShell renderer routes', () => {
     api.index.isScanning.mockResolvedValue(true);
     render(<AppShell />);
 
-    expect(await screen.findByRole('status', { name: '正在扫描' })).toBeTruthy();
+    expect(await screen.findByRole('status', { name: '正在同步' })).toBeTruthy();
     // 全量并行测试负载下可能已跨过 1s 轮询间隔；这里验证首次查询与指示灯，
     // 不把计时器恰好未触发当成产品契约。
     expect(api.index.isScanning.mock.calls.length).toBeGreaterThanOrEqual(1);
@@ -515,7 +516,7 @@ describe('AppShell renderer routes', () => {
     });
     render(<AppShell />);
 
-    expect(await screen.findByText('上次扫描 5 秒前')).toBeTruthy();
+    expect(await screen.findByText('刚刚同步')).toBeTruthy();
   });
 
   it('changes the visible route content when sidebar controls are clicked', async () => {
@@ -525,15 +526,16 @@ describe('AppShell renderer routes', () => {
     expect(screen.getByRole('heading', { level: 1, name: '总览' })).toBeTruthy();
     expectNoEnglishScaffold();
 
-    await user.click(screen.getByRole('button', { name: '会话和项目' }));
+    await user.click(screen.getByRole('button', { name: '用量分析' }));
+    await user.click(screen.getByRole('tab', { name: '会话' }));
     expect(screen.getByRole('heading', { level: 1, name: '会话' })).toBeTruthy();
     expect(await screen.findByText('全部项目')).toBeTruthy();
     expect(screen.getByPlaceholderText('搜索会话标题 / 模型')).toBeTruthy();
     expectNoEnglishScaffold();
 
-    await user.click(within(screen.getByRole('group', { name: '会话和项目视图' })).getByRole('button', { name: '项目' }));
+    await user.click(screen.getByRole('tab', { name: '项目' }));
     expect(screen.getByRole('heading', { level: 1, name: '项目' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '会话和项目' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.getByRole('button', { name: '用量分析' }).getAttribute('aria-current')).toBe('page');
     // 项目卡：名称 + 脱敏路径 + 会话数。
     expect(await screen.findByText('token-meter')).toBeTruthy();
     expect(screen.getByText('~/code/ai/token-meter')).toBeTruthy();
@@ -568,8 +570,8 @@ describe('AppShell renderer routes', () => {
     });
     render(<AppShell />);
 
-    await user.click(screen.getByRole('button', { name: '会话和项目' }));
-    await user.click(within(screen.getByRole('group', { name: '会话和项目视图' })).getByRole('button', { name: '项目' }));
+    await user.click(screen.getByRole('button', { name: '用量分析' }));
+    await user.click(screen.getByRole('tab', { name: '项目' }));
     await screen.findByText('token-meter');
     expect(document.querySelector('.pc-spark')?.classList.contains('chart-surface-in')).toBe(true);
     await user.click(document.querySelector('.pcard')!);
@@ -865,7 +867,7 @@ describe('AppShell renderer routes', () => {
     // Saving updated report.groups device.account from '' -> '家里'; "已保存" must NOT be swallowed by remount!
     expect(await screen.findByText('已保存')).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: '刷新' }));
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(refreshQuota).toHaveBeenCalledWith('codex'));
     expect(await screen.findByText(/额度刷新失败：上游额度接口超时/)).toBeTruthy();
   });

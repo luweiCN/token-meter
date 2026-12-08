@@ -7,17 +7,8 @@ import {
 } from '../format.js';
 import { providerLabel } from '../providers.js';
 
-/// 实时会话卡（OpenDesign 稿 8b）四态：
-///   blocked —— hooks 上报「agent 停下来等用户」（权限确认 / 提问，琥珀色脉冲点）
-///   running —— 2 分钟内有新事件（repository 的 isLive，脉冲绿点）
-///   idle    —— 2~15 分钟（「等待输入」，黄点）；15 分钟只是稿上 6m=idle/18m=done 的中点取整
-///   done    —— 更久（「已结束」，灰点）
-/// blocked 来自 hooks 事件流，其余三态只陈述磁盘事实（spec §7.2.1）。
-const IDLE_WINDOW_MS = 15 * 60_000;
-
-function cardState(s: ActivityRow): 'blocked' | 'running' | 'idle' | 'done' {
-  if (s.isLive) return s.isBlocked ? 'blocked' : 'running';
-  return s.msSinceLastEvent < IDLE_WINDOW_MS ? 'idle' : 'done';
+function cardState(session: ActivityRow): 'blocked' | 'running' | 'idle' | 'done' {
+  return session.state === 'working' ? 'running' : session.state === 'ended' ? 'done' : session.state;
 }
 
 const STATE_LABEL = { blocked: '阻塞', running: '运行中', idle: '等待输入', done: '已结束' } as const;
@@ -48,7 +39,7 @@ export function SessionRail({ sessions, now }: { sessions: ActivityRow[]; now: n
               <div className="lc-top">
                 <i className="dot" aria-hidden="true" />
                 <span className="proj" title={s.projectName}>{s.projectName}</span>
-                <span className="last">{s.isLive ? '刚刚' : formatRelative(s.msSinceLastEvent)}</span>
+                <span className="last">{s.state !== 'ended' ? '刚刚' : formatRelative(s.msSinceLastEvent)}</span>
               </div>
               <span className="lc-model" title={s.models.join('、') || model || undefined}>
                 {providerLabel(s.providerId)}

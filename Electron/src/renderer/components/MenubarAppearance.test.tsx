@@ -19,7 +19,8 @@ function snapshotWith(partial?: Partial<SettingsSnapshot['menubarAppearance']>):
     ],
     quotaUsedThresholdPercent: 0,
     codexResetAutoRedeemEnabled: false,
-    displayCurrency: 'cny',
+    appLanguage: 'zh-CN',
+  displayCurrency: 'cny',
     exchangeRateUsdToCny: 6.76,
     menubarAppearance: {
       style: 'rings',

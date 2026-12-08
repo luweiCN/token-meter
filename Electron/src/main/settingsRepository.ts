@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { isAppLanguage, type AppLanguage } from '../shared/appLanguage.js';
 
 export const MENUBAR_STYLE_IDS = [
   'rings', 'vbars', 'hbar', 'digits', 'dots', 'caps', 'ticks', 'ring1',
@@ -51,6 +52,7 @@ export interface SettingsSnapshot {
   menubarAppearance: MenubarAppearance;
   /// 金额显示币种（美元存储，人民币只在显示层换算）。
   displayCurrency: DisplayCurrency;
+  appLanguage: AppLanguage;
 }
 
 export interface SettingsPatch {
@@ -74,6 +76,7 @@ export interface SettingsPatch {
   menubarShowPeakSection?: boolean;
   menubarPeakBadgeStyle?: PeakBadgeStyle;
   displayCurrency?: DisplayCurrency;
+  appLanguage?: AppLanguage;
   /// providerId → 菜单栏显示（写 show_in_menu_bar；独立于 enabled 的数据启停）。
   providerMenubarVisible?: Record<string, boolean>;
   providerGlyphWindow?: Record<string, MenubarWindowChoice>;
@@ -157,7 +160,12 @@ export class SettingsRepository {
 
   get(): SettingsSnapshot {
     const versionRow = this.db.prepare('SELECT coalesce(max(version), 0) AS version FROM settings').get() as VersionRow;
+    const columns = this.db.prepare('PRAGMA table_info(app_settings)').all() as { name: string }[];
+    const language = columns.some(({ name }) => name === 'app_language')
+      ? (this.db.prepare('SELECT app_language FROM app_settings WHERE id = 1').get() as { app_language: unknown } | undefined)?.app_language
+      : undefined;
     return {
+      appLanguage: isAppLanguage(language) ? language : 'system',
       version: versionRow.version,
       menuBarPrimaryProviderId: this.settingString('menuBar.primaryProviderId'),
       autoRefreshSeconds: this.settingInt('scan.autoRefreshSeconds') ?? 300,
@@ -216,6 +224,17 @@ export class SettingsRepository {
       }
 
       const nextVersion = expectedVersion + 1;
+      if (validatedPatch.appLanguage !== undefined) {
+        const column = "app_language TEXT NOT NULL DEFAULT 'system' CHECK (app_language IN ('system', 'zh-CN', 'en'))";
+        this.db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK (id = 1), ${column})`);
+        const columns = this.db.prepare('PRAGMA table_info(app_settings)').all() as { name: string }[];
+        if (!columns.some(({ name }) => name === 'app_language')) {
+          this.db.exec(`ALTER TABLE app_settings ADD COLUMN ${column}`);
+        }
+        this.db.prepare(`INSERT INTO app_settings (id, app_language) VALUES (1, ?)
+          ON CONFLICT(id) DO UPDATE SET app_language = excluded.app_language`).run(validatedPatch.appLanguage);
+        this.setSetting('appSettings.revision', 'null', 'json', nextVersion);
+      }
       if (validatedPatch.menuBarPrimaryProviderId !== undefined) {
         this.setSetting('menuBar.primaryProviderId', JSON.stringify(validatedPatch.menuBarPrimaryProviderId), 'string', nextVersion);
       }
@@ -572,6 +591,10 @@ function validateSettingsPatch(patch: unknown): SettingsPatch {
     }
     validated.menubarPeakBadgeStyle = candidate.menubarPeakBadgeStyle as PeakBadgeStyle;
   }
+  if ('appLanguage' in candidate) {
+    if (!isAppLanguage(candidate.appLanguage)) throw new Error('Invalid app language');
+    validated.appLanguage = candidate.appLanguage;
+  }
   if ('displayCurrency' in candidate) {
     if (
       typeof candidate.displayCurrency !== 'string' ||
@@ -655,6 +678,7 @@ function hasPatchChanges(patch: SettingsPatch) {
     patch.menubarShowPeakSection !== undefined ||
     patch.menubarPeakBadgeStyle !== undefined ||
     patch.displayCurrency !== undefined ||
+    patch.appLanguage !== undefined ||
     patch.providerMenubarVisible !== undefined ||
     patch.providerGlyphWindow !== undefined ||
     patch.providerNumberWindow !== undefined ||

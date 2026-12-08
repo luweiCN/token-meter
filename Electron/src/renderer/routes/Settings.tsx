@@ -3,6 +3,9 @@ import { Dialog } from 'radix-ui';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import type { IndexStatusResult, ScanProgress, WindowAccount, WindowPreferencePatch, WindowReport } from '../api.js';
+import { isAppLanguage, APP_LANGUAGES } from '../../shared/appLanguage.js';
+import { Choice } from '../components/ui/choice.js';
+import { useI18n } from '../i18n/index.js';
 import { AgentSettings, ScanSources, unassignedScanRoots } from '../components/AgentSettings.js';
 import { DetailDialog } from '../components/DetailDialog.js';
 import { MenubarAppearance, currentStyleName } from '../components/MenubarAppearance.js';
@@ -330,6 +333,7 @@ export function Settings({
 
 function WindowSettings({ theme, onTheme }: { theme: ThemePref; onTheme: (theme: ThemePref) => void }) {
   const settings = useSettings();
+  const { t } = useI18n();
   const { save, saving, saveError } = useSettingsSave();
   return (
     <div className="settings-stack">
@@ -355,6 +359,12 @@ function WindowSettings({ theme, onTheme }: { theme: ThemePref; onTheme: (theme:
               </button>
             ))}
           </div>
+        </div>
+        <div className="detail-row">
+          <span>{t('language')}</span>
+          <Choice label={t('language')} value={settings.appLanguage ?? 'system'} disabled={saving}
+            options={APP_LANGUAGES.map((value) => ({ value, label: t(value === 'zh-CN' ? 'chinese' : value === 'en' ? 'english' : 'system') }))}
+            onChange={(value) => { if (isAppLanguage(value)) void save({ appLanguage: value }); }} />
         </div>
         <div className="detail-row">
           <div>

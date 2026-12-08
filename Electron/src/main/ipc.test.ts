@@ -196,6 +196,7 @@ const allowedIpcChannels: Record<string, true> = {
   'overview:dayModelBreakdown': true,
   'overview:dayProjectBreakdown': true,
   'index:fullReindex': true,
+  'index:scanNow': true,
   'index:isScanning': true,
   'index:setRootEnabled': true,
   'index:status': true,
@@ -231,13 +232,13 @@ const allowedPreloadApiShape: Record<string, string[]> = {
   devices: ['query'],
   pairing: ['start', 'decide', 'cancel', 'copy', 'list', 'remove', 'takeInvitation', 'onInvitation', 'onUpdate'],
   overview: ['dayModelBreakdown', 'dayProjectBreakdown', 'onInvalidate', 'onSessionEvent', 'query', 'subagentBreakdown'],
-  index: ['isScanning', 'onScanProgress', 'setRootEnabled', 'startFullReindex', 'status'],
+  index: ['isScanning', 'onScanProgress', 'scanNow', 'setRootEnabled', 'startFullReindex', 'status'],
   models: ['devices', 'query', 'trend'],
   notifications: ['requestAuthorization', 'state'],
   opencodeGo: ['login', 'logout', 'status'],
   projects: ['detail', 'list'],
   sessions: ['projects', 'query', 'trend'],
-  settings: ['get', 'onOpenRequested', 'takeOpenRequest', 'update'],
+  settings: ['get', 'onChanged', 'onOpenRequested', 'takeOpenRequest', 'update'],
   windowControls: ['setButtonsVisible'],
   windows: ['preferences', 'previewTokenPlans', 'refresh', 'report', 'saveActiveTokenPlan', 'savePreferences']
 };
@@ -543,6 +544,7 @@ describe('Electron secure scaffold', () => {
 
     emit({ kind: 'agent.sessionEvent', agent: 'claudeCode', event: 'heartbeat', sessionId: 's-1' });
     emit({ kind: 'agent.sessionEvent', agent: 'codex', event: 'blocked', sessionId: 's-2' });
+    emit({ kind: 'agent.sessionEvent', agent: 'dsh', event: 'idle', sessionId: 's-3' });
 
     expect(send).toHaveBeenCalledWith('session:stateChanged', {
       sourceKind: 'claude_jsonl',
@@ -554,6 +556,7 @@ describe('Electron secure scaffold', () => {
       sessionKey: 's-2',
       event: 'blocked'
     });
+    expect(send).toHaveBeenCalledWith('session:stateChanged', { sourceKind: 'dsh_jsonl', sessionKey: 's-3', event: 'idle' });
     expect(send).not.toHaveBeenCalledWith('dashboard:invalidate');
   });
 
@@ -571,6 +574,7 @@ describe('Electron secure scaffold', () => {
 
     send.mockClear();
     emit({ kind: 'agent.sessionEvent', agent: 'claudeCode', event: 'stop', sessionId: 's-1' });
+    expect(send).toHaveBeenCalledWith('session:stateChanged', { sourceKind: 'claude_jsonl', sessionKey: 's-1', event: 'stop' });
     expect(send).toHaveBeenCalledWith('dashboard:invalidate');
 
     send.mockClear();

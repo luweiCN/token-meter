@@ -1,542 +1,308 @@
+import { ArrowRight, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-
-import type { ModelRank, OverviewKpis, OverviewPayload, ProviderCreditSummary, ScanProgress } from '../api.js';
-import { AgentTrendChart, type AgentTrendMetric } from '../charts/AgentTrendChart.js';
-import { YearHeatmap, type HeatmapMetric } from '../charts/YearHeatmap.js';
-import { SessionRail } from '../components/SessionRail.js';
-import {
-  formatCount, formatCredits, formatReportedTokens, formatTokens,
-  formatUnknownCostNote, formatUsdMicros
-} from '../format.js';
-import { useAnimatedNumber } from '../hooks/useAnimatedNumber.js';
+import { sessionEventState } from '../../shared/liveSession.js';
+import type { ActivityRow, OverviewPayload, SessionStateEvent, SubagentRow } from '../api.js';
+import { AnimatedMetric } from '../components/AnimatedMetric.js';
+import { Button } from '../components/ui/button.js';
+import { Choice } from '../components/ui/choice.js';
+import { Sheet } from '../components/ui/sheet.js';
+import { TabList, Tabs } from '../components/ui/tabs.js';
+import { ControlTooltip } from '../components/ui/tooltip.js';
 import { useAutoRefresh } from '../hooks/useAutoRefresh.js';
+import { useI18n } from '../i18n/index.js';
 import { providerLabel } from '../providers.js';
+import { ProviderQuotaCard } from './ProviderQuotaCard.js';
+import { quotaSelection, quotaTitle, remainingPercent, type ProviderQuota } from './quotaData.js';
+import { localUsage, useDeviceOverview, type DeviceInventory, type UsageAmount, type UsageSummary } from './overviewScopes.js';
 
-type OverviewState =
-  | { kind: 'loading' }
-  | { kind: 'loaded'; payload: OverviewPayload }
-  | { kind: 'failed'; message: string };
+function patchSession(payload: OverviewPayload, event: SessionStateEvent): OverviewPayload {
+  const rail = payload.sessionRail;
+  if (!rail) return payload;
+  const state = sessionEventState[event.event];
+  const index = rail.findIndex((row) => row.sourceKind === event.sourceKind && row.sourceSessionKey === event.sessionKey);
+  if (index === -1 || rail[index].state === state) return payload;
+  return { ...payload, sessionRail: rail.map((row, at) => at === index ? { ...row, state } : row) };
+}
 
-type TrendGranularity = 'day' | 'week' | 'month';
-
-const TREND_METRICS: Array<{ metric: AgentTrendMetric; label: string }> = [
-  { metric: 'tokens', label: 'Token' },
-  { metric: 'costUsdMicros', label: '花费' },
-  { metric: 'sessions', label: '会话' }
-];
-
-const TREND_GRANULARITIES: Array<{ granularity: TrendGranularity; label: string }> = [
-  { granularity: 'day', label: '日' },
-  { granularity: 'week', label: '周' },
-  { granularity: 'month', label: '月' }
-];
-
-const TREND_DESC: Record<TrendGranularity, Record<AgentTrendMetric, string>> = {
-  day: { tokens: '每日 Token 用量', costUsdMicros: '每日花费', sessions: '每日会话数' },
-  week: { tokens: '每周 Token 用量', costUsdMicros: '每周花费', sessions: '每周会话数' },
-  month: { tokens: '每月 Token 用量', costUsdMicros: '每月花费', sessions: '每月会话数' }
-};
-
-const HEATMAP_METRICS: Array<{ metric: HeatmapMetric; label: string }> = [
-  { metric: 'tokens', label: 'Token' },
-  { metric: 'costUsdMicros', label: '成本' },
-  { metric: 'sessions', label: '会话' },
-  { metric: 'events', label: '事件' }
-];
-
-/// 模型排行展示前 8 名，其余聚合成一行「其他 N 个模型」。
-const MODEL_RANK_LIMIT = 8;
-
-export function Overview({ intervalMs = 60_000 }: { intervalMs?: number }) {
-  const [state, setState] = useState<OverviewState>({ kind: 'loading' });
-  const [trendMetric, setTrendMetric] = useState<AgentTrendMetric>('tokens');
-  const [trendGranularity, setTrendGranularity] = useState<TrendGranularity>('day');
-  const [heatMetric, setHeatMetric] = useState<HeatmapMetric>('tokens');
-  const [reindexing, setReindexing] = useState(false);
-  const [progress, setProgress] = useState<ScanProgress | null>(null);
-  const [reindexError, setReindexError] = useState<string | null>(null);
-
-  const [providerNames, setProviderNames] = useState<Record<string, string>>({});
-
+export function Overview({ inventory, quotas, onOpenQuota, onOpenSessions, onOpenAnalytics, intervalMs = 60_000 }: {
+  inventory?: DeviceInventory; quotas: ProviderQuota[];
+  onOpenQuota: (key?: string) => void; onOpenSessions: () => void; onOpenAnalytics: () => void; intervalMs?: number;
+}) {
+  const i18n = useI18n();
+  const [data, setData] = useState<OverviewPayload>();
+  const [updatedAt, setUpdatedAt] = useState<number>();
+  const [failed, setFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [scope, setScope] = useState('all');
+  const queued = useRef<SessionStateEvent[] | null>(null);
+  const devices = inventory?.report.devices ?? [];
+  const multi = devices.length > 1;
+  const scopeValue = scope === 'all' || scope === 'local' || devices.some(({ id }) => id === scope) ? scope : 'all';
+  const showRemote = multi && scopeValue !== 'local';
+  const remote = useDeviceOverview(inventory, showRemote, scopeValue === 'all' ? '' : scopeValue);
   const load = useCallback(async () => {
+    const overview = window.tokenMeter.overview;
+    queued.current = [];
     try {
-      setState({ kind: 'loaded', payload: await window.tokenMeter.overview.query() });
-    } catch (unknownError: unknown) {
-      setState({ kind: 'failed', message: unknownError instanceof Error ? unknownError.message : '概览加载失败' });
-    }
-    // 供应商别名顺路刷新（图例/排行的显示名）。失败不拖垮概览，保留上次的映射。
-    try {
-      const settings = await window.tokenMeter.settings.get();
-      const names: Record<string, string> = {};
-      for (const o of settings.providerOverrides) {
-        if (o.displayName) names[o.providerId] = o.displayName;
-      }
-      setProviderNames(names);
+      const report = await overview.query();
+      setData((queued.current ?? []).reduce(patchSession, report));
+      setUpdatedAt(Date.now());
+      setFailed(false);
     } catch {
-      /* 别名读取失败无碍主数据 */
+      setFailed(true);
+    } finally {
+      queued.current = null;
     }
   }, []);
+  const reload = useAutoRefresh(load, { intervalMs });
 
-  // 轮询兜底 + 窗口隐藏暂停 + 单飞去重；返回的 refreshNow 给事件驱动与手动按钮共用。
-  const refreshNow = useAutoRefresh(load, { intervalMs });
+  useEffect(() => window.tokenMeter.overview.onInvalidate(() => void reload()), [reload]);
+  useEffect(() => window.tokenMeter.overview.onSessionEvent((event) => {
+    queued.current?.push(event);
+    setData((last) => last && patchSession(last, event));
+  }), []);
 
-  // 手动刷新的可感知反馈：查询本身只要几十毫秒，loading 至少停留 350ms，
-  // 否则一闪而过反而像页面抖了一下。
-  const [refreshing, setRefreshing] = useState(false);
-  const refreshClick = () => {
+  async function refresh(rescan = false) {
     setRefreshing(true);
-    void Promise.allSettled([refreshNow(), new Promise((r) => setTimeout(r, 350))])
-      .then(() => setRefreshing(false));
-  };
-
-  // 事件驱动：Swift 扫描完成 → dashboard:invalidate → 走单飞守卫重取。
-  useEffect(() => window.tokenMeter.overview.onInvalidate(() => refreshNow()), [refreshNow]);
-
-  // hooks 事件的局部更新：把匹配卡片的状态就地翻转（事件到 UI 约百毫秒）。
-  // heartbeat/blocked 只走这条局部路径；start/stop 才伴随整页重取（新会话
-  // 占位卡靠重取出现），用量数字跟随定时扫描完成的 data.changed 节奏。
-  useEffect(
-    () =>
-      window.tokenMeter.overview.onSessionEvent((e) => {
-        setState((current) => {
-          if (current.kind !== 'loaded' || current.payload.dataState !== 'ready') return current;
-          const rail = current.payload.sessionRail;
-          const index = rail.findIndex(
-            (row) => row.sourceKind === e.sourceKind && row.sourceSessionKey === e.sessionKey
-          );
-          if (index < 0) return current;
-          const row = rail[index];
-          const patched =
-            e.event === 'stop'
-              ? { ...row, isLive: false, isBlocked: false }
-              : { ...row, isLive: true, isBlocked: e.event === 'blocked' };
-          if (patched.isLive === row.isLive && patched.isBlocked === row.isBlocked) return current;
-          const nextRail = [...rail];
-          nextRail[index] = patched;
-          return { kind: 'loaded', payload: { ...current.payload, sessionRail: nextRail } };
-        });
-      }),
-    []
-  );
-
-  // 全量重扫的流式进度（index:scanProgress）；重扫完成会发 dashboard:invalidate，页面自动回到 ready。
-  useEffect(
-    () =>
-      window.tokenMeter.index.onScanProgress((p) => {
-        setProgress(p);
-      }),
-    []
-  );
-
-  const startReindex = useCallback(async () => {
-    setReindexing(true);
-    setReindexError(null);
-    setProgress(null);
     try {
-      await window.tokenMeter.index.startFullReindex();
-      await load();
-    } catch (unknownError: unknown) {
-      setReindexError(unknownError instanceof Error ? unknownError.message : '重新索引失败');
+      if (rescan) await window.tokenMeter.index.startFullReindex();
+      else await window.tokenMeter.index.scanNow?.();
+      await reload();
+    } catch {
+      setFailed(true);
     } finally {
-      setReindexing(false);
+      setRefreshing(false);
     }
-  }, [load]);
+  }
 
-  const ready = state.kind === 'loaded' && state.payload.dataState === 'ready' ? state.payload : null;
-  const liveCount = ready ? ready.sessionRail.filter((s) => s.isLive).length : 0;
+  const ready = data?.dataState === 'ready' ? data : undefined;
+  const summary = showRemote ? remote.summary : ready && localUsage(ready);
+  const shownDevices = showRemote ? devices.filter((device) => scopeValue === 'all' || device.id === scopeValue) : [];
+  const now = Date.now();
+  const quotaCards = quotas.flatMap((quota) => quota.primary.flatMap((account) => {
+    const item = [...account.windows].filter((window) => remainingPercent(window) !== undefined)
+      .sort((a, b) => (remainingPercent(a) ?? 100) - (remainingPercent(b) ?? 100))[0];
+    return item ? [{ quota, account, item }] : [];
+  }));
 
-  return (
-    <section className="view">
-      <div className="vhead">
-        <h1>总览</h1>
-        {ready ? <span className="sub">{headSubtitle(ready.kpis, ready.today)}</span> : null}
-        <div className="spacer" />
-        <button className="btn refresh-btn" type="button" disabled={refreshing} onClick={refreshClick}>
-          {refreshing ? <span className="refresh-spin" aria-hidden="true" /> : null}
-          {refreshing ? '刷新中' : '刷新'}
-        </button>
-      </div>
-
-      {state.kind === 'loading' ? <OverviewSkeleton /> : null}
-      {state.kind === 'failed' ? <p className="status-error" role="status">概览加载失败：{state.message}</p> : null}
-
-      {state.kind === 'loaded' && state.payload.dataState === 'never-used' ? <EmptyNeverUsed /> : null}
-
-      {state.kind === 'loaded' && state.payload.dataState === 'needs-reindex' ? (
-        <EmptyNeedsReindex
-          onReindex={startReindex}
-          reindexing={reindexing}
-          progress={progress}
-          error={reindexError}
-        />
-      ) : null}
-
-      {ready ? (
-        <div className="ov-body">
-          <StatTiles kpis={ready.kpis} />
-
-          {ready.providerCredits.length > 0 ? (
-            <ProviderCreditsCard rows={ready.providerCredits} providerNames={providerNames} />
-          ) : null}
-
-          <div className="card" aria-label="实时会话">
-            <div className="chead">
-              <div>
-                <h2>实时会话</h2>
-                <div className="desc">最新 10 个 · 运行中判定：2 分钟内有新事件写入日志</div>
-              </div>
-              <div className="spacer" />
-              {liveCount > 0 ? <span className="live-tag">实时</span> : null}
-            </div>
-            <SessionRail sessions={ready.sessionRail} now={Date.now()} />
+  return <section className="tm-view">
+    <header className="tm-topbar">
+      <h1>{i18n.t('overview')}</h1>
+      {updatedAt !== undefined && <time className="tm-muted whitespace-nowrap">{i18n.time(updatedAt)}</time>}
+      <div className="grow" />
+      {multi && <Choice label={i18n.t('deviceScope')} value={scopeValue} onChange={setScope} options={[
+        { value: 'all', label: i18n.t('allDevices', { count: devices.length }) },
+        { value: 'local', label: i18n.t('localOnly') },
+        ...devices.filter((device) => !device.local).map(({ id, name }) => ({ value: id, label: name })),
+      ]} />}
+      <Button size={multi ? 'icon-sm' : 'sm'} variant="outline" aria-label={i18n.t('refresh')}
+        disabled={refreshing} onClick={() => void refresh()}><RefreshCw className={refreshing ? 'tm-spin' : ''} />
+        {!multi && i18n.t('refresh')}
+      </Button>
+    </header>
+    <div className="tm-content tm-overview-body">
+      {(failed || remote.failed) && <p className="tm-warn" role="status">{i18n.t('loadFailed')}</p>}
+      {shownDevices.some(({ partialSources, observed }) => partialSources || now - observed * 1_000 > 600_000) && <div className="tm-device-notes">
+        {shownDevices.flatMap(({ id, name, observed, partialSources }) => [
+          now - observed * 1_000 > 600_000 ? <span key={id} className="tm-badge" data-tone="warn">
+            {i18n.t('deviceDelayed', { name, time: observed > 0 ? i18n.time(observed * 1_000) : i18n.t('dash') })}
+          </span> : null,
+          partialSources ? <span key={id + '-partial'} className="tm-badge" data-tone="warn">{i18n.t('devicePartial', { name })}</span> : null,
+        ])}
+      </div>}
+      {summary ? <div className="tm-kpi-grid">
+        <div className="tm-panel tm-hero">
+          <div className="tm-inline tm-hero-top">
+            <h2><i className="tm-provider-dot" />{i18n.t('today')}</h2><div className="grow" />
+            {summary.todaySessions !== undefined && <span>{i18n.t('mainSessions', { count: summary.todaySessions })}</span>}
+            {summary.cacheHit !== undefined && <span>{i18n.t('cacheHit')} {i18n.percent(summary.cacheHit)}</span>}
           </div>
-
-          <div className="card" aria-label="用量趋势">
-            <div className="chead">
-              <div>
-                <h2>用量趋势</h2>
-                <div className="desc">{TREND_DESC[trendGranularity][trendMetric]}</div>
-              </div>
-              <div className="spacer" />
-              <div className="seg" role="group" aria-label="趋势指标">
-                {TREND_METRICS.map((m) => (
-                  <button
-                    key={m.metric}
-                    type="button"
-                    className={trendMetric === m.metric ? 'on' : ''}
-                    aria-pressed={trendMetric === m.metric}
-                    onClick={() => setTrendMetric(m.metric)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-              <div className="seg" role="group" aria-label="趋势粒度">
-                {TREND_GRANULARITIES.map((g) => (
-                  <button
-                    key={g.granularity}
-                    type="button"
-                    className={trendGranularity === g.granularity ? 'on' : ''}
-                    aria-pressed={trendGranularity === g.granularity}
-                    onClick={() => setTrendGranularity(g.granularity)}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <AgentTrendChart data={ready.agentTrend[trendGranularity]} metric={trendMetric} providerNames={providerNames} />
-            {trendMetric === 'costUsdMicros' && ready.kpis.totalCostUnknownEvents > 0 ? (
-              <p className="note">
-                趋势金额不含价格未知事件（累计 {formatCount(ready.kpis.totalCostUnknownEvents)} 条）
-              </p>
-            ) : null}
+          <div className="tm-inline">
+            <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={summary.today?.tokens} format={i18n.compact} />
+            {summary.today && summary.yesterday !== undefined && summary.yesterday > 0 && !summary.today.unknownTokens &&
+              <span className="tm-badge" data-tone={summary.today.tokens >= summary.yesterday ? 'ok' : 'muted'}>
+                {i18n.t(summary.sameTime ? 'yesterdaySameTime' : 'yesterdayComparison', {
+                  value: i18n.signedPercent(summary.today.tokens / summary.yesterday - 1),
+                })}
+              </span>}
           </div>
-
-          <div className="card" aria-label="全年活跃度">
-            <div className="chead">
-              <div>
-                <h2>全年活跃度</h2>
-                <div className="desc">近 365 天</div>
-              </div>
-              <div className="spacer" />
-              <div className="seg" role="group" aria-label="热力图指标">
-                {HEATMAP_METRICS.map((m) => (
-                  <button
-                    key={m.metric}
-                    type="button"
-                    className={heatMetric === m.metric ? 'on' : ''}
-                    aria-pressed={heatMetric === m.metric}
-                    onClick={() => setHeatMetric(m.metric)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <YearHeatmap
-              days={ready.heatmap}
-              lastDay={ready.heatmapLastDay}
-              count={ready.heatmapDays}
-              metric={heatMetric}
-            />
-          </div>
-
-          <div className="card" aria-label="模型用量排行">
-            <div className="chead">
-              <div>
-                <h2>模型用量排行</h2>
-                <div className="desc">按累计 token 降序 · 归一化模型标识</div>
-              </div>
-            </div>
-            <ModelRankingTable rows={ready.modelRanking} providerNames={providerNames} />
-          </div>
+          <Spend amount={summary.today} hero />
         </div>
-      ) : null}
-    </section>
-  );
-}
-
-function headSubtitle(kpis: OverviewKpis, today: string): string {
-  if (kpis.firstDate === null) return '';
-  const days = Math.round((Date.parse(`${today}T00:00:00`) - Date.parse(`${kpis.firstDate}T00:00:00`)) / 86_400_000) + 1;
-  return `自 ${kpis.firstDate} 起 · ${formatCount(days)} 天 · ${formatCount(kpis.totalEvents)} 条用量事件`;
-}
-
-/// 设计稿的四指标卡，Token 永远排在花费前面（用户裁定：token 首位、花费第二位）：
-/// 累计 Token / 累计成本 / 本月成本 / 今日（今日大数字也是 token，金额落到小字）。
-/// 价格未知的黄点标注走 .unk（每个显示成本的地方都要能表达「其中 N 条未知」）。
-/// 四指标卡：总计 / 当月 / 本周 / 今日——主数字都是 token，副行是花费（+会话数）。
-function StatTiles({ kpis }: { kpis: OverviewKpis }) {
-  return (
-    <div className="stats" aria-label="累计指标">
-      <div className="stat">
-        <div className="lb">总计 Token</div>
-        <div className="v">
-          <AnimatedNumber value={kpis.totalTokens} format={(n) => formatReportedTokens(n, kpis.totalTokenUnreportedEvents)} />
+        <SummaryTile title={i18n.t('week')} amount={summary.week} />
+        <SummaryTile title={i18n.t('month')} amount={summary.month} />
+      </div> : !data && !failed ? <div className="tm-skeleton" role="status" aria-label={i18n.t('loading')} /> : (
+        <div className="tm-panel tm-inline">
+          <span>{i18n.t(data?.dataState === 'needs-reindex' ? 'reindexNeeded' : 'noUsage')}</span>
+          {data?.dataState === 'needs-reindex' && <Button size="sm" variant="outline" disabled={refreshing}
+            onClick={() => void refresh(true)}>{i18n.t('reindex')}</Button>}
         </div>
-        <div className={kpis.totalCostUnknownEvents > 0 ? 'sb unk' : 'sb'}>
-          {formatCount(kpis.totalSessions)} 会话 · {formatUsdMicros(kpis.totalCostUsdMicros)}
-          {kpis.totalCostUnknownEvents > 0 ? '†' : ''}
+      )}
+      <section>
+        <div className="tm-section-head"><h2>{i18n.t('accountQuotas')}</h2>
+          <SectionLink onClick={() => onOpenQuota()}>{i18n.t('quotaLink')}</SectionLink>
         </div>
-      </div>
-      <div className="stat">
-        <div className="lb">当月</div>
-        <div className="v">
-          <AnimatedNumber value={kpis.monthTokens} format={(n) => formatReportedTokens(n, kpis.monthTokenUnreportedEvents)} />
-        </div>
-        <div className={kpis.monthCostUnknownEvents > 0 ? 'sb unk' : 'sb'}>
-          {formatUsdMicros(kpis.monthCostUsdMicros)}
-          {kpis.monthCostUnknownEvents > 0 ? ` · ${formatCount(kpis.monthCostUnknownEvents)} 条未知` : ''}
-        </div>
-      </div>
-      <div className="stat">
-        <div className="lb">本周</div>
-        <div className="v">
-          <AnimatedNumber value={kpis.weekTokens} format={(n) => formatReportedTokens(n, kpis.weekTokenUnreportedEvents)} />
-        </div>
-        <div className={kpis.weekCostUnknownEvents > 0 ? 'sb unk' : 'sb'}>
-          {formatUsdMicros(kpis.weekCostUsdMicros)}
-          {kpis.weekCostUnknownEvents > 0 ? ` · ${formatCount(kpis.weekCostUnknownEvents)} 条未知` : ''}
-        </div>
-      </div>
-      <div className="stat">
-        <div className="lb">今日</div>
-        {/* 单日数字锁在 M 单位（不升 B），百万级变化才看得见。 */}
-        <div className="v">
-          <AnimatedNumber value={kpis.todayTokens} format={(n) => formatReportedTokens(n, kpis.todayTokenUnreportedEvents, true)} />
-        </div>
-        <div className={kpis.todayCostUnknownEvents > 0 ? 'sb unk' : 'sb'}>
-          {formatUsdMicros(kpis.todayCostUsdMicros)} · {formatCount(kpis.todaySessions)} 会话
-          {kpis.todayCostUnknownEvents > 0 ? ` · ${formatCount(kpis.todayCostUnknownEvents)} 条未知` : ''}
-        </div>
-      </div>
+        {quotaCards.length ? <div className="tm-card-grid">
+          {quotaCards.map(({ quota, account, item }) => {
+            const key = quotaSelection(account, item.id);
+            return <ProviderQuotaCard key={key} account={account} window={item} title={quotaTitle(quota, account)}
+              plan={item.modelPlan} now={now} quick onOpen={() => onOpenQuota(key)} />;
+          })}
+        </div> : <p className="tm-panel tm-muted">{i18n.t('noQuotas')}</p>}
+      </section>
+      {data && <LiveStrip sessions={data.sessionRail ?? []} todayCount={ready?.kpis.todaySessions}
+        multi={multi} now={now} onOpenSessions={onOpenSessions} />}
+      {summary?.days && <UsagePulse days={summary.days} onOpenAnalytics={onOpenAnalytics} />}
     </div>
-  );
+  </section>;
 }
 
-function ProviderCreditsCard({
-  rows,
-  providerNames
-}: {
-  rows: ProviderCreditSummary[];
-  providerNames: Record<string, string>;
+function Spend({ amount, hero }: { amount?: UsageAmount; hero?: boolean }) {
+  const i18n = useI18n();
+  const known = amount && (amount.cost !== 0 || !amount.unknownCost) ? amount.cost : undefined;
+  return <div className="tm-spend">
+    {hero && <span className="tm-muted">{i18n.t('daySpend')}</span>}
+    <AnimatedMetric className="tm-cost tm-mono" value={known} format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} />
+    <span className={hero ? 'tm-badge' : 'tm-cost'} data-tone="cost">{i18n.t('apiEquivalent')}</span>
+    {Boolean(amount?.unknownCost) && <span className="tm-badge" data-tone="warn">
+      {i18n.t('unknownPrice', { count: amount!.unknownCost })}</span>}
+    {Boolean(amount?.unknownTokens) && <span className="tm-badge" data-tone="warn">
+      {i18n.t('unknownTokens', { count: amount!.unknownTokens })}</span>}
+  </div>;
+}
+
+function SummaryTile({ title, amount }: { title: string; amount?: UsageAmount }) {
+  const i18n = useI18n();
+  return <div className="tm-panel tm-summary">
+    <h2>{title}</h2>
+    <AnimatedMetric value={amount?.tokens} className="tm-summary-number tm-mono" format={i18n.compact} />
+    <Spend amount={amount} />
+  </div>;
+}
+
+function SectionLink({ children, onClick }: { children: string; onClick: () => void }) {
+  return <Button size="xs" variant="ghost" className="tm-token" onClick={onClick}>{children}<ArrowRight /></Button>;
+}
+
+function LiveStrip({ sessions, todayCount, multi, now, onOpenSessions }: {
+  sessions: ActivityRow[]; todayCount?: number; multi: boolean; now: number; onOpenSessions: () => void;
 }) {
-  return (
-    <div className="card" aria-label="供应商 Credits">
-      <div className="chead">
-        <div>
-          <h2>Credits</h2>
-          <div className="desc">供应商原始额度单位 · 不跨供应商合计，也不换算为 USD</div>
-        </div>
-      </div>
-      <div className="hscroll">
-        <table>
-          <thead>
-            <tr><th>供应商</th><th className="r">今日</th><th className="r">本周</th><th className="r">本月</th><th className="r">总计</th></tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.providerId}>
-                <td>{providerLabel(row.providerId, providerNames)}</td>
-                <td className="r num">{formatCredits(row.todayPicos)}</td>
-                <td className="r num">{formatCredits(row.weekPicos)}</td>
-                <td className="r num">{formatCredits(row.monthPicos)}</td>
-                <td className="r num">{formatCredits(row.totalPicos)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+  const i18n = useI18n();
+  const [detail, setDetail] = useState<{ session: ActivityRow; rows?: SubagentRow[]; failed?: boolean }>();
+  const active = sessions.filter(({ state }) => state !== 'ended');
+  const last = sessions.reduce<ActivityRow | undefined>((latest, item) =>
+    !latest || item.msSinceLastEvent < latest.msSinceLastEvent ? item : latest, undefined);
 
-/// KPI 大数字刷新时的过渡入口：数值插值见 useAnimatedNumber（首次挂载不动画）。
-/// 变化瞬间叠一次颜色脉冲（.v-pulse），让「数字变了」这件事不用盯着对比也能察觉。
-function AnimatedNumber({ value, format }: { value: number; format: (n: number) => string }) {
-  const display = useAnimatedNumber(value);
-  const [pulsing, setPulsing] = useState(false);
-  const prevValue = useRef(value);
-
-  useEffect(() => {
-    if (prevValue.current !== value) {
-      prevValue.current = value;
-      setPulsing(true);
-    }
-  }, [value]);
-
-  return (
-    <span className={pulsing ? 'v-pulse' : undefined} onAnimationEnd={() => setPulsing(false)}>
-      {format(display)}
-    </span>
-  );
-}
-
-/// 加载骨架：按真实页面结构摆占位（四张 KPI 卡 + 两张图表卡），微光扫过示意
-/// 加载中；数据就绪后真内容以同布局淡入接替（.ov-body），不闪跳。
-function OverviewSkeleton() {
-  return (
-    <div className="skl" role="status" aria-label="正在加载概览">
-      <div className="stats" aria-hidden="true">
-        {[0, 1, 2, 3].map((i) => (
-          <div className="stat" key={i}>
-            <span className="skl-line" style={{ width: '42%' }} />
-            <span className="skl-line skl-line--big" style={{ width: '72%' }} />
-            <span className="skl-line" style={{ width: '55%' }} />
-          </div>
-        ))}
-      </div>
-      <div className="card" aria-hidden="true">
-        <span className="skl-line" style={{ width: 128 }} />
-        <span className="skl-block" style={{ height: 96 }} />
-      </div>
-      <div className="card" aria-hidden="true">
-        <span className="skl-line" style={{ width: 128 }} />
-        <span className="skl-block" style={{ height: 200 }} />
-      </div>
-    </div>
-  );
-}
-
-/// 设计稿的模型排行表：模型 / 服务商 / Token（横条+数值）/ 占比 / 成本 / 备注。
-/// 前 8 名单列，其余聚合为「其他 N 个模型」（服务商列显示「混合」）。
-function ModelRankingTable({ rows, providerNames }: { rows: ModelRank[]; providerNames: Record<string, string> }) {
-  if (rows.length === 0) return <p className="muted">还没有模型用量。</p>;
-
-  const totalTokens = rows.reduce((sum, r) => sum + r.tokens, 0);
-  const top = rows.slice(0, MODEL_RANK_LIMIT);
-  const rest = rows.slice(MODEL_RANK_LIMIT);
-  const restRow: ModelRank | null = rest.length > 0
-    ? rest.reduce(
-        (acc, r) => ({
-          ...acc,
-          tokens: acc.tokens + r.tokens,
-          costUsdMicros: acc.costUsdMicros + r.costUsdMicros,
-          costUnknownEvents: acc.costUnknownEvents + r.costUnknownEvents,
-          tokenUnreportedEvents: acc.tokenUnreportedEvents + r.tokenUnreportedEvents
-        }),
-        {
-          model: `其他 ${rest.length} 个模型`, tokens: 0, costUsdMicros: 0,
-          costUnknownEvents: 0, tokenUnreportedEvents: 0, providerId: null
-        }
-      )
-    : null;
-  const maxTokens = Math.max(1, ...top.map(r => r.tokens));
-
-  const renderRow = (r: ModelRank, isRest: boolean) => {
-    const note = formatUnknownCostNote(r.costUnknownEvents);
-    const allUnknown = r.costUsdMicros === 0 && r.costUnknownEvents > 0;
-    return (
-      <tr key={r.model}>
-        <td>{isRest ? <span className="muted">{r.model}</span> : <span className="mname">{r.model}</span>}</td>
-        <td>{isRest ? '混合' : providerLabel(r.providerId, providerNames)}</td>
-        <td>
-          <div className="mbar">
-            <div className="bar"><i style={{ width: `${Math.round((r.tokens / maxTokens) * 100)}%` }} /></div>
-            <span className="num">
-              {formatReportedTokens(r.tokens, r.tokenUnreportedEvents)}
-            </span>
-          </div>
-        </td>
-        <td className="r num">{totalTokens > 0 ? `${((r.tokens / totalTokens) * 100).toFixed(1)}%` : '0%'}</td>
-        <td className="r num">{allUnknown ? '—' : formatUsdMicros(r.costUsdMicros)}</td>
-        <td>{note ? <span className="unk">{allUnknown ? `全部 ${note}` : note}</span> : null}</td>
-      </tr>
+  function openBreakdown(session: ActivityRow) {
+    setDetail({ session });
+    window.tokenMeter.overview.subagentBreakdown(session.sessionId).then(
+      (rows) => setDetail((current) => current?.session === session ? { session, rows } : current),
+      () => setDetail((current) => current?.session === session ? { session, failed: true } : current),
     );
-  };
+  }
 
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th>模型</th>
-          <th>服务商</th>
-          <th>Token</th>
-          <th className="r">占比</th>
-          <th className="r">成本</th>
-          <th>备注</th>
-        </tr>
-      </thead>
-      <tbody>
-        {top.map(r => renderRow(r, false))}
-        {restRow ? renderRow(restRow, true) : null}
-      </tbody>
-    </table>
-  );
-}
+  if (!active.length) {
+    return <section className="tm-panel tm-quiet tm-inline" aria-label={i18n.t('sessionsLive')}>
+      <i className="tm-status-dot" data-state="ended" />
+      <strong className="whitespace-nowrap">{i18n.t('noActive')}</strong>
+      {multi && <span className="tm-badge">{i18n.t('localOnly')}</span>}
+      {last && <span className="tm-muted truncate" title={last.projectName}>
+        {i18n.t('lastActivity')} · {last.projectName || i18n.t('unknownProject')} · {i18n.relative(-last.msSinceLastEvent)}
+        {' · '}{i18n.compact(last.tokensTotal)} {i18n.t('tokens')}
+      </span>}
+      <div className="grow" />
+      <SectionLink onClick={onOpenSessions}>{todayCount === undefined ? i18n.t('allSessions') :
+        i18n.t('historyToday', { count: todayCount })}</SectionLink>
+    </section>;
+  }
 
-/// 从未用过 agent：不给重扫按钮——扫了也没有语料。
-function EmptyNeverUsed() {
-  return (
-    <div className="empty-state" role="status">
-      <h2>未检测到本地 agent 会话</h2>
-      <p className="lede">
-        没有启用的扫描源，或语料目录不存在。装上 Claude Code、Codex 等 agent 并产生会话后，这里会出现用量。
-      </p>
+  return <section aria-label={i18n.t('sessionsLive')}>
+    <div className="tm-section-head">
+      <h2>{i18n.t('sessionsLive')}</h2>
+      <span className="tm-badge" data-tone="ok">{i18n.t('sessionsLiveCount', { count: active.length })}</span>
+      {multi && <span className="tm-badge">{i18n.t('localOnly')}</span>}
+      <div className="grow" /><SectionLink onClick={onOpenSessions}>{i18n.t('allSessions')}</SectionLink>
     </div>
-  );
-}
-
-/// 升级后尚未重扫：数据结构已更新但 rollup 还空，给重扫按钮 + 进度。
-function EmptyNeedsReindex({
-  onReindex,
-  reindexing,
-  progress,
-  error
-}: {
-  onReindex: () => void;
-  reindexing: boolean;
-  progress: ScanProgress | null;
-  error: string | null;
-}) {
-  return (
-    <div className="empty-state" role="status">
-      <h2>数据结构已更新，需要重新索引一次</h2>
-      <p className="lede">
-        升级后底层数据结构已迁移，旧的汇总已清空。重新索引一次即可看到全部历史用量（首次可能要跑一会儿）。
-      </p>
-      <button className="btn primary" type="button" onClick={onReindex} disabled={reindexing}>
-        {reindexing ? '正在重新索引…' : '重新索引'}
-      </button>
-      {error ? <p className="status-error" role="alert">重新索引失败：{error}</p> : null}
-      {progress ? (
-        <div className="reindex-progress" aria-label="重新索引进度">
-          <div className="reindex-progress__bar">
-            <span style={{ width: `${progressPct(progress)}%` }} />
+    <div className="tm-card-grid">
+      {active.slice(0, 3).map((session) => {
+        const name = session.projectName || i18n.t('newSession');
+        const agent = [providerLabel(session.providerId), session.primaryModel].filter(Boolean).join(' · ');
+        const tone = session.state === 'working' ? 'ok' : session.state === 'blocked' ? 'warn' : 'info';
+        return <article className="tm-panel tm-session" key={session.sourceKind + ':' + session.sourceSessionKey}>
+          <div className="tm-inline">
+            <span className="tm-badge" data-tone={tone}><i className="tm-status-dot" data-state={session.state} />{i18n.t(session.state)}</span>
+            <div className="grow" />
+            {session.subagentCount > 0 && <Button size="xs" variant="outline" onClick={() => openBreakdown(session)}>
+              {i18n.t('subagents', { count: session.subagentCount })}
+            </Button>}
           </div>
-          <p className="muted">
-            {progress.currentRoot ? `${progress.currentRoot} · ` : ''}
-            {formatCount(progress.filesDone)} / {formatCount(progress.filesTotal)} 个文件
-          </p>
-        </div>
-      ) : null}
+          <h3 className="truncate" title={name}>{name}</h3>
+          <div className="tm-muted tm-mono truncate" title={agent}>{agent}</div>
+          <div className="tm-session-metrics tm-mono">
+            <span>{session.sessionId ? i18n.compact(session.tokensTotal) : i18n.t('dash')}</span>
+            {session.sessionId > 0 && <>
+              <span>{session.costUsdMicros || !session.costUnknownEvents ? i18n.t('estimate', { amount: i18n.money(session.costUsdMicros) }) : i18n.t('dash')}</span>
+              <span>{i18n.duration(now - session.firstEventEpochMs)}</span>
+            </>}
+          </div>
+          {session.costUnknownEvents > 0 && <span className="tm-warn">{i18n.t('unknownPrice', { count: session.costUnknownEvents })}</span>}
+          {session.tokenUnreportedEvents > 0 && <span className="tm-warn">{i18n.t('unknownTokens', { count: session.tokenUnreportedEvents })}</span>}
+        </article>;
+      })}
     </div>
-  );
+    <Sheet open={Boolean(detail)} title={i18n.t('subagentDetail')} description={detail?.session.projectName}
+      onClose={() => setDetail(undefined)}>
+      {detail?.rows?.length ? <div className="tm-table-frame"><table>
+        <thead><tr><th>{i18n.t('model')}</th><th>{i18n.t('tokens')}</th><th>{i18n.t('apiEquivalent')}</th></tr></thead>
+        <tbody>{detail.rows.map((row, index) => <tr key={index}>
+          <td title={row.label}>{row.model ?? row.label}</td>
+          <td>{i18n.compact(row.tokens)}{row.tokenUnreportedEvents ? ' †' : ''}</td>
+          <td>{row.costUsdMicros > 0 ? i18n.money(row.costUsdMicros) : i18n.t('dash')}</td>
+        </tr>)}</tbody>
+      </table></div> : <p>{i18n.t(detail?.failed ? 'loadFailed' : detail?.rows ? 'noSubagents' : 'loading')}</p>}
+    </Sheet>
+  </section>;
 }
 
-function progressPct(p: ScanProgress): number {
-  if (p.filesTotal > 0) return Math.min(100, Math.round((p.filesDone / p.filesTotal) * 100));
-  if (p.bytesTotal > 0) return Math.min(100, Math.round((p.bytesDone / p.bytesTotal) * 100));
-  return 0;
+function UsagePulse({ days, onOpenAnalytics }: { days: UsageSummary['days']; onOpenAnalytics: () => void }) {
+  const i18n = useI18n();
+  const [metric, setMetric] = useState('tokens');
+  const values = days.map(({ amount }) => metric === 'tokens' ? amount?.tokens
+    : amount && (amount.cost > 0 || amount.unknownCost === 0) ? amount.cost : undefined);
+  const peak = Math.max(0, ...values.map((value) => value ?? 0));
+  const peakIndex = values.findIndex((item) => item === peak);
+  const format = metric === 'tokens' ? i18n.compact : i18n.money;
+
+  return <Tabs.Root value={metric} onValueChange={setMetric} className="tm-panel tm-pulse">
+    <div className="tm-section-head">
+      <h2>{i18n.t('pulse')}</h2>
+      {values.every((value) => value !== undefined) && <span className="tm-muted">
+        {i18n.t('dailyAverage', { value: format(values.reduce<number>((sum, value) => sum + (value ?? 0), 0) / days.length) })}
+        {peak > 0 ? ' · ' + i18n.t('peak', { date: i18n.date(new Date(days[peakIndex].date + 'T00:00:00')), value: format(peak) }) : null}
+      </span>}
+      <div className="grow" /><TabList label={i18n.t('pulse')} options={[
+        { value: 'tokens', label: i18n.t('tokens') }, { value: 'cost', label: i18n.t('spend') },
+      ]} />
+      <SectionLink onClick={onOpenAnalytics}>{i18n.t('analyticsLink')}</SectionLink>
+    </div>
+    <Tabs.Content value={metric} key={metric} className="tm-pulse-plot" data-metric={metric}>
+      {days.map(({ date, amount }, index) => {
+        const value = values[index];
+        const day = i18n.date(new Date(date + 'T00:00:00'));
+        const current = index === days.length - 1;
+        const label = [day, value === undefined ? i18n.t('dash') : format(value),
+          metric === 'cost' && amount?.unknownCost ? i18n.t('unknownPrice', { count: amount.unknownCost }) : ''].filter(Boolean).join(' · ');
+        return <ControlTooltip key={date} label={label}>
+          <Button variant="ghost" className="tm-pulse-column" data-today={current} aria-label={label}>
+            <div className="tm-pulse-bar-area">
+              <span className="tm-pulse-stack" style={{ height: Math.max(3, peak && value ? 80 * value / peak : 0) + '%' }}>
+                <span className="tm-pulse-value">{value === undefined ? i18n.t('dash') : format(value)}</span>
+                <i className="tm-pulse-bar" style={{ animationDelay: index * 11 + 'ms' }} />
+              </span>
+            </div>
+            <span>{current ? i18n.t('todayLabel') : day}</span>
+          </Button>
+        </ControlTooltip>;
+      })}
+    </Tabs.Content>
+  </Tabs.Root>;
 }

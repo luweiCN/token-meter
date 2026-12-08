@@ -1,10 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PairEvent, PairRequest } from './shared/pairing.js';
-import type { ActiveTokenPlan, ModelsFilter, SessionsFilter, SettingsPatch, TokenPlanPreview, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
+import type { ActiveTokenPlan, ModelsFilter, SessionsFilter, SessionStateEvent, SettingsPatch, TokenPlanPreview, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
 
 
 contextBridge.exposeInMainWorld('tokenMeter', {
-  devices: { query: (host: string, from: string) => ipcRenderer.invoke('devices:usage', host, from) },
+  devices: { query: (host: string, from: string, to?: string) => ipcRenderer.invoke('devices:usage', host, from, to) },
   pairing: {
     start: (id: string, request: PairRequest) => ipcRenderer.invoke('pair:start', id, request),
     decide: (id: string, approve: boolean) => ipcRenderer.invoke('pair:decide', id, approve),
@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld('tokenMeter', {
       ipcRenderer.on('settings:openRequested', listener);
       return () => ipcRenderer.removeListener('settings:openRequested', listener);
     },
+    onChanged: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on('settings:changed', listener);
+      return () => ipcRenderer.removeListener('settings:changed', listener);
+    },
     get: () => ipcRenderer.invoke('settings:get'),
     update: (patch: SettingsPatch, expectedVersion: number) => ipcRenderer.invoke('settings:update', patch, expectedVersion)
   },
@@ -50,8 +55,8 @@ contextBridge.exposeInMainWorld('tokenMeter', {
       return () => ipcRenderer.removeListener('dashboard:invalidate', listener);
     },
     // hooks 事件的细节转发：renderer 据此就地翻转对应会话卡的状态，不等全量重取。
-    onSessionEvent: (callback: (event: unknown) => void) => {
-      const listener = (_event: unknown, payload: unknown) => callback(payload);
+    onSessionEvent: (callback: (event: SessionStateEvent) => void) => {
+      const listener = (_event: unknown, payload: SessionStateEvent) => callback(payload);
       ipcRenderer.on('session:stateChanged', listener);
       return () => ipcRenderer.removeListener('session:stateChanged', listener);
     }
@@ -79,6 +84,7 @@ contextBridge.exposeInMainWorld('tokenMeter', {
     detail: (projectId: number) => ipcRenderer.invoke('projects:detail', projectId)
   },
   index: {
+    scanNow: () => ipcRenderer.invoke('index:scanNow'),
     status: () => ipcRenderer.invoke('index:status'),
     isScanning: () => ipcRenderer.invoke('index:isScanning'),
     setRootEnabled: (id: number, enabled: boolean) => ipcRenderer.invoke('index:setRootEnabled', id, enabled),

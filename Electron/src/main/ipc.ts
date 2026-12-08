@@ -1,3 +1,4 @@
+import { liveSources, sessionEventState, type SessionAction } from '../shared/liveSession.js';
 import { BrowserWindow, ipcMain, session } from 'electron';
 import { queryDeviceUsage } from './deviceUsage.js';
 import {
@@ -49,6 +50,9 @@ export function registerIpcHandlers() {
   ipcMain.handle('settings:update', async (_event, patch, expectedVersion) => {
     try {
       const result = settings.update(patch, expectedVersion);
+      if (patch.appLanguage !== undefined) {
+        for (const window of BrowserWindow.getAllWindows()) window.webContents.send('settings:changed');
+      }
       try {
         const response = await notifySwift('settingsChanged', { version: String(result.requestedVersion) });
         if (!response.ok) {
@@ -74,7 +78,7 @@ export function registerIpcHandlers() {
     }
   });
   registerPairing();
-  ipcMain.handle('devices:usage', (_event, host: string, from: string) => queryDeviceUsage(host, from));
+  ipcMain.handle('devices:usage', (_event, host: string, from: string, to?: string) => queryDeviceUsage(host, from, to));
   ipcMain.handle('dashboard:overview', async () => dashboard.overview());
   ipcMain.handle('overview:query', async () => overview.buildOverview());
   ipcMain.handle('overview:subagentBreakdown', async (_event, sessionId: number) => overview.subagentBreakdown(sessionId));
@@ -85,7 +89,23 @@ export function registerIpcHandlers() {
   ipcMain.handle('models:query', async (_event, filter) => models.query(filter));
   ipcMain.handle('models:trend', async (_event, filter) => models.trend(filter));
   ipcMain.handle('models:devices', async (_event, filter) => queryModelDevices(filter ?? {}));
-  ipcMain.handle('windows:report', async (_event, filter) => queryWindowReport(filter ?? {}));
+  ipcMain.handle('windows:report', async (_event, filter) => {
+    const result = await queryWindowReport(filter ?? {});
+    const from = filter?.fromEpochMs;
+    const to = filter?.toEpochMs;
+    const provider = filter?.provider;
+    if (typeof provider !== 'string' || !Number.isFinite(from) || !Number.isFinite(to) ||
+      to <= from || to - from > 32 * 86_400_000 || !result.models?.some((row) => row.deviceId === result.localDevice)) {
+      return result;
+    }
+    const evidence = new Map(overview.windowModelCache(provider, from, to).map((item) => [item.model, item]));
+    return { ...result, models: result.models.map((row) => {
+      const matching = row.deviceId === result.localDevice && !row.daily ? evidence.get(row.model) : undefined;
+      if (!matching || matching.tokens !== row.tokens) return row;
+      return { ...row, cacheHit: matching.input > 0 ? matching.cacheRead / matching.input : undefined,
+        costUnknownEvents: matching.unknownCost };
+    }) };
+  });
   ipcMain.handle('windows:refresh', async (_event, provider?: string) => refreshWindowQuota(provider));
   ipcMain.handle('windows:preferences', async () => readWindowPreferences());
   ipcMain.handle('windows:savePreferences', async (_event, patch) => saveWindowPreferences(patch ?? {}));
@@ -99,8 +119,12 @@ export function registerIpcHandlers() {
   ipcMain.handle('index:setRootEnabled', async (_event, id: number, enabled: boolean) => {
     indexStatus.setRootEnabled(Number(id), enabled === true);
   });
-  // 全量重扫走流式路径：Swift 端要跑几分钟才写第一个字节，旧的 notifySwift('scanNow') 会在 2 秒
-  // 空闲超时后误报 timeout（扫描其实在跑）。requestFullRescan 用 30s 空闲超时并逐条转发进度。
+  ipcMain.handle('index:scanNow', async () => {
+    const result = await notifySwift('scanNow', {}, { timeoutMs: 30_000 });
+    if (!result.ok) throw new Error('Scan failed');
+    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('dashboard:invalidate');
+  });
+  // 全量重扫用流式进度维持连接，避免等待长达数分钟的单次响应。
   ipcMain.handle('index:fullReindex', async (event) => {
     await requestFullRescan((progress) => {
       event.sender.send('index:scanProgress', progress);
@@ -200,15 +224,6 @@ export function registerIpcHandlers() {
   // （data.changed）都触发 Overview 重取，实时性不再只依赖 60s 轮询兜底。
   // agent.sessionEvent 额外转发带细节的 session:stateChanged——renderer 先把
   // 匹配卡片的状态就地翻转（约百毫秒级），随后的全量重取只是校准。
-  const AGENT_TO_SOURCE_KIND: Record<string, string> = {
-    claudeCode: 'claude_jsonl',
-    codex: 'codex_jsonl',
-    omp: 'omp_jsonl',
-    opencode: 'opencode_sqlite',
-    reasonix: 'reasonix_stats',
-    dsh: 'dsh_jsonl',
-    grok: 'grok_jsonl'
-  };
   subscribeEvents((event) => {
     if (event.kind !== 'agent.sessionEvent' && event.kind !== 'data.changed') return;
     // heartbeat/blocked（PostToolUse 心跳，活跃对话约 2 秒一发）只做局部翻卡；
@@ -218,12 +233,13 @@ export function registerIpcHandlers() {
     const shouldInvalidate = !isSessionEvent || event.event === 'start' || event.event === 'stop';
     for (const window of BrowserWindow.getAllWindows()) {
       if (isSessionEvent) {
-        const sourceKind = AGENT_TO_SOURCE_KIND[event.agent];
-        if (sourceKind && event.sessionId) {
+        const sourceKind = Object.hasOwn(liveSources, event.agent)
+          ? liveSources[event.agent as keyof typeof liveSources][0] : undefined;
+        if (sourceKind && event.sessionId && Object.hasOwn(sessionEventState, event.event)) {
           window.webContents.send('session:stateChanged', {
             sourceKind,
             sessionKey: event.sessionId,
-            event: event.event
+            event: event.event as SessionAction
           });
         }
       }

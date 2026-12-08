@@ -18,7 +18,7 @@ export const TOKEN_HEATMAP_BANDS: readonly TokenHeatmapBand[] = definitions.map(
     ...definition,
     level,
     rangeLabel,
-    cssColor: `light-dark(${definition.light}, ${definition.dark})`,
+    cssColor: level === 0 ? 'var(--heat-0)' : `light-dark(${definition.light}, ${definition.dark})`,
   };
 });
 

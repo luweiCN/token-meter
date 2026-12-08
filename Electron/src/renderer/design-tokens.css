@@ -1,0 +1,187 @@
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ── Surface & Canvas（深炭黑 / 石墨灰阶梯） ── */
+  --bg: #0b0d11;
+  --sidebar-bg: #0e1116;
+  --surface: #12161d;
+  --surface-2: #181d26;
+  --surface-hover: #1e2531;
+  --surface-popover: #151a23;
+  --track: #181d26;
+  --scrim: rgba(4, 6, 10, 0.62);
+
+  /* ── Hairline Borders（极细中性分隔） ── */
+  --border: #222936;
+  --border-strong: #2e3748;
+
+  /* ── Typography Hierarchy（均满足 WCAG AA） ── */
+  --fg: #f1f5f9;            /* 主文字 ~16.1:1 on --surface */
+  --fg-secondary: #94a3b8;  /* 次级标签 ~6.7:1 on --surface */
+  --fg-muted: #738299;      /* 辅助说明/时间戳/UUID ~4.7:1 on --surface */
+
+  /* ── Brand & Semantic Data Anchors ── */
+  --accent: #22d3ee;        /* Token 主色 / 强调数据 */
+  --accent-solid: #06b6d4;  /* Primary Button 实心底 */
+  --accent-hover: #0891b2;
+  --on-accent: #04151c;     /* Primary Button 文字 */
+  --focus: #22d3ee;
+  --tint-accent: rgba(34, 211, 238, 0.10);
+
+  --cost: #a78bfa;          /* 估算花费 / 整窗 API 等值 */
+  --tint-cost: rgba(167, 139, 250, 0.10);
+
+  --ok: #34d399;            /* 额度健康 / 稳定 / 执行中 */
+  --tint-ok: rgba(52, 211, 153, 0.10);
+
+  --warn: #fbbf24;          /* 缩水预警 / 待确认 / 未知价格 */
+  --tint-warn: rgba(251, 191, 36, 0.10);
+
+  --danger: #f87171;        /* 低余量 / 用尽 / 报错 */
+  --danger-solid: #ef4444;
+  --tint-danger: rgba(248, 113, 113, 0.11);
+
+  --info: #38bdf8;          /* 实时会话 · 待输入 */
+  --tint-info: rgba(56, 189, 248, 0.10);
+
+  /* ── Elevation ── */
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px #2e3748;
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.50);
+
+  /* ── Chart Series & Stacked Segments ── */
+  --s1: #22d3ee;  /* Claude Code / Primary */
+  --s2: #a78bfa;  /* Codex CLI / Cost */
+  --s3: #34d399;  /* OpenCode / Cache Write */
+  --s4: #fbbf24;  /* Antigravity / Caution */
+  --s5: #fb7185;  /* Coral */
+  --s6: #38bdf8;  /* Sky */
+  --chart-grid: #1e2531;
+  --chart-axis: #738299;
+
+  /* ── Relative 5-Band Heatmap（花费 / 会话 / 事件模式） ── */
+  --heat-0: #181d26;
+  --heat-1: #164e63;
+  --heat-2: #0e7490;
+  --heat-3: #06b6d4;
+  --heat-4: #22d3ee;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* ── Surface & Canvas（原生瓷白工作区） ── */
+  --bg: #f5f6f8;
+  --sidebar-bg: #f9fafb;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --surface-hover: #e8ecf1;
+  --surface-popover: #ffffff;
+  --track: #f0f2f5;
+  --scrim: rgba(15, 23, 42, 0.28);
+
+  /* ── Hairline Borders ── */
+  --border: #e3e7ee;
+  --border-strong: #cbd3df;
+
+  /* ── Typography Hierarchy ── */
+  --fg: #0f172a;            /* 主文字 ~17.8:1 on #fff */
+  --fg-secondary: #475569;  /* 次级标签 ~7.0:1 on #fff */
+  --fg-muted: #64748b;      /* 辅助说明 ~4.8:1 on #fff */
+
+  /* ── Brand & Semantic Data Anchors ── */
+  --accent: #0891b2;
+  --accent-solid: #0891b2;
+  --accent-hover: #0e7490;
+  --on-accent: #ffffff;
+  --focus: #0891b2;
+  --tint-accent: rgba(8, 145, 178, 0.08);
+
+  --cost: #7c3aed;
+  --tint-cost: rgba(124, 58, 237, 0.08);
+
+  --ok: #059669;
+  --tint-ok: rgba(5, 150, 105, 0.08);
+
+  --warn: #b45309;
+  --tint-warn: rgba(217, 119, 6, 0.09);
+
+  --danger: #dc2626;
+  --danger-solid: #dc2626;
+  --tint-danger: rgba(220, 38, 38, 0.08);
+
+  --info: #0284c7;
+  --tint-info: rgba(2, 132, 199, 0.08);
+
+  /* ── Elevation ── */
+  --shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.10), 0 0 0 1px #cbd3df;
+  --shadow-drawer: -10px 0 30px rgba(15, 23, 42, 0.12);
+
+  /* ── Chart Series & Stacked Segments ── */
+  --s1: #0891b2;
+  --s2: #7c3aed;
+  --s3: #059669;
+  --s4: #d97706;
+  --s5: #e11d48;
+  --s6: #0284c7;
+  --chart-grid: #e8ecf1;
+  --chart-axis: #64748b;
+
+  /* ── Relative 5-Band Heatmap（花费 / 会话 / 事件模式） ── */
+  --heat-0: #eceff4;
+  --heat-1: #cffafe;
+  --heat-2: #67e8f9;
+  --heat-3: #0891b2;
+  --heat-4: #155e75;
+}
+
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-d: var(--font);
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --provider-claude: #d97757;
+  --provider-codex: var(--ok);
+  --provider-google: var(--accent);
+  --surface2: var(--surface-2);
+  --surface-solid: var(--surface-popover);
+  --text: var(--fg);
+  --text-bright: var(--fg);
+  --text-secondary: var(--fg-secondary);
+  --fg2: var(--fg-secondary);
+  --text-muted: var(--fg-muted);
+  --muted: var(--fg-muted);
+  --accent-strong: var(--accent-hover);
+  --accent-text: var(--on-accent);
+  --accent-quiet: var(--accent);
+  --warning: var(--warn);
+  --success: var(--ok);
+  --shadow: var(--shadow-popover);
+  --bar-fill: var(--accent);
+  --seg-input: var(--s1);
+  --seg-cache-read: var(--s2);
+  --seg-cache-write: var(--s3);
+  --seg-output: var(--s6);
+}
+:root[data-theme="light"] {
+  --provider-claude: #c26646;
+}
+
+:root {
+  --s7: #4a9eff;
+  --s8: #ff9f43;
+  --s9: #f368e0;
+  --s10: #54a0ff;
+  --s11: #4a9eff;
+  --s12: #4fd8c6;
+  --s13: #a6a1ff;
+}
+
+:root[data-theme="light"] {
+  --s7: #1e6fbb;
+  --s8: #b45f06;
+  --s9: #a83c96;
+  --s10: #2563a8;
+  --s11: #1e90ff;
+  --s12: #087b70;
+  --s13: #514cc0;
+}

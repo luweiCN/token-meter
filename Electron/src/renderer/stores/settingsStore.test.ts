@@ -41,6 +41,7 @@ const codexSnapshot: SettingsSnapshot = {
   autoRefreshSeconds: 300,
   quotaUsedThresholdPercent: 0,
   codexResetAutoRedeemEnabled: false,
+  appLanguage: 'zh-CN',
   displayCurrency: 'cny',
   exchangeRateUsdToCny: 6.76,
   menubarAppearance: {

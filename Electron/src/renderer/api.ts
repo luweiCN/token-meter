@@ -1,3 +1,6 @@
+import type { AppLanguage } from '../shared/appLanguage.js';
+import type { SessionAction } from '../shared/liveSession.js';
+export type { AppLanguage } from '../shared/appLanguage.js';
 import type { PairingAPI } from '../shared/pairing.js';
 import type { DayModelRow, DayProjectRow, OverviewPayload, SubagentRow } from '../main/overviewRepository.js';
 
@@ -76,6 +79,7 @@ export interface SettingsSnapshot {
   codexResetAutoRedeemStatus?: string;
   menubarAppearance: MenubarAppearance;
   /// 金额显示币种（美元存储，人民币只在显示层换算）。
+  appLanguage: AppLanguage;
   displayCurrency: 'usd' | 'cny';
   /// 主进程注入的 USD→CNY 显示汇率（Swift 日更缓存；不可用时为兜底值）。
   exchangeRateUsdToCny: number;
@@ -101,6 +105,7 @@ export interface SettingsPatch {
   menubarShowPeakBadge?: boolean;
   menubarShowPeakSection?: boolean;
   menubarPeakBadgeStyle?: PeakBadgeStyle;
+  appLanguage?: AppLanguage;
   displayCurrency?: 'usd' | 'cny';
   /// providerId → 菜单栏显示（show_in_menu_bar；独立于 enabled 的数据启停）。
   providerMenubarVisible?: Record<string, boolean>;
@@ -137,7 +142,7 @@ export interface AgentBinaryStatus {
 export interface SessionStateEvent {
   sourceKind: string;
   sessionKey: string;
-  event: 'start' | 'heartbeat' | 'blocked' | 'stop';
+  event: SessionAction;
 }
 
 export interface SettingsApplyRequest {
@@ -248,6 +253,8 @@ export interface WindowDeviceModel {
   deviceName: string;
   tokens: number;
   costMicros: number;
+  cacheHit?: number;
+  costUnknownEvents?: number;
   daily?: boolean;
   provider?: string;
 }
@@ -612,7 +619,11 @@ export interface DeviceQuotaWindow {
 }
 
 export interface DeviceReport {
-  devices: Array<{ id: string; name: string; local: boolean; os: string; tokens: number; unknownTokens: number; observed: number; partialSources?: number }>;
+  devices: Array<{
+    id: string; name: string; local: boolean; os: string; tokens: number; unknownTokens: number;
+    unknownCost?: number; costMicros?: number; observed: number; partialSources?: number;
+    input?: number; cacheRead?: number; cacheWrite?: number;
+  }>;
   agents: Array<{ agent: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costMicros: number; unknownCost: number; unknownTokens: number; creditsPicos?: string }>;
   quotas: Array<{ provider: string; account: string; observedAt: string; balance?: string; balanceUnit?: string; windows?: DeviceQuotaWindow[] }>;
   tokens: number;
@@ -624,10 +635,11 @@ export interface DeviceReport {
 declare global {
   interface Window {
     tokenMeter: {
-      devices: { query(host: string, from: string): Promise<DeviceReport> };
+      devices: { query(host: string, from: string, to?: string): Promise<DeviceReport> };
       pairing: PairingAPI;
       settings: {
         takeOpenRequest(): Promise<boolean>;
+        onChanged?(callback: () => void): () => void;
         onOpenRequested(callback: () => void): () => void;
         get(): Promise<SettingsSnapshot>;
         update(patch: SettingsPatch, expectedVersion: number): Promise<SettingsApplyRequest>;
@@ -666,6 +678,7 @@ declare global {
         detail(projectId: number): Promise<ProjectDetail | null>;
       };
       index: {
+        scanNow?(): Promise<void>;
         status(): Promise<IndexStatusResult>;
         isScanning(): Promise<boolean>;
         setRootEnabled(id: number, enabled: boolean): Promise<void>;

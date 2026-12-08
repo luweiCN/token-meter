@@ -1,21 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import type { IndexStatusResult } from './api.js';
+import type { IndexStatusResult, WindowReport } from './api.js';
 import { Layout, type RouteName } from './components/Layout.js';
 import { parseUtcTimestamp } from './format.js';
 import { Devices } from './routes/Devices.js';
 import { Models } from './routes/Models.js';
+import { AnalyticsOverview } from './routes/AnalyticsOverview.js';
 import { Overview } from './routes/Overview.js';
 import { Projects } from './routes/Projects.js';
 import { Providers } from './routes/Providers.js';
 import { Sessions } from './routes/Sessions.js';
 import { Settings, type SettingsSection } from './routes/Settings.js';
-import { settingsStore } from './stores/settingsStore.js';
+import { TabList, Tabs } from './components/ui/tabs.js';
+import { useAutoRefresh } from './hooks/useAutoRefresh.js';
+import { useI18n } from './i18n/index.js';
+import { groupQuotas, quotaAlert } from './routes/quotaData.js';
+import { useDeviceInventory } from './routes/overviewScopes.js';
+import { settingsStore, useSettings } from './stores/settingsStore.js';
+import './design-tokens.css';
 import './styles.css';
 // tailwind.css 在 styles.css 之后:utilities 未分层,与 styles.css 平级按
 // specificity 竞争(shadcn 组件类稳赢元素级全局样式,详见 tailwind.css 头注)。
 import './tailwind.css';
+import './desktop.css';
 
 export type IndexStatusState =
   | { kind: 'loading' }
@@ -31,11 +39,33 @@ function indexStatusErrorMessage(unknownError: unknown) {
 }
 
 export function AppShell() {
+  const i18n = useI18n();
+  const settings = useSettings();
   const [route, setRoute] = useState<RouteName>('dashboard');
   const [settingsNav, setSettingsNav] = useState<{ section: SettingsSection; providerId?: string; key: number }>({
     section: 'providers',
     key: 0
   });
+  const [windowRequest, setWindowRequest] = useState<string>();
+  const [quotaReport, setQuotaReport] = useState<WindowReport | null>(null);
+  const [quotaFailed, setQuotaFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [scanError, setScanError] = useState(false);
+  const inventory = useDeviceInventory();
+  const loadQuota = useCallback(async () => {
+    try {
+      setQuotaReport(await window.tokenMeter.windows.report({}));
+      setQuotaFailed(false);
+    } catch {
+      setQuotaFailed(true);
+    }
+  }, []);
+  const reloadQuota = useAutoRefresh(loadQuota, { intervalMs: 60_000 });
+  const providerNames = Object.fromEntries(settings.providerOverrides.flatMap((item) =>
+    item.displayName ? [[item.providerId, item.displayName]] : []));
+  const quotas = groupQuotas(quotaReport, providerNames);
+  const hasQuotaAlert = quotas.some((quota) =>
+    [...quota.primary, ...quota.other].some((account) => account.windows.some(quotaAlert)));
   const [indexStatusState, setIndexStatusState] = useState<IndexStatusState>({ kind: 'loading' });
   const [isScanning, setIsScanning] = useState(false);
   const [pairInvitation, setPairInvitation] = useState<string | null>(null);
@@ -73,7 +103,14 @@ export function AppShell() {
 
   // 启动即加载设置：金额显示币种/汇率要在首屏前就位，不能等用户逛到设置页。
   useEffect(() => {
-    void settingsStore.load().catch(() => {});
+    const refresh = () => { void settingsStore.load().catch(() => {}); };
+    const unsubscribe = window.tokenMeter.settings.onChanged?.(refresh);
+    window.addEventListener('focus', refresh);
+    refresh();
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener('focus', refresh);
+    };
   }, []);
 
   // 概览页（Overview）自持数据与自动刷新；App 只维护索引状态摘要，
@@ -155,33 +192,64 @@ export function AppShell() {
         }, null)
       : null;
 
-  const libraryViews = (
-    <div className="seg" role="group" aria-label="会话和项目视图">
-      <button type="button" className={route === 'sessions' ? 'on' : ''} aria-pressed={route === 'sessions'} onClick={() => setRoute('sessions')}>会话</button>
-      <button type="button" className={route === 'projects' ? 'on' : ''} aria-pressed={route === 'projects'} onClick={() => setRoute('projects')}>项目</button>
-    </div>
-  );
+  async function refresh() {
+    setRefreshing(true);
+    setScanError(false);
+    try {
+      await window.tokenMeter.index.scanNow?.();
+      await Promise.all([refreshIndexStatus(), reloadQuota()]);
+    } catch {
+      setScanError(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function navigate(next: RouteName) {
+    setWindowRequest(undefined);
+    setRoute(next);
+  }
+
+  const analytics = route === 'analysis' || route === 'models' || route === 'projects' || route === 'sessions';
+  const analyticsTitle = i18n.t('analytics');
 
   return (
-    <Layout route={route} onRoute={setRoute} lastScanEpochMs={lastScanEpochMs} isScanning={isScanning}>
-      {route === 'dashboard' && <Overview />}
-      {route === 'projects' && <Projects headerActions={libraryViews} />}
-      {route === 'sessions' && <Sessions headerActions={libraryViews} />}
-      {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
-      {route === 'models' && <Models />}
-      {route === 'providers' && <Providers onManageProviders={openProviderSettings} />}
-      {route === 'settings' && (
-        <Settings
-          initialSection={settingsNav.section}
-          initialProviderId={settingsNav.providerId}
-          sectionRequestKey={settingsNav.key}
-        />
-      )}
+    <Layout route={route} onRoute={navigate} lastScanEpochMs={lastScanEpochMs} isScanning={isScanning}
+      refresh={() => void refresh()} refreshing={refreshing} deviceCount={inventory?.report.devices.length ?? 0}
+      quotaAlert={hasQuotaAlert}>
+      {scanError && <p className="tm-state tm-warn" role="status">{i18n.t('loadFailed')}</p>}
+      {route === 'dashboard' && <Overview quotas={quotas} inventory={inventory}
+        onOpenQuota={(key) => { setWindowRequest(key); setRoute('providers'); }}
+        onOpenSessions={() => navigate('sessions')} onOpenAnalytics={() => navigate('analysis')} />}
+      {analytics && <Tabs.Root value={route} onValueChange={(value) => navigate(value as RouteName)}>
+        <header className="tm-topbar">
+          <h1>{analyticsTitle}</h1>
+          <TabList label={analyticsTitle} options={[
+            { value: 'analysis', label: i18n.t('overview') }, { value: 'models', label: i18n.t('models') },
+            { value: 'projects', label: i18n.t('projects') }, { value: 'sessions', label: i18n.t('sessions') },
+          ]} />
+          {inventory && inventory.report.devices.length > 1 && (route === 'sessions' || route === 'projects') &&
+            <span className="tm-badge">{i18n.t('localOnly')}</span>}
+        </header>
+        <Tabs.Content value={route} className="tm-legacy-content">
+          {route === 'analysis' && <AnalyticsOverview />}
+          {route === 'projects' && <Projects />}
+          {route === 'sessions' && <Sessions />}
+          {route === 'models' && <Models />}
+        </Tabs.Content>
+      </Tabs.Root>}
+      {route === 'devices' && <div className="tm-legacy-content"><Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} /></div>}
+      {route === 'providers' && <Providers quotas={quotas} initialWindow={windowRequest}
+        loading={!quotaReport && !quotaFailed} failed={quotaFailed}
+        onReload={reloadQuota} onManageProviders={openProviderSettings} />}
+      {route === 'settings' && <div className="tm-legacy-content">
+        <Settings initialSection={settingsNav.section} initialProviderId={settingsNav.providerId} sectionRequestKey={settingsNav.key} />
+      </div>}
     </Layout>
   );
 }
 
 const root = document.getElementById('root');
-if (root !== null) {
+if (root !== null && window.tokenMeter) {
   createRoot(root).render(<AppShell />);
 }
