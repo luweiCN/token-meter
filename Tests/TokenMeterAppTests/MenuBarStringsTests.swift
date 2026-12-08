@@ -62,6 +62,37 @@ final class MenuBarStringsTests: XCTestCase {
         XCTAssertEqual(english.help, "Account balance 1 credit")
     }
 
+    func testResetCardCountdownInBothLanguages() {
+        let chinese = MenuBarStrings(language: .zhCN)
+        let english = MenuBarStrings(language: .en)
+        let now = Date(timeIntervalSince1970: 0)
+        let cases: [(seconds: TimeInterval?, chinese: String, english: String)] = [
+            (nil, "--", "—"),
+            (-1, "已到期", "Expired"),
+            (0, "已到期", "Expired"),
+            (0.5, "不足 1 分钟", "<1m left"),
+            (59.5, "不足 1 分钟", "<1m left"),
+            (60, "1 分钟", "1m left"),
+            (3_599, "59 分钟", "59m left"),
+            (3_600, "1 小时", "1h left"),
+            (12 * 3_600, "12 小时", "12h left"),
+            (18 * 3_600 + 4 * 60 + 59, "18 小时 4 分", "18h 4m left"),
+            (86_399, "23 小时 59 分", "23h 59m left"),
+            (86_400, "1 天", "1d left"),
+            (86_400 + 3_599, "1 天", "1d left"),
+            (86_400 + 3_600, "1 天 1 小时", "1d 1h left"),
+            (2 * 86_400 + 3_600 + 59, "2 天 1 小时", "2d 1h left"),
+            (15 * 86_400, "15 天", "15d left"),
+            (29 * 86_400 + 23 * 3_600 + 59 * 60, "29 天 23 小时", "29d 23h left")
+        ]
+        for scenario in cases {
+            let expiry = scenario.seconds.map { now.addingTimeInterval($0) }
+            let item = ResetCreditDisplay.item(index: 1, credit: ResetCredit(issuedAt: nil, expiresAt: expiry), now: now)
+            XCTAssertEqual(chinese.resetCreditLifetime(item, now: now), scenario.chinese)
+            XCTAssertEqual(english.resetCreditLifetime(item, now: now), scenario.english)
+        }
+    }
+
     func testMenuBarPopoverColorsMatchDesktopTokens() {
         assertPalette(.dark, [
             0x0B0D11, 0x12161D, 0x181D26, 0xF1F5F9, 0x94A3B8, 0x738299,

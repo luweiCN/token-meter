@@ -89,13 +89,17 @@ struct MenuBarStrings: Equatable {
 
     func resetCreditLifetime(_ item: ResetCreditDisplayItem, now: Date) -> String {
         if isChinese { return item.remainingText }
-        guard let expiry = item.credit.expiresAt else { return "—" }
-        let remaining = expiry.timeIntervalSince(now)
-        if remaining <= 0 { return "Expired" }
-        if remaining > 86_400 { return "\(Int(remaining / 86_400))d left" }
-        if remaining >= 3_600 { return "\(Int(remaining / 3_600))h left" }
-        if remaining >= 60 { return "\(Int(remaining / 60))m left" }
-        return "<1m left"
+        let remaining = item.credit.expiresAt.map { $0.timeIntervalSince(now) }
+        switch ResetCreditDisplay.remainingLifetime(remainingSeconds: remaining) {
+        case .unknown: return "—"
+        case .expired: return "Expired"
+        case .underOneMinute: return "<1m left"
+        case let .minutes(minutes): return "\(minutes)m left"
+        case let .hours(hours, minutes):
+            return minutes > 0 ? "\(hours)h \(minutes)m left" : "\(hours)h left"
+        case let .days(days, hours):
+            return hours > 0 ? "\(days)d \(hours)h left" : "\(days)d left"
+        }
     }
 }
 
