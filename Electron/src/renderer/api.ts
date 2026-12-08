@@ -4,6 +4,8 @@ import type { SessionAction } from '../shared/liveSession.js';
 export type { AppLanguage } from '../shared/appLanguage.js';
 import type { PairingAPI } from '../shared/pairing.js';
 import type { DayModelRow, DayProjectRow, OverviewPayload, SubagentRow } from '../main/overviewRepository.js';
+import type { ProviderConfigOverride } from '../main/settingsRepository.js';
+export type { ProviderConfigOverride } from '../main/settingsRepository.js';
 
 import type { ProjectCard, ProjectDetail } from '../main/projectsRepository.js';
 export type { ProjectCard, ProjectDetail } from '../main/projectsRepository.js';
@@ -31,19 +33,6 @@ export interface ScanProgress {
   bytesTotal: number;
   bytesDone: number;
   currentRoot: string;
-}
-
-export interface ProviderConfigOverride {
-  providerId: string;
-  enabled?: boolean;
-  displayName?: string;
-  menuRank?: number;
-  showInMenuBar?: boolean;
-  showInCharts?: boolean;
-  menubarGlyphWindow?: MenubarWindowChoice;
-  menubarNumberWindow?: MenubarWindowChoice;
-  menubarGlyphWindows?: string[];
-  menubarNumberWindows?: string[];
 }
 
 /// 菜单栏样式族（与主进程 settingsRepository / Swift MenuBarStyleId 同名单；
@@ -113,6 +102,7 @@ export interface SettingsPatch {
   displayCurrency?: 'usd' | 'cny';
   /// providerId → 菜单栏显示（show_in_menu_bar；独立于 enabled 的数据启停）。
   providerMenubarVisible?: Record<string, boolean>;
+  providerShowPlanInPopover?: Record<string, boolean | null>;
   providerGlyphWindow?: Record<string, MenubarWindowChoice>;
   providerNumberWindow?: Record<string, MenubarWindowChoice>;
   providerGlyphWindows?: Record<string, string[]>;
@@ -582,7 +572,7 @@ export interface DeviceReport {
   devices: Array<{
     id: string; name: string; local: boolean; os: string; tokens: number; unknownTokens: number;
     unknownCost?: number; costMicros?: number; observed: number; partialSources?: number;
-    input?: number; cacheRead?: number; cacheWrite?: number;
+    input?: number; cacheRead?: number; cacheWrite?: number; events?: number;
   }>;
   agents: Array<{ agent: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costMicros: number; unknownCost: number; unknownTokens: number; creditsPicos?: string }>;
   quotas: Array<{ provider: string; account: string; observedAt: string; balance?: string; balanceUnit?: string; windows?: DeviceQuotaWindow[] }>;

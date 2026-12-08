@@ -63,7 +63,8 @@ const codexSnapshot: SettingsSnapshot = {
       enabled: true,
       menuRank: 1,
       showInMenuBar: true,
-      showInCharts: true
+      showInCharts: true,
+      showPlanInPopover: null
     },
     {
       providerId: 'claude-code',
@@ -71,7 +72,8 @@ const codexSnapshot: SettingsSnapshot = {
       enabled: true,
       menuRank: 2,
       showInMenuBar: true,
-      showInCharts: true
+      showInCharts: true,
+      showPlanInPopover: null
     }
   ]
 };

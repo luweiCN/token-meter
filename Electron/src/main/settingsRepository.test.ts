@@ -78,6 +78,28 @@ describe('SettingsRepository', () => {
     expect(repo.get().codexResetAutoRedeemEnabled).toBe(false);
   });
 
+  it('migrates and persists each popover plan preference using the shared provider table', () => {
+    const db = memoryDb();
+    openedDbs.push(db);
+    const repo = new SettingsRepository(db);
+    const popoverSettings = () => Object.fromEntries(repo.get().providerOverrides.map(
+      ({ providerId, showPlanInPopover }) => [providerId, showPlanInPopover]
+    ));
+
+    expect(popoverSettings()).toEqual({ codex: null, 'claude-code': null });
+    expect(repo.update({ providerShowPlanInPopover: { codex: false, grok: true } }, 3).requestedVersion).toBe(4);
+    expect(db.prepare('SELECT show_plan_in_popover FROM provider_config_overrides WHERE provider_id = ?')
+      .get('codex')).toEqual({ show_plan_in_popover: 0 });
+    expect(popoverSettings()).toEqual({ codex: false, 'claude-code': null, grok: true });
+    expect(new SettingsRepository(db).get().providerOverrides).toEqual(repo.get().providerOverrides);
+    expect(repo.update({ providerShowPlanInPopover: { codex: null } }, 4).requestedVersion).toBe(5);
+    expect(popoverSettings().codex).toBeNull();
+    expect(repo.get().providerOverrides.find(({ providerId }) => providerId === 'codex')?.displayName).toBe('Codex');
+    expect(settingRows(db).find(({ key }) => key === 'providers.overridesUpdatedAt')?.version).toBe(5);
+    expect(() => repo.update({ providerShowPlanInPopover: { codex: '0' } }, 5)).toThrow(/providerShowPlanInPopover/);
+    expect(repo.get().version).toBe(5);
+  });
+
   it('saves provider display names into overrides and bumps the settings version', () => {
     const { repo } = openRepo();
 
@@ -123,7 +145,8 @@ describe('SettingsRepository', () => {
           displayName: 'Codex',
           menuRank: 1,
           showInMenuBar: true,
-          showInCharts: true
+          showInCharts: true,
+          showPlanInPopover: null
         },
         {
           providerId: 'claude-code',
@@ -131,7 +154,8 @@ describe('SettingsRepository', () => {
           displayName: 'Claude Code',
           menuRank: 2,
           showInMenuBar: false,
-          showInCharts: true
+          showInCharts: true,
+          showPlanInPopover: null
         }
       ]
     });

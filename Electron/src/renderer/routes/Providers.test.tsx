@@ -7,10 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { useCallback, useState } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type { ActiveTokenPlan, TokenPlanEstimate, TokenPlanPreview, WindowAccount, WindowReport, WindowView } from '../api.js';
+import type { ActiveTokenPlan, MenubarWindowOrder, TokenPlanEstimate, TokenPlanPreview, WindowAccount, WindowReport, WindowView } from '../api.js';
 import { formatCreditAmount } from '../format.js';
 import { Providers } from './Providers.js';
-import { creditSpending, groupQuotas, overviewQuotaWindow, quotaProviderCard, quotaSelection } from './quotaData.js';
+import { creditSpending, groupQuotas, orderedQuotaWindows, overviewQuotaWindow, quotaProviderCard, quotaSelection } from './quotaData.js';
 import { windowForecast } from './quotaForecast.js';
 import { quotaPoolId, type TokenQuotaPool } from './tokenEstimate.js';
 
@@ -47,7 +47,7 @@ const gemini = { id: 'gemini-4-neon', label: 'Gemini 4 Neon', usdPerMillion: 4 }
 const claude = { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', usdPerMillion: 2 };
 const valuation = { step: 5, costMicros: 16_000_000, tokens: 4_000_000, fullCostMicros: 80_000_000, samples: [] };
 
-function mount(groups: WindowAccount[], initialWindow?: string) {
+function mount(groups: WindowAccount[], initialWindow?: string, windowOrder?: MenubarWindowOrder) {
   const active = new Map<string, ActiveTokenPlan>();
   function savedPlan(provider: string, pool: TokenQuotaPool, scope: TokenPlanPreview['scope']) {
     const plan = active.get(provider);
@@ -79,7 +79,7 @@ function mount(groups: WindowAccount[], initialWindow?: string) {
   function Harness() {
     const [snapshot, setSnapshot] = useState(current);
     const onReload = useCallback(async () => setSnapshot(await report()), []);
-    return <Providers quotas={groupQuotas(snapshot, {})} initialWindow={initialWindow} loading={false} failed={false}
+    return <Providers quotas={groupQuotas(snapshot, {})} initialWindow={initialWindow} windowOrder={windowOrder} loading={false} failed={false}
       onReload={onReload} onManageProviders={manage} />;
   }
   render(<Harness />);
@@ -206,6 +206,17 @@ it('selects the current weekly Gemini pool ahead of an exhausted Claude / GPT po
   expect(overviewQuotaWindow(account('codex', [{ ...codexShort, remainingPercent: 19 }, codexWeekly]), now)?.id).toBe(codexShort.id);
 });
 
+it('changes the window priority without mixing the two Antigravity pools', () => {
+  const group = account('antigravity', [
+    quota('3p-5h', 'Claude / GPT'), quota('gemini-5h', 'Gemini'),
+    quota('3p-weekly', 'Claude / GPT'), quota('gemini-weekly', 'Gemini'),
+  ]);
+  expect(orderedQuotaWindows(group, 'longFirst').map(({ id }) => id))
+    .toEqual(['gemini-weekly', 'gemini-5h', '3p-weekly', '3p-5h']);
+  expect(orderedQuotaWindows(group, 'shortFirst').map(({ id }) => id))
+    .toEqual(['gemini-5h', 'gemini-weekly', '3p-5h', '3p-weekly']);
+});
+
 it('shows the raw credit balance on hover and enters credit spending only for an active, exhausted primary window', () => {
   const resetAt = new Date(Date.now() + 3_600_000).toISOString();
   const weekly = quota('codex-secondary', '7d', { remainingPercent: 0, resetAt });
@@ -221,4 +232,39 @@ it('shows the raw credit balance on hover and enters credit spending only for an
   expect(screen.getByText(/300K/)).toBeTruthy();
   expect(formatCreditAmount('42.5000')).toBe('42.5');
   expect(formatCreditAmount('0.001')).toBe('<0.01');
+});
+
+it.each([
+  { order: 'longFirst', expected: ['7d', '5h', '30d', 'Other'] },
+  { order: 'shortFirst', expected: ['5h', '7d', '30d', 'Other'] },
+] as const)('ranks quota cards and detail tabs in $order order', ({ order, expected }) => {
+  const group = account('opencode-go', [
+    quota('5h', '5h'), quota('monthly', '30d'), quota('misc', 'Other'), quota('weekly', '7d'),
+  ]);
+  mount([group], undefined, order);
+  const card = screen.getByRole('heading', { name: 'OpenCode Go' }).closest('article')!;
+  expect([...card.querySelectorAll('.tm-window-name')].map((node) => node.textContent)).toEqual(expected);
+  fireEvent.click(within(card).getByRole('button', { name: 'Window details · 7d' }));
+  const sheet = within(screen.getByRole('dialog', { name: /OpenCode Go/ }));
+  expect(sheet.getAllByRole('tab').map((node) => node.textContent)).toEqual(expected);
+});
+
+it('removes zero and duplicate balances and keeps one zero when it is the only reading', () => {
+  const zero = { label: '余额', amount: '0', unit: 'USD' };
+  const positive = { ...zero, amount: '42.5' };
+  mount([
+    account('grok', [quota('weekly', '7d')], { balances: [zero, { ...zero }] }),
+    account('codex', [], { balances: [zero, { ...positive }, { ...positive }] }),
+    account('opencode-go', [], { balances: [zero, { ...zero }] }),
+  ]);
+  const grok = within(screen.getByRole('heading', { name: 'Grok Build' }).closest('article')!);
+  expect(grok.queryByText('0 USD')).toBeNull();
+  fireEvent.click(grok.getByRole('button', { name: 'Window details · 7d' }));
+  expect(within(screen.getByRole('dialog')).queryByText('0 USD')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  const codex = within(screen.getByRole('heading', { name: 'Codex' }).closest('article')!);
+  expect(codex.getByText('42.5 USD')).toBeTruthy();
+  expect(codex.queryByText('0 USD')).toBeNull();
+  const empty = within(screen.getByRole('heading', { name: 'OpenCode Go' }).closest('article')!);
+  expect(empty.getByText('0 USD')).toBeTruthy();
 });

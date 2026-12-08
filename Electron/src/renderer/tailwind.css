@@ -48,5 +48,6 @@
 }
 
 @layer base {
+  :where(*, ::before, ::after) { border-color: var(--border); }
   :where(button:not(:disabled)) { cursor: pointer; }
 }

@@ -5,7 +5,7 @@ import { Button } from '../components/ui/button.js';
 import { useI18n } from '../i18n/index.js';
 import { formatCreditAmount, parseUtcTimestamp } from '../format.js';
 import { compareQuotaRounds } from './quotaComparison.js';
-import { creditSpending, isCreditAmount, remainingPercent, windowName } from './quotaData.js';
+import { creditSpending, displayedBalances, isCreditAmount, remainingPercent, windowName } from './quotaData.js';
 import { windowForecast } from './quotaForecast.js';
 
 export function ProviderDot({ provider }: { provider: string }) {
@@ -145,7 +145,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now, quick = f
       </Button>
     </div>
     {!spending && quick && <PlanBreakdown forecast={forecast} view="quick" />}
-    {quick && account.balances?.filter((balance) => balance !== spending).map((balance, index) =>
+    {quick && displayedBalances(account).filter((balance) => balance !== spending).map((balance, index) =>
       <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
   </article>;
 }

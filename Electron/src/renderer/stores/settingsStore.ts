@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type { SettingsApplyRequest, SettingsSnapshot } from '../api.js';
+export type { ProviderConfigOverride, SettingsApplyRequest, SettingsSnapshot } from '../api.js';
 import { MENUBAR_APPEARANCE_DEFAULT } from '../api.js';
 import type { SettingsApplyRequest, SettingsPatch, SettingsSnapshot } from '../api.js';
 import { setMoneyDisplay } from '../format.js';

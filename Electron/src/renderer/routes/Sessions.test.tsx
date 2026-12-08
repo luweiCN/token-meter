@@ -8,7 +8,7 @@ import { Sessions } from './Sessions.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('opens the same session detail from the title and child-agent action, including sessions without children', async () => {
+it('opens the same session detail from the title and independent action column, including sessions without children', async () => {
   vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
   const base: SessionItem = {
     id: 1, sessionKey: 'a1b2c3d4-1234-1234-1234-123456789000',
@@ -33,11 +33,19 @@ it('opens the same session detail from the title and child-agent action, includi
   const session = await screen.findByRole('button', { name: 'TokenMeter · 整理用量' });
   expect(query).toHaveBeenCalledWith(expect.objectContaining({ allTime: true }));
   expect(screen.queryByText(base.sessionKey)).toBeNull();
-  fireEvent.click(within(session.closest('tr')!).getByRole('button', { name: /1.*子代理/ }));
+  expect(screen.getByRole('columnheader', { name: '子代理数' })).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: '操作' })).toBeTruthy();
+  const row = within(session.closest('tr')!);
+  const cells = row.getAllByRole('cell');
+  expect(cells.at(-2)?.textContent).toBe('1');
+  expect(within(cells.at(-2)!).queryByRole('button')).toBeNull();
+  fireEvent.click(within(cells.at(-1)!).getByRole('button', { name: '详情' }));
   const sheet = await screen.findByRole('dialog', { name: '子代理明细' });
   expect(await within(sheet).findByText('scope-review')).toBeTruthy();
   fireEvent.click(within(sheet).getByRole('button', { name: '关闭' }));
-  fireEvent.click(screen.getByRole('button', { name: 'TokenMeter · GPT' }));
+  const noChildren = screen.getByRole('button', { name: 'TokenMeter · GPT' });
+  expect(within(noChildren.closest('tr')!).getAllByRole('cell').at(-2)?.textContent).toBe('—');
+  fireEvent.click(noChildren);
   expect(await screen.findByText(/没有子代理|无子代理|暂无子代理/)).toBeTruthy();
   expect(subagentBreakdown.mock.calls).toEqual([[1], [2]]);
 });

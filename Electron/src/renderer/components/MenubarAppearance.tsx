@@ -13,7 +13,7 @@ import { useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { MenubarPreviewBar, PREVIEW_PROVIDERS, type MenubarPreviewState } from './MenubarPreview.js';
 import { ProviderBrandMark } from './ProviderBrandMark.js';
-import { selectedMenuWindows } from './ProviderMenuSettings.js';
+import { PopoverPlanToggle, selectedMenuWindows } from './ProviderMenuSettings.js';
 import { QUOTA_PROVIDERS, quotaProviderLabel, quotaWindowLabel } from '../providers.js';
 
 /// 菜单栏外观、全局显示规则与各供应商的菜单栏窗口选择。
@@ -413,8 +413,9 @@ export function MenubarAppearance() {
                     })}
                   />
                 </div>
-                {visible && all.length > 1 ? (
-                  <div className="mb-provider-windows">
+                <div className="mb-provider-windows">
+                  <PopoverPlanToggle provider={{ id: provider.id, name: displayName }} checked={override?.showPlanInPopover ?? true} onApply={apply} />
+                  {visible && all.length > 1 && <>
                     <MenubarWindowPicker
                       label={t('menuGraphic')}
                       groupLabel={t('namedMenuGlyphWindow', { name: provider.name })}
@@ -431,8 +432,8 @@ export function MenubarAppearance() {
                       disabled={disabled.number}
                       onChange={(labels) => apply({ providerNumberWindows: { [provider.id]: labels } })}
                     />
-                  </div>
-                ) : null}
+                  </>}
+                </div>
               </div>
             );
           })}

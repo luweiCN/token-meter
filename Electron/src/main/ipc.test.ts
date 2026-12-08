@@ -68,6 +68,13 @@ const mockSwiftClient = vi.hoisted(() => ({
   )
 }));
 
+const mockWindowUsage = vi.hoisted(() => ({ saveActiveTokenPlan: vi.fn() }));
+
+vi.mock('./windowUsage.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./windowUsage.js')>(),
+  saveActiveTokenPlan: mockWindowUsage.saveActiveTokenPlan,
+}));
+
 vi.mock('./database.js', () => ({
   openTokenMeterDatabase: vi.fn(() => mockDatabase.instance)
 }));
@@ -364,7 +371,8 @@ describe('Electron secure scaffold', () => {
     const patch = {
       menuBarPrimaryProviderId: 'claude-code',
       autoRefreshSeconds: 60,
-      enabledAgentKinds: ['claudeCode', 'omp']
+      enabledAgentKinds: ['claudeCode', 'omp'],
+      providerShowPlanInPopover: { codex: false }
     };
     mockSwiftClient.notifySwift.mockResolvedValue({ ok: true, result: { status: 'settingsApplied' } });
     const updateHandler = registerAndFindHandler('settings:update');
@@ -392,6 +400,29 @@ describe('Electron secure scaffold', () => {
 
     expect(mockSettingsRepository.update).toHaveBeenCalledWith(patch, 3);
     expect(mockSwiftClient.notifySwift).toHaveBeenCalledWith('settingsChanged', { version: '4' });
+  });
+
+  it('notifies Swift of a changed default Token plan without waiting for its reply', async () => {
+    mockWindowUsage.saveActiveTokenPlan.mockResolvedValueOnce(true);
+    let rejectReply: (error: Error) => void = () => {};
+    const reply = new Promise<never>((_resolve, reject) => { rejectReply = reject; });
+    mockSwiftClient.notifySwift.mockReturnValueOnce(reply);
+    const save = registerAndFindHandler('windows:saveActiveTokenPlan');
+    const plan = { id: 'daily', name: 'Daily', entries: [{ modelId: 'gpt-5', mode: 'share', quantity: 10_000 }] };
+
+    await expect(save({} as never, 'codex', plan)).resolves.toBe(true);
+    expect(mockWindowUsage.saveActiveTokenPlan).toHaveBeenCalledWith('codex', plan);
+    expect(mockSwiftClient.notifySwift).toHaveBeenCalledExactlyOnceWith('settingsChanged', { version: '3' });
+    rejectReply(new Error('Swift IPC unavailable'));
+  });
+
+  it('does not notify Swift when the default Token plan is unchanged or the save fails', async () => {
+    mockWindowUsage.saveActiveTokenPlan.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('Save failed'));
+    const save = registerAndFindHandler('windows:saveActiveTokenPlan');
+
+    await expect(save({} as never, 'codex', null)).resolves.toBe(false);
+    await expect(save({} as never, 'codex', null)).rejects.toThrow('Save failed');
+    expect(mockSwiftClient.notifySwift).not.toHaveBeenCalled();
   });
 
   it('settings:update surfaces Swift failure responses with the requested version instead of reporting applied', async () => {

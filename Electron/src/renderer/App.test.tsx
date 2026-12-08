@@ -168,7 +168,8 @@ const settingsSnapshot: SettingsSnapshot = {
       enabled: true,
       menuRank: 1,
       showInMenuBar: true,
-      showInCharts: true
+      showInCharts: true,
+      showPlanInPopover: null
     },
     {
       providerId: 'claude-code',
@@ -176,7 +177,8 @@ const settingsSnapshot: SettingsSnapshot = {
       enabled: true,
       menuRank: 2,
       showInMenuBar: true,
-      showInCharts: true
+      showInCharts: true,
+      showPlanInPopover: null
     }
   ]
 };
@@ -758,7 +760,7 @@ describe('AppShell renderer routes', () => {
 
   it('explains that reset auto-use is paused while the Codex provider is disabled', async () => {
     api.settings.get.mockResolvedValue({ ...settingsSnapshot, codexResetAutoRedeemEnabled: true,
-      providerOverrides: [{ providerId: 'codex', enabled: false }] });
+      providerOverrides: [{ providerId: 'codex', enabled: false, showPlanInPopover: null }] });
     const user = userEvent.setup();
     render(<AppShell />);
     await openProvider(user, 'Codex');

@@ -385,7 +385,6 @@
 .tm-device-content { display: grid; gap: 12px; }
 .tm-device-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .tm-device-kpis > section { display: flex; flex-direction: column; gap: 5px; align-items: start; justify-content: center; }
-.tm-device-content > .tm-section-head { margin-bottom: -8px; }
 .tm-device-list { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; }
 .tm-device-card { display: grid; gap: 9px; }
 .tm-device-title { display: flex; align-items: center; gap: 9px; }

@@ -55,6 +55,7 @@ export const analyticsMessages = {
   primaryUsage: ['主会话 Token', 'Main session tokens'],
   subagentUsage: ['子代理 Token', 'Subagent tokens'],
   subagentCount: ['子代理数', 'Subagents'],
+  sessionAction: ['操作', 'Action'],
   sessionCredits: ['积分用量', 'Credits used'],
   sessionHistory: ['会话记录', 'Session history'],
   subagentDistribution: ['子代理模型分布', 'Subagent model distribution'],

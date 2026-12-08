@@ -29,7 +29,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
     <Dialog.Portal>
       <Dialog.Overlay className="tm-scrim" />
       <Dialog.Content
-        className={['detail-dialog', wide && 'detail-dialog-wide', className].filter(Boolean).join(' ')}
+        className={['detail-dialog border-border', wide && 'detail-dialog-wide', className].filter(Boolean).join(' ')}
         {...(description ? {} : { 'aria-describedby': undefined })}
         onOpenAutoFocus={(event) => {
           event.preventDefault();

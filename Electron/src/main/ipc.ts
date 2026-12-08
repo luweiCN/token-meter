@@ -110,7 +110,15 @@ export function registerIpcHandlers() {
   ipcMain.handle('windows:preferences', async () => readWindowPreferences());
   ipcMain.handle('windows:savePreferences', async (_event, patch) => saveWindowPreferences(patch ?? {}));
   ipcMain.handle('windows:previewTokenPlans', async (_event, requests) => previewTokenPlans(requests));
-  ipcMain.handle('windows:saveActiveTokenPlan', async (_event, provider, plan) => saveActiveTokenPlan(provider, plan));
+  ipcMain.handle('windows:saveActiveTokenPlan', async (_event, provider, plan) => {
+    const changed = await saveActiveTokenPlan(provider, plan);
+    if (changed) {
+      void Promise.resolve()
+        .then(() => notifySwift('settingsChanged', { version: String(settings.get().version) }))
+        .catch(() => {});
+    }
+    return changed;
+  });
   ipcMain.handle('sessions:projects', async () => sessions.projects());
   ipcMain.handle('projects:list', async (_event, filter) => projects.list(filter));
   ipcMain.handle('projects:detail', async (_event, projectId: number, filter, members) => projects.detail(Number(projectId), filter, members));

@@ -217,6 +217,7 @@ export function AppShell() {
       quotaAlert={hasQuotaAlert}>
       {scanError && <p className="tm-state tm-warn" role="status">{i18n.t('loadFailed')}</p>}
       {route === 'dashboard' && <Overview quotas={quotas} inventory={inventory} inventoryPending={inventoryPending}
+        windowOrder={settings.menubarAppearance.windowOrder}
         onOpenQuota={() => navigate('providers')}
         onOpenSessions={() => navigate('sessions')} onOpenAnalytics={() => navigate('analysis')} />}
       {analytics && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
@@ -224,6 +225,7 @@ export function AppShell() {
       </Suspense>}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
       {route === 'providers' && <Providers quotas={quotas}
+        windowOrder={settings.menubarAppearance.windowOrder}
         loading={!quotaReport && !quotaFailed} failed={quotaFailed}
         onReload={reloadQuota} onManageProviders={openProviderSettings} />}
       {route === 'settings' && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>

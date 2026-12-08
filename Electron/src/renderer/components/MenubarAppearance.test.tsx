@@ -13,9 +13,9 @@ function snapshotWith(partial?: Partial<SettingsSnapshot['menubarAppearance']>):
     autoRefreshSeconds: 300,
     enabledAgentKinds: [],
     providerOverrides: [
-      { providerId: 'codex', enabled: true },
-      { providerId: 'claude-code', enabled: true },
-      { providerId: 'zhipu', enabled: true }
+      { providerId: 'codex', enabled: true, showPlanInPopover: null },
+      { providerId: 'claude-code', enabled: true, showPlanInPopover: null },
+      { providerId: 'zhipu', enabled: true, showPlanInPopover: null }
     ],
     quotaUsedThresholdPercent: 0,
     codexResetAutoRedeemEnabled: false,
@@ -127,6 +127,7 @@ describe('MenubarAppearance', () => {
     const snap = snapshotWith();
     snap.providerOverrides.push({
       providerId: 'antigravity',
+      showPlanInPopover: null,
       enabled: true,
       showInMenuBar: false,
       menubarGlyphWindows: ['5h'],
@@ -140,6 +141,29 @@ describe('MenubarAppearance', () => {
       glyphWindows: ['5h'],
       numberWindows: ['7d']
     }));
+  });
+
+  it('shows the default popover plan toggle and reloads the separate per-provider preference after saving', async () => {
+    let snapshot = snapshotWith();
+    const get = vi.mocked(window.tokenMeter.settings.get).mockImplementation(async () => snapshot);
+    const update = vi.mocked(window.tokenMeter.settings.update).mockImplementation(async (patch) => {
+      snapshot = {
+        ...snapshot, version: 4,
+        providerOverrides: snapshot.providerOverrides.map((provider) => ({
+          ...provider, showPlanInPopover: patch.providerShowPlanInPopover?.[provider.providerId] ?? provider.showPlanInPopover,
+        })),
+      };
+      return { requestedVersion: 4, status: 'applied' };
+    });
+    await settingsStore.load();
+    render(<MenubarAppearance />);
+    const codex = screen.getByRole('switch', { name: 'Codex 弹窗方案' });
+    expect(codex.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(codex);
+    await waitFor(() => expect(codex.getAttribute('aria-checked')).toBe('false'));
+    expect(update).toHaveBeenCalledWith({ providerShowPlanInPopover: { codex: false } }, 3);
+    expect(screen.getByRole('switch', { name: 'Claude Code 弹窗方案' }).getAttribute('aria-checked')).toBe('true');
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 

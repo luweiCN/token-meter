@@ -68,7 +68,7 @@ export function SessionList({ context, projectIds }: { context: AnalyticsScope; 
           <th>{t('sessionTitle')}</th><th>{t('agentModel')}</th>
           <th><Button variant="ghost" size="sm" aria-pressed={sort === 'tokens'} onClick={() => { setSort('tokens'); setPage(0); }}>{t('tokens')}</Button></th>
           <th><Button variant="ghost" size="sm" aria-pressed={sort === 'cost'} onClick={() => { setSort('cost'); setPage(0); }}>{t('spend')}</Button></th>
-          <th>{t('sessionDuration')}</th><th>{t('subagentCount')}</th>
+          <th>{t('sessionDuration')}</th><th>{t('subagentCount')}</th><th>{t('sessionAction')}</th>
         </tr></thead>
         <tbody>{value.items.map((session) => <tr key={session.id}>
           <td>
@@ -89,8 +89,9 @@ export function SessionList({ context, projectIds }: { context: AnalyticsScope; 
             {session.costUsdMicros || !session.costUnknownEvents ? money(session.costUsdMicros) : t('dash')}{session.costUnknownEvents ? ' †' : ''}
           </td>
           <td>{duration(session.lastEventEpochMs - session.firstEventEpochMs)}</td>
-          <td><Button variant={session.subagentCount ? 'outline' : 'ghost'} size="xs" onClick={() => setSelected(session)}>
-            {session.subagentCount ? t('subagents', { count: session.subagentCount }) : t('details')}<ChevronRight />
+          <td>{session.subagentCount ? <span className="tm-badge">{n(session.subagentCount)}</span> : t('dash')}</td>
+          <td><Button type="button" variant="ghost" size="xs" onClick={() => setSelected(session)}>
+            {t('details')}<ChevronRight aria-hidden="true" />
           </Button></td>
         </tr>)}</tbody>
       </table>

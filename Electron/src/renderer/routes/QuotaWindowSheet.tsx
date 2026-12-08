@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { TokenPlanEstimate, WindowAccount, WindowDeviceModel, WindowView } from '../api.js';
+import type { MenubarWindowOrder, TokenPlanEstimate, WindowAccount, WindowDeviceModel, WindowView } from '../api.js';
 import { QuotaTrendChart } from '../charts/QuotaTrendChart.js';
 import { Sheet } from '../components/ui/sheet.js';
 import { TabList, Tabs } from '../components/ui/tabs.js';
@@ -7,7 +7,7 @@ import { parseUtcTimestamp } from '../format.js';
 import { useI18n } from '../i18n/index.js';
 import { CreditQuota, PlanBreakdown, QuotaBalance } from './ProviderQuotaCard.js';
 import { compareQuotaRounds } from './quotaComparison.js';
-import { creditSpending, remainingPercent, windowName } from './quotaData.js';
+import { creditSpending, displayedBalances, orderedQuotaWindows, remainingPercent, windowName } from './quotaData.js';
 import { windowForecast } from './quotaForecast.js';
 import { quotaPoolId } from './tokenEstimate.js';
 
@@ -43,9 +43,9 @@ function useWindowModels(account: WindowAccount, selected: WindowView, accountCo
   return canQuery ? rows : [];
 }
 
-export function QuotaWindowSheet({ account, title, selected, estimate, accountCount, open, onSelect, onClose }: {
+export function QuotaWindowSheet({ account, title, selected, estimate, accountCount, windowOrder, open, onSelect, onClose }: {
   account: WindowAccount; title: string; selected: WindowView; estimate?: TokenPlanEstimate; accountCount: number;
-  open: boolean; onSelect: (id: string) => void; onClose: () => void;
+  windowOrder: MenubarWindowOrder; open: boolean; onSelect: (id: string) => void; onClose: () => void;
 }) {
   const i18n = useI18n();
   const compared = compareQuotaRounds(selected.basis);
@@ -62,14 +62,14 @@ export function QuotaWindowSheet({ account, title, selected, estimate, accountCo
 
   return <Sheet open={open} title={title + ' · ' + i18n.t('windowDetail')} onClose={onClose}>
     <Tabs.Root value={selected.id} onValueChange={onSelect}>
-      <TabList label={i18n.t('windowDetail')} options={account.windows.map((item) => {
+      <TabList label={i18n.t('windowDetail')} options={orderedQuotaWindows(account, windowOrder).map((item) => {
         const remaining = remainingPercent(item);
         return { value: item.id, label: windowName(account, item) +
           (remaining === undefined ? '' : ' (' + i18n.percent(remaining / 100) + ')') };
       })} />
       <Tabs.Content value={selected.id} key={selected.id} className="tm-sheet-body tm-enter">
         {spending && <CreditQuota provider={account.provider} window={selected} balance={spending} now={now} />}
-        {account.balances?.filter((balance) => balance !== spending).map((balance, index) =>
+        {displayedBalances(account).filter((balance) => balance !== spending).map((balance, index) =>
           <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
         <div className="tm-detail-metrics">
           {headline.map(([label, value, tone]) => <div className="tm-panel" key={label}>

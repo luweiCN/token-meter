@@ -1,4 +1,4 @@
-import type { WindowAccount, WindowAmount, WindowProviderPlan, WindowReport, WindowView } from '../api.js';
+import type { MenubarWindowOrder, WindowAccount, WindowAmount, WindowProviderPlan, WindowReport, WindowView } from '../api.js';
 import { parseUtcTimestamp } from '../format.js';
 import { QUOTA_PROVIDERS, quotaProviderLabel } from '../providers.js';
 import { quotaPoolId, type TokenEstimatorScope, type TokenQuotaPool } from './tokenEstimate.js';
@@ -27,6 +27,19 @@ export function hasReportableQuota(account: WindowAccount): boolean {
   return account.windows.length > 0 || (account.balances?.some(hasReportedAmount) ?? false);
 }
 
+export function displayedBalances(account: WindowAccount): WindowAmount[] {
+  const balances = account.balances ?? [];
+  const unique = new Set<string>();
+  const reported = balances.filter((balance) => {
+    if (!hasReportedAmount(balance)) return false;
+    const key = JSON.stringify([balance.label, balance.unit, balance.amount]);
+    if (unique.has(key)) return false;
+    unique.add(key);
+    return true;
+  });
+  return reported.length || account.windows.length ? reported : balances.slice(0, 1);
+}
+
 function isIdentified(account: WindowAccount): boolean {
   return Boolean(account.hash || (account.label && account.label !== '未指定'));
 }
@@ -44,6 +57,21 @@ function isWeekly(window: WindowView) {
   return /weekly|(?:^|[-_\s])7d\b|7\s*(?:days?|天|日)|每周/i.test(window.id + ' ' + window.label);
 }
 
+function isShort(window: WindowView) {
+  return /(?:^|[-_\s])5h\b|5\s*(?:hours?|小时)/i.test(window.id + ' ' + window.label);
+}
+
+function windowRank(window: WindowView, order: MenubarWindowOrder) {
+  if (isWeekly(window)) return order === 'shortFirst' ? 1 : 0;
+  if (isShort(window)) return order === 'shortFirst' ? 0 : 1;
+  return /monthly|(?:^|[-_\s])30d\b|30\s*(?:days?|天|日)|每月/i.test(window.id + ' ' + window.label) ? 2 : 3;
+}
+
+export function orderedQuotaWindows(account: WindowAccount, order: MenubarWindowOrder): WindowView[] {
+  return quotaPools(account.provider, account.windows).flatMap(({ windows }) =>
+    windows.map(({ window }) => window).sort((a, b) => windowRank(a, order) - windowRank(b, order)));
+}
+
 export function primaryQuotaWindow(account: WindowAccount, now: number): WindowView | undefined {
   const pools = quotaPools(account.provider, account.windows);
   const pool = account.provider === 'antigravity'
@@ -57,7 +85,7 @@ export function primaryQuotaWindow(account: WindowAccount, now: number): WindowV
 
 export function creditSpending(account: WindowAccount, window: WindowView, now: number): WindowAmount | undefined {
   if (remainingPercent(window) !== 0 || !windowIsCurrent(window, now) || primaryQuotaWindow(account, now)?.id !== window.id) return undefined;
-  return account.balances?.find((balance) => {
+  return displayedBalances(account).find((balance) => {
     const amount = numericAmount(balance.amount);
     return isCreditAmount(account.provider, balance) && Number.isFinite(amount) && amount > 0;
   });
@@ -68,8 +96,7 @@ export function overviewQuotaWindow(account: WindowAccount, now: number): Window
   if (!primary || account.provider === 'antigravity' || creditSpending(account, primary, now)) return primary;
   return account.windows.find((window) => {
     const remaining = remainingPercent(window);
-    return /(?:^|[-_\s])5h\b|5\s*(?:hours?|小时)/i.test(window.id + ' ' + window.label) &&
-      windowIsCurrent(window, now) && remaining !== undefined && remaining < 20;
+    return isShort(window) && windowIsCurrent(window, now) && remaining !== undefined && remaining < 20;
   }) ?? primary;
 }
 
@@ -166,7 +193,7 @@ export type ProviderQuota = ReturnType<typeof quotaProviderCard>;
 export function groupQuotas(report: WindowReport | null, overrides: Record<string, string>) {
   const providers = new Map<string, WindowAccount[]>();
   for (const account of report?.groups ?? report?.accounts ?? []) {
-    if (!hasReportableQuota(account)) continue;
+    if (!hasReportableQuota(account) && !account.balances?.length) continue;
     const accounts = providers.get(account.provider) ?? [];
     accounts.push(account);
     providers.set(account.provider, accounts);

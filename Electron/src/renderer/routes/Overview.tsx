@@ -1,7 +1,7 @@
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sessionEventState } from '../../shared/liveSession.js';
-import type { ActivityRow, OverviewPayload, SessionStateEvent, SubagentRow } from '../api.js';
+import type { ActivityRow, MenubarWindowOrder, OverviewPayload, SessionStateEvent, SubagentRow } from '../api.js';
 import { UsageStack } from '../charts/UsageStack.js';
 import { AnimatedMetric } from '../components/AnimatedMetric.js';
 import { Button } from '../components/ui/button.js';
@@ -24,8 +24,8 @@ function patchSession(payload: OverviewPayload, event: SessionStateEvent): Overv
   return { ...payload, sessionRail: rail.map((row, at) => at === index ? { ...row, state } : row) };
 }
 
-export function Overview({ inventory, inventoryPending = false, quotas, onOpenQuota, onOpenSessions, onOpenAnalytics, intervalMs = 60_000 }: {
-  inventory?: DeviceInventory; inventoryPending?: boolean; quotas: ProviderQuota[];
+export function Overview({ inventory, inventoryPending = false, quotas, windowOrder = 'longFirst', onOpenQuota, onOpenSessions, onOpenAnalytics, intervalMs = 60_000 }: {
+  inventory?: DeviceInventory; inventoryPending?: boolean; quotas: ProviderQuota[]; windowOrder?: MenubarWindowOrder;
   onOpenQuota: () => void; onOpenSessions: () => void; onOpenAnalytics: () => void; intervalMs?: number;
 }) {
   const i18n = useI18n();
@@ -156,7 +156,7 @@ export function Overview({ inventory, inventoryPending = false, quotas, onOpenQu
         </div> : <p className="tm-panel tm-muted">{i18n.t('noQuotas')}</p>}
         {selection && currentWindow && <QuotaWindowSheet account={selection.account}
           accountCount={selection.quota.primary.length + selection.quota.other.length}
-          title={quotaTitle(selection.quota, selection.account)} selected={currentWindow} estimate={currentWindow.modelPlan}
+          title={quotaTitle(selection.quota, selection.account)} selected={currentWindow} estimate={currentWindow.modelPlan} windowOrder={windowOrder}
           open onSelect={(id) => setSelectedWindow(quotaSelection(selection.account, id))} onClose={() => setSelectedWindow(undefined)} />}
       </section>
       {data && <LiveStrip sessions={data.sessionRail ?? []} todayCount={ready?.kpis.todaySessions}

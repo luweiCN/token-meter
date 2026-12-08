@@ -176,6 +176,7 @@
 
 .mb-window-picker { display: inline-flex; align-items: center; gap: 7px; }
 .mb-window-label { color: var(--fg-secondary); }
+.mb-popover-plan { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--fg-secondary); }
 
 .qp-layout {
   display: grid;

@@ -30,7 +30,7 @@ body { margin: 0; }
   transform: translate(-50%, -50%);
   width: min(540px, calc(100vw - 48px));
   max-height: calc(100vh - 56px);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow);
@@ -254,10 +254,10 @@ body { margin: 0; }
 .toast--error{background:var(--tint-danger);color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,var(--border))}
 @keyframes toast-in{from{opacity:0;transform:translateX(-50%) translateY(-6px)}}
 
-.tip.quota-basis-reading { pointer-events: none; padding: 8px; border: 1px solid var(--border-strong); background: var(--surface-popover); border-radius: 7px; box-shadow: var(--shadow-popover); font-size: 11px; }
+.tip.quota-basis-reading { pointer-events: none; padding: 8px; border: 1px solid var(--border); background: var(--surface-popover); border-radius: 7px; box-shadow: var(--shadow-popover); font-size: 11px; }
 .quota-basis-reading .row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .quota-basis-reading .row i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
-.tm-pair-dialog { position: fixed; z-index: 72; left: 50%; top: 50%; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; transform: translate(-50%, -50%); display: grid; gap: 12px; padding: 16px; color: var(--fg); background: var(--surface); border-radius: 12px; border: 1px solid var(--border-strong); box-shadow: var(--shadow-popover); font-size: 12px; }
+.tm-pair-dialog { position: fixed; z-index: 72; left: 50%; top: 50%; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; transform: translate(-50%, -50%); display: grid; gap: 12px; padding: 16px; color: var(--fg); background: var(--surface); border-radius: 12px; border: 1px solid var(--border); box-shadow: var(--shadow-popover); font-size: 12px; }
 .pair-head { display: flex; align-items: center; justify-content: space-between; }
 .pair-head h2 { font-size: 16px; font-weight: 650; }
 .pair-form, .pair-field, .pair-verify, .pair-invite, .pair-trust { display: grid; gap: 8px; }

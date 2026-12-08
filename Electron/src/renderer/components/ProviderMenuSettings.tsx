@@ -39,6 +39,9 @@ export function ProviderMenuSettings({ provider, onApply }: {
           onCheckedChange={() => onApply({ providerMenubarVisible: { [provider.id]: !visible } })}
         />
       </div>
+      <div className="detail-row">
+        <PopoverPlanToggle provider={provider} checked={override?.showPlanInPopover ?? true} onApply={onApply} />
+      </div>
       {visible && all.length > 1 ? (
         <>
           <WindowChoices title={t('menuGlyphWindow')} windows={all} selected={glyph} disabled={disabled.glyph}
@@ -49,6 +52,19 @@ export function ProviderMenuSettings({ provider, onApply }: {
       ) : null}
     </section>
   );
+}
+
+export function PopoverPlanToggle({ provider, checked, onApply }: {
+  provider: { id: string; name: string };
+  checked: boolean;
+  onApply: (patch: SettingsPatch) => void;
+}) {
+  const { t } = useI18n();
+  return <label className="mb-popover-plan">
+    <span>{t('menuPopoverPlan')}</span>
+    <Switch checked={checked} aria-label={t('namedMenuPopoverPlan', { name: provider.name })}
+      onCheckedChange={(show) => onApply({ providerShowPlanInPopover: { [provider.id]: show } })} />
+  </label>;
 }
 
 function WindowChoices({ title, windows, selected, disabled, onChange }: {

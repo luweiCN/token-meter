@@ -37,3 +37,45 @@ it('shows period totals, direct contact, stale sources and contribution without 
   fireEvent.mouseDown(screen.getByRole('tab', { name: 'All time' }), { button: 0 });
   await waitFor(() => expect(query).toHaveBeenLastCalledWith('', ''));
 });
+
+it('separates viewers from usage devices while keeping contributors and two-way peers in the usage tab', async () => {
+  const now = Math.floor(Date.now() / 1_000);
+  const report: DeviceReport = {
+    tokens: 35_000, unknownTokens: 0, costMicros: 1_000, unknownCost: 0, agents: [], quotas: [],
+    devices: [
+      { id: 'mac', name: 'Mac', local: true, os: 'darwin', tokens: 30_000, unknownTokens: 0, observed: now },
+      { id: 'phone', name: 'iPhone', local: false, os: 'ios', tokens: 0, unknownTokens: 0, observed: now },
+      { id: 'viewer-with-usage', name: 'Workstation', local: false, os: 'linux', tokens: 5_000, unknownTokens: 0, observed: now },
+      { id: 'viewer-with-events', name: 'Laptop', local: false, os: 'linux', tokens: 0, unknownTokens: 0, events: 2, observed: now },
+    ],
+  };
+  const peers = [
+    { id: 'phone', name: 'iPhone', role: 'viewer', lastSync: now - 70 },
+    { id: 'tablet', name: 'iPad', role: 'viewer' },
+    { id: 'lab', name: 'Lab', role: 'peer' },
+    { id: 'viewer-with-usage', name: 'Workstation', role: 'viewer' },
+    { id: 'viewer-with-events', name: 'Laptop', role: 'viewer' },
+  ];
+  vi.stubGlobal('tokenMeter', {
+    devices: { query: async () => report },
+    pairing: { list: async () => peers, onUpdate: () => () => {} },
+  });
+  render(<Devices />);
+  expect(await screen.findByText('3 usage devices · 2 read-only devices')).toBeTruthy();
+  const usageTab = screen.getByRole('tab', { name: 'Usage devices (4)' });
+  expect(usageTab.getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('heading', { name: 'Lab' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Workstation' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Laptop' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'iPhone' })).toBeNull();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Read-only devices (2)' }), { button: 0 });
+  const panel = within(screen.getByRole('tabpanel', { name: 'Read-only devices (2)' }));
+  expect(panel.getByRole('heading', { name: 'iPad' })).toBeTruthy();
+  expect(panel.getByText('iOS')).toBeTruthy();
+  expect(panel.queryByText('Usage contribution')).toBeNull();
+  expect(panel.queryByText('Spend')).toBeNull();
+  const phone = within(panel.getByRole('heading', { name: 'iPhone' }).closest('li')!);
+  expect(phone.getByRole('time').getAttribute('datetime')).toBe(new Date((now - 70) * 1_000).toISOString());
+  fireEvent.click(phone.getByRole('button', { name: 'Manage pairing' }));
+  expect(await within(screen.getByRole('dialog')).findByText('iPhone')).toBeTruthy();
+});
