@@ -178,13 +178,11 @@ enum MenuBarNumberFormat {
     }
 
     /// 金额显示：美元直接用存储值，人民币按当前汇率换算。两位小数。
-    static func money(_ micros: Int64, currency: DisplayCurrency, usdToCny: Double) -> String {
-        switch currency {
-        case .usd:
-            return String(format: "$%.2f", Double(micros) / 1_000_000)
-        case .cny:
-            return String(format: "¥%.2f", Double(micros) / 1_000_000 * usdToCny)
-        }
+    static func money(_ micros: Int64, currency: DisplayCurrency, usdToCny: Double, compact: Bool = false) -> String {
+        let dollars = Double(micros) / 1_000_000
+        let symbol = currency == .usd ? "$" : "¥"
+        let amount = String(format: "%.2f", currency == .usd ? dollars : dollars * usdToCny)
+        return symbol + (compact && amount.hasSuffix(".00") ? String(amount.dropLast(3)) : amount)
     }
 }
 
@@ -316,6 +314,9 @@ struct PopoverView: View {
                                         strings: strings,
                                         isExpanded: resolvedExpandedProviderId == snapshot.providerId,
                                         isRefreshing: store.isRefreshingQuota(for: snapshot.providerId),
+                                        estimate: store.quotaEstimate(for: snapshot),
+                                        displayCurrency: store.displayCurrency,
+                                        usdToCny: store.exchangeRate.usdToCny,
                                         onToggleExpanded: {
                                             expandedProviderId = resolvedExpandedProviderId == snapshot.providerId
                                                 ? "" : snapshot.providerId
@@ -1177,9 +1178,12 @@ private struct DailyUsageGrid: View {
         GridRow {
             name().frame(maxWidth: .infinity, alignment: .leading)
             Text(verbatim: metrics.tokenAmount.dailyText).help(metrics.tokenAmount.detail(strings: strings))
+                .foregroundStyle(metrics.tokenAmount.isUnreported ? theme.muted : theme.accentText)
             Text(verbatim: metrics.formattedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings))
+                .foregroundStyle(metrics.unknownCost > 0 && metrics.costMicros == 0 ? theme.muted : theme.cost)
                 .help(metrics.unknownCost > 0 ? strings("部分用量未能计价", "Some usage could not be priced") : strings(.cost))
             Text(verbatim: metrics.cacheUsage.percentText(strings: strings)).help(metrics.cacheUsage.detail(strings: strings))
+                .foregroundStyle(metrics.cacheUsage.hitRate == nil ? theme.muted : theme.okText)
         }
         .lineLimit(1)
         .font(.system(size: 11, design: .monospaced)).monospacedDigit()
@@ -1195,7 +1199,7 @@ private struct DailyUsageGrid: View {
                 Group {
                     if !isTotal {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(theme.muted)
+                            .fill(theme.accent.opacity(0.5))
                             .frame(width: 7, height: 7)
                     }
                 }
@@ -1208,12 +1212,14 @@ private struct DailyUsageGrid: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(name)
             Text(verbatim: amount.dailyText)
+                .foregroundStyle(amount.isUnreported ? theme.muted : theme.accentText)
                 .rollingNumber(value: amount.tokens)
                 .help(amount.detail(strings: strings))
             Text(usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings))
-                .foregroundStyle(theme.fg2)
+                .foregroundStyle(usage.unknownCost > 0 && usage.costMicros == 0 ? theme.muted : theme.cost)
                 .rollingNumber(value: usage.costMicros)
             Text(verbatim: cache.percentText(strings: strings))
+                .foregroundStyle(cache.hitRate == nil ? theme.muted : theme.okText)
                 .help(cache.detail(strings: strings))
                 .accessibilityLabel(Text(verbatim: cache.detail(strings: strings)))
         }
@@ -1670,6 +1676,9 @@ private struct QuotaGroupView: View {
     /// 展开态由列表层受控（手风琴：至多一家展开），不再各组自持。
     let isExpanded: Bool
     let isRefreshing: Bool
+    let estimate: PopoverQuotaEstimate?
+    let displayCurrency: DisplayCurrency
+    let usdToCny: Double
     let onToggleExpanded: () -> Void
     let onRetry: () -> Void
     @Environment(\.mbTheme) private var theme
@@ -1680,12 +1689,18 @@ private struct QuotaGroupView: View {
         strings: MenuBarStrings,
         isExpanded: Bool,
         isRefreshing: Bool = false,
+        estimate: PopoverQuotaEstimate?,
+        displayCurrency: DisplayCurrency,
+        usdToCny: Double,
         onToggleExpanded: @escaping () -> Void,
         onRetry: @escaping () -> Void
     ) {
         self.snapshot = snapshot
         self.isExpanded = isExpanded
         self.isRefreshing = isRefreshing
+        self.estimate = estimate
+        self.displayCurrency = displayCurrency
+        self.usdToCny = usdToCny
         self.onToggleExpanded = onToggleExpanded
         self.onRetry = onRetry
         self.model = QuotaDisplayModel(snapshot: snapshot, strings: strings)
@@ -1697,6 +1712,12 @@ private struct QuotaGroupView: View {
                 .contextMenu {
                     Button(strings("刷新额度", "Refresh quota"), action: onRetry).disabled(isRefreshing)
                 }
+
+            if let estimate {
+                QuotaEstimateStrip(estimate: estimate, displayCurrency: displayCurrency, usdToCny: usdToCny)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 9)
+            }
 
             if isExpanded && model.hasDetails {
                 VStack(alignment: .leading, spacing: 0) {
@@ -1918,6 +1939,82 @@ private struct PopoverToolTip: NSViewRepresentable {
 }
 
 /// 稿 .gwarn：警告三角。
+private struct QuotaEstimateStrip: View {
+    @Environment(\.mbTheme) private var theme
+    @Environment(\.menuBarStrings) private var strings
+    let estimate: PopoverQuotaEstimate
+    let displayCurrency: DisplayCurrency
+    let usdToCny: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let comparison = estimate.comparison {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        amounts.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        comparisonBadge(comparison)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        amounts
+                        comparisonBadge(comparison)
+                    }
+                }
+            } else {
+                amounts
+            }
+            if !estimate.models.isEmpty {
+                let models = estimate.models.map { "\($0.label) \(MenuBarNumberFormat.tokens($0.tokens))" }
+                    .joined(separator: " · ")
+                Label(models, systemImage: "star.fill")
+                    .foregroundStyle(theme.accentText)
+                    .lineLimit(1)
+                    .help(estimate.planName.map { "\($0) · \(models)" } ?? models)
+            }
+        }
+        .font(.system(size: 10, weight: .medium))
+        .monospacedDigit()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(theme.surface2, in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var amounts: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: estimate.windowLabel).foregroundStyle(theme.muted)
+            if let tokens = estimate.tokens {
+                Text(verbatim: "\(strings(.quotaEstimate)) \(MenuBarNumberFormat.tokens(tokens))")
+                    .foregroundStyle(theme.accentText)
+            }
+            if let cost = estimate.availableCostMicros {
+                Text(verbatim: estimate.tokens == nil ? "\(strings(.quotaEstimate)) \(money(cost))" : money(cost))
+                    .foregroundStyle(theme.cost)
+            }
+            if let full = estimate.fullCostMicros {
+                Text(verbatim: "\(strings(.fullWindow)) \(money(full))")
+                    .foregroundStyle(theme.cost)
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private func money(_ value: Int64) -> String {
+        "≈" + MenuBarNumberFormat.money(value, currency: displayCurrency, usdToCny: usdToCny, compact: true)
+    }
+
+    private func comparisonBadge(_ comparison: PopoverQuotaComparison) -> some View {
+        let colors = theme.quotaColors(comparison.isShrink ? .warning : .ok)
+        return Text(verbatim: strings.quotaComparison(comparison))
+            .foregroundStyle(colors.text)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(colors.tint, in: Capsule())
+            .fixedSize()
+    }
+}
+
 private struct WarnTriangle: View {
     @Environment(\.mbTheme) private var theme
 

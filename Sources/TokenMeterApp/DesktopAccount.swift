@@ -6,6 +6,9 @@ struct DesktopAccountFeed {
     let home: URL
     var executable = TokenMeterPaths.cliExecutableURL
     private var directory: URL { TokenMeterPaths.baseDirectory(homeDirectory: home) }
+    private var stateArguments: [String] {
+        ["--home", home.path, "--state", directory.appendingPathComponent("node").path]
+    }
 
     var snapshotURL: URL { TokenMeterPaths.accountSnapshotsURL(homeDirectory: home) }
 
@@ -18,8 +21,7 @@ struct DesktopAccountFeed {
     func refresh(_ providerID: String?) async throws {
         guard let executable else { throw AccountRefreshProcess.Failure.unavailable }
         let task = AccountRefreshProcess()
-        let arguments = ["--home", home.path,
-                         "--state", directory.appendingPathComponent("node").path, "quota-refresh"] + [providerID].compactMap { $0 }
+        let arguments = stateArguments + ["quota-refresh"] + [providerID].compactMap { $0 }
         do {
             try await withTaskCancellationHandler {
                 try await task.run(executable: executable, arguments: arguments)
@@ -31,15 +33,52 @@ struct DesktopAccountFeed {
             throw error
         }
     }
+
+    func readQuotaReport(timeout: TimeInterval = 12) async throws -> PopoverQuotaReport {
+        guard let executable else { throw AccountRefreshProcess.Failure.unavailable }
+        let arguments = stateArguments + ["_quota-report"]
+        return try await withThrowingTaskGroup(of: PopoverQuotaReport.self) { group in
+            group.addTask {
+                // A report can exceed a pipe buffer. Keep stdout private and drain it after exit.
+                let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                guard FileManager.default.createFile(
+                    atPath: output.path, contents: nil, attributes: [.posixPermissions: 0o600]
+                ) else { throw AccountRefreshProcess.Failure.unavailable }
+                defer { try? FileManager.default.removeItem(at: output) }
+                let handle = try FileHandle(forWritingTo: output)
+                defer { try? handle.close() }
+                let task = AccountRefreshProcess()
+                try await withTaskCancellationHandler {
+                    try await task.run(executable: executable, arguments: arguments, output: handle)
+                } onCancel: {
+                    task.cancel(force: true)
+                }
+                let report = try JSONDecoder().decode(PopoverQuotaReport.self, from: Data(contentsOf: output))
+                guard report.groups != nil || report.accounts != nil else {
+                    throw AccountRefreshProcess.Failure.invalidReport
+                }
+                return report
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                throw AccountRefreshProcess.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let report = try await group.next() else { throw CancellationError() }
+            return report
+        }
+    }
 }
 
 private final class AccountRefreshProcess: @unchecked Sendable {
     enum Failure: LocalizedError {
-        case unavailable, refreshFailed
+        case unavailable, refreshFailed, timedOut, invalidReport
         var errorDescription: String? {
             switch self {
             case .unavailable: return "无法启动 TokenMeter 命令行程序，请检查应用安装。"
             case .refreshFailed: return "TokenMeter 命令行未能完成额度刷新。"
+            case .timedOut: return "TokenMeter 额度估算查询超时。"
+            case .invalidReport: return "TokenMeter 额度估算数据不可用。"
             }
         }
     }
@@ -48,7 +87,7 @@ private final class AccountRefreshProcess: @unchecked Sendable {
     private let child = Process()
     private var cancelled = false
 
-    func run(executable: URL, arguments: [String]) async throws {
+    func run(executable: URL, arguments: [String], output: FileHandle = .nullDevice) async throws {
         try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .utility).async {
                 self.lock.lock()
@@ -58,7 +97,7 @@ private final class AccountRefreshProcess: @unchecked Sendable {
                 child.executableURL = executable
                 child.arguments = arguments
                 child.standardInput = FileHandle.nullDevice
-                child.standardOutput = FileHandle.nullDevice
+                child.standardOutput = output
                 child.standardError = FileHandle.nullDevice
                 child.terminationHandler = { process in
                     if process.terminationReason == .exit, process.terminationStatus == 0 {
@@ -76,26 +115,48 @@ private final class AccountRefreshProcess: @unchecked Sendable {
         try Task.checkCancellation()
     }
 
-    func cancel() {
+    func cancel(force: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
         cancelled = true
-        if child.isRunning { child.terminate() }
+        guard child.isRunning else { return }
+        if force {
+            Darwin.kill(child.processIdentifier, SIGKILL)
+        } else {
+            child.terminate()
+        }
     }
 }
 
 /// The CLI atomically replaces the file. Watching its parent also follows replacements.
 @MainActor
 final class SnapshotWatcher {
+    private struct FileRevision: Equatable {
+        let inode: NSNumber?
+        let modified: Date?
+        let size: NSNumber?
+
+        init?(file: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path) else { return nil }
+            inode = attributes[.systemFileNumber] as? NSNumber
+            modified = attributes[.modificationDate] as? Date
+            size = attributes[.size] as? NSNumber
+        }
+    }
+
+    private let file: URL
     private let directory: URL
     private let onChange: @MainActor () -> Void
+    private var fileRevision: FileRevision?
     private var watchedDirectory: URL?
     private var source: DispatchSourceFileSystemObject?
     private var pending: Task<Void, Never>?
 
     init(file: URL, onChange: @escaping @MainActor () -> Void) {
+        self.file = file
         directory = file.deletingLastPathComponent().standardizedFileURL
         self.onChange = onChange
+        fileRevision = FileRevision(file: file)
         watchExistingDirectory()
     }
 
@@ -129,7 +190,11 @@ final class SnapshotWatcher {
                 self.pending?.cancel()
                 self.pending = Task { @MainActor [weak self] in
                     do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-                    self?.onChange()
+                    guard let self else { return }
+                    let revision = FileRevision(file: self.file)
+                    guard self.fileRevision != revision else { return }
+                    self.fileRevision = revision
+                    self.onChange()
                 }
             }
         }

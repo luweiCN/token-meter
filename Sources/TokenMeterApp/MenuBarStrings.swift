@@ -4,7 +4,7 @@ import TokenMeterCore
 struct MenuBarStrings: Equatable {
     enum Key: String, CaseIterable {
         case cost, sessions, cacheHit, noData, models, devices, openApp, retry, unknown
-        case remaining, used, total
+        case remaining, used, total, quotaEstimate, fullWindow
 
         var text: (chinese: String, english: String) {
             switch self {
@@ -20,6 +20,8 @@ struct MenuBarStrings: Equatable {
             case .remaining: return ("剩余", "Remaining")
             case .used: return ("已用", "Used")
             case .total: return ("总额", "Total")
+            case .quotaEstimate: return ("预计", "Est.")
+            case .fullWindow: return ("整窗", "Full")
             }
         }
     }
@@ -52,6 +54,17 @@ struct MenuBarStrings: Equatable {
 
     func sessions(_ count: Int) -> String {
         self("\(count) 个会话", "\(count) \(count == 1 ? "session" : "sessions")")
+    }
+
+    func quotaComparison(_ comparison: PopoverQuotaComparison) -> String {
+        let delta = (comparison.deltaPercent / 100).formatted(
+            .percent.locale(locale).precision(.fractionLength(0...1)).sign(strategy: .always(includingZero: false))
+        )
+        if comparison.isShrink {
+            let rounds = comparison.referenceRounds
+            return self("较近\(rounds)轮 \(delta)", "\(delta) vs \(rounds)-round avg.")
+        }
+        return self("稳定 \(delta)", "Stable \(delta)")
     }
 
     // 快照的稳定额度标签之外，保留提供商和用户输入的原文。

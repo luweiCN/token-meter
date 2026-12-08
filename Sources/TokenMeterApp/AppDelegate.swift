@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.store = store
         self.statusBarController = StatusBarController(store: store, mainInterfaceLauncher: mainInterface)
         accountWatcher = SnapshotWatcher(file: store.accountFeed.snapshotURL) { [weak store] in
-            Task { @MainActor in await store?.reloadAccountSnapshots() }
+            Task { @MainActor in await store?.reloadAccountSnapshots(fromFileChange: true) }
         }
         usageWatcher = SnapshotWatcher(file: DesktopNode.summaryURL(in: DesktopNode.directory)) { [weak store] in
             Task { @MainActor in await store?.reloadDailyNodeSummary() }
@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let ipcServer = self.ipcServer else { return }
             await store.reloadAccountSnapshots()
             guard !Task.isCancelled else { return }
+            store.refreshQuotaReport()
             await store.reloadTodaySummary()
             guard !Task.isCancelled else { return }
             self.statusBarController?.preparePopover()

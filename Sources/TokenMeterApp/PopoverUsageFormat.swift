@@ -20,7 +20,7 @@ struct PopoverTokenAmount {
     let tokens: Int64
     var unreportedEvents: Int64 = 0
 
-    private var isUnreported: Bool { unreportedEvents > 0 && tokens == 0 }
+    var isUnreported: Bool { unreportedEvents > 0 && tokens == 0 }
 
     var aggregateText: String { isUnreported ? "—" : UsageFormatter.compactTokensAggregated(tokens) }
     var dailyText: String { isUnreported ? "—" : UsageFormatter.compactTokens(tokens) }

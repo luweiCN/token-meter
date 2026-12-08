@@ -28,6 +28,11 @@ final class ProviderStore: ObservableObject {
     @Published private(set) var providerSnapshots: [ProviderUsageSnapshot] = []
     @Published private(set) var notificationAuthorizationState: UsageNotificationAuthorizationState = .unknown
     @Published private(set) var settingsSnapshot: SettingsSnapshot?
+    @Published private var quotaReport: PopoverQuotaReport?
+    private var quotaReportTask: Task<Void, Never>?
+    private var quotaReportNeedsRefresh = false
+    private var lastQuotaReportAttempt: Date?
+    private var lastQuotaReportLoadedAt: Date?
     @Published private var localIndexMessage: LocalIndexMessage = .waiting
 
     @Published private(set) var dailyNodeSummary: NodeDailySummary?
@@ -256,13 +261,15 @@ final class ProviderStore: ObservableObject {
         }
     }
 
-    func reloadAccountSnapshots() async {
+    func reloadAccountSnapshots(fromFileChange: Bool = false) async {
         readGeneration += 1
         let generation = readGeneration
         let file = accountFeed.snapshotURL
-        guard let current = await Task.detached(priority: .utility, operation: {
+        let current = await Task.detached(priority: .utility, operation: {
             try? ProviderSnapshotDiskCache.read(from: file)
-        }).value, generation == readGeneration, current != providerSnapshots else { return }
+        }).value
+        if fromFileChange { refreshQuotaReport(force: true) }
+        guard let current, generation == readGeneration, current != providerSnapshots else { return }
 
         let events = UsageNotificationEventDetector.events(previous: providerSnapshots,
             current: current.filter { isProviderEnabled($0.providerId) },
@@ -273,6 +280,40 @@ final class ProviderStore: ObservableObject {
         }
         providerSnapshots = current
         if !events.isEmpty { notificationCenter?.deliver(events, strings: menuBarStrings) }
+        if !fromFileChange { refreshQuotaReport(force: true) }
+    }
+
+    func quotaEstimate(for snapshot: ProviderUsageSnapshot) -> PopoverQuotaEstimate? {
+        quotaReport?.estimate(for: snapshot, settings: settingsSnapshot)
+    }
+
+    func refreshQuotaReport(force: Bool = false) {
+        guard accountFeed.executable != nil else { return }
+        if quotaReportTask != nil {
+            if force { quotaReportNeedsRefresh = true }
+            return
+        }
+        let now = Date()
+        if !force {
+            // After a failure keep the last report and limit consecutive retries.
+            if let loaded = lastQuotaReportLoadedAt, now.timeIntervalSince(loaded) < 60 { return }
+            if let attempted = lastQuotaReportAttempt, now.timeIntervalSince(attempted) < 15 { return }
+        }
+        lastQuotaReportAttempt = now
+        let feed = accountFeed
+        quotaReportTask = Task(priority: .utility) { [weak self] in
+            let report = try? await feed.readQuotaReport()
+            guard let self else { return }
+            if let report {
+                self.quotaReport = report
+                self.lastQuotaReportLoadedAt = Date()
+            }
+            self.quotaReportTask = nil
+            if self.quotaReportNeedsRefresh {
+                self.quotaReportNeedsRefresh = false
+                self.refreshQuotaReport(force: true)
+            }
+        }
     }
 
     func retryQuota(for providerID: String) async {
@@ -331,6 +372,7 @@ final class ProviderStore: ObservableObject {
         if let providerID = pendingRefresh?.providerID, !isProviderEnabled(providerID) {
             pendingRefresh?.task.cancel()
         }
+        refreshQuotaReport(force: true)
     }
 
     func codexResetAutomationMessage() async -> String {

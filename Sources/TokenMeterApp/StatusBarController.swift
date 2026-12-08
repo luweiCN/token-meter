@@ -500,6 +500,7 @@ final class StatusBarController: NSObject {
         if popover.isShown {
             closePopover()
         } else {
+            store.refreshQuotaReport()
             updatePopoverContent(relativeTo: button)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             Task { [weak store] in await store?.reloadDailyNodeSummary() }

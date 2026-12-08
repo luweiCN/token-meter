@@ -3,6 +3,43 @@ import Foundation
 @testable import TokenMeterCore
 
 final class SettingsStoreTests: XCTestCase {
+    func testShowPlanInPopoverMigratesOldOverridesAndRoundTrips() throws {
+        let database = try SQLiteDatabase(path: ":memory:")
+        try database.execute("""
+            CREATE TABLE provider_config_overrides (
+              provider_id TEXT PRIMARY KEY, enabled INTEGER, display_name TEXT, menu_rank INTEGER,
+              show_in_menu_bar INTEGER, show_in_charts INTEGER,
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO provider_config_overrides(provider_id, display_name) VALUES ('codex', 'My Codex');
+            """)
+        try TokenMeterDatabaseMigrator.migrate(database)
+        let store = SettingsStore(database: database)
+        let legacy = try XCTUnwrap(store.snapshot().providerOverrides.first)
+        XCTAssertTrue(legacy.showPlanInPopover ?? true)
+        XCTAssertEqual(legacy.displayName, "My Codex")
+        let legacyJSON = try JSONDecoder().decode(ProviderConfigOverride.self, from: Data(#"{"providerId":"codex"}"#.utf8))
+        XCTAssertNil(legacyJSON.showPlanInPopover)
+
+        let values: [Bool?] = [false, true, nil]
+        for (index, value) in values.enumerated() {
+            try store.setShowPlanInPopover(value, for: "codex")
+            try TokenMeterDatabaseMigrator.migrate(database)
+            let snapshot = try store.snapshot()
+            XCTAssertEqual(snapshot.version, index + 1)
+            let override = try XCTUnwrap(snapshot.providerOverrides.first)
+            XCTAssertEqual(override.displayName, legacy.displayName)
+            XCTAssertEqual(override.showPlanInPopover, value)
+            let data = try JSONEncoder().encode(override)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(json["showPlanInPopover"] as? Bool, value)
+            XCTAssertEqual(try JSONDecoder().decode(ProviderConfigOverride.self, from: data), override)
+            XCTAssertEqual(try database.query("SELECT show_plan_in_popover FROM provider_config_overrides")
+                .first?.int("show_plan_in_popover"), value.map { $0 ? 1 : 0 })
+        }
+        XCTAssertThrowsError(try database.execute("UPDATE provider_config_overrides SET show_plan_in_popover = 2"))
+    }
+
     func testAppLanguageMigrationDefaultsAndRoundTrip() throws {
         let database = try SQLiteDatabase(path: ":memory:")
         try database.execute("CREATE TABLE app_settings (id INTEGER PRIMARY KEY); INSERT INTO app_settings VALUES (1)")

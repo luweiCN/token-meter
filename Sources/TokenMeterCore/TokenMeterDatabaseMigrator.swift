@@ -26,7 +26,14 @@ public enum TokenMeterDatabaseMigrator {
         try recoverInterruptedScanRootsSwap(database)
         try database.execute(TokenMeterDatabaseSchema.configTables)
         // 配置表不参与版本重建，新增列走幂等 additive 迁移（必须每次跑，不受版本短路影响）。
-        try ensureConfigColumns(database)
+        try database.execute("BEGIN IMMEDIATE")
+        do {
+            try ensureConfigColumns(database)
+            try database.execute("COMMIT")
+        } catch {
+            try? database.execute("ROLLBACK")
+            throw error
+        }
         try ensureScanRootsKind(database)
         try ensureNewAgentDefaults(database)
 
@@ -122,6 +129,11 @@ public enum TokenMeterDatabaseMigrator {
         if !columns.contains("menubar_number_windows") {
             try database.execute(
                 "ALTER TABLE provider_config_overrides ADD COLUMN menubar_number_windows TEXT"
+            )
+        }
+        if !columns.contains("show_plan_in_popover") {
+            try database.execute(
+                "ALTER TABLE provider_config_overrides ADD COLUMN show_plan_in_popover INTEGER CHECK (show_plan_in_popover IN (0,1))"
             )
         }
         let scanRootColumns = try database.query("PRAGMA table_info(scan_roots)")

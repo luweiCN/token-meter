@@ -20,6 +20,8 @@ public struct ProviderConfigOverride: Codable, Equatable {
     /// 独立列存储（menubar_glyph_windows），避免旧列 CHECK 约束限制。
     public let menuBarGlyphWindows: [String]?
     public let menuBarNumberWindows: [String]?
+    /// nil follows the default and shows estimates in the popover.
+    public let showPlanInPopover: Bool?
 
     public init(
         providerId: String,
@@ -31,7 +33,8 @@ public struct ProviderConfigOverride: Codable, Equatable {
         menuBarGlyphWindow: MenuBarWindowChoice? = nil,
         menuBarNumberWindow: MenuBarWindowChoice? = nil,
         menuBarGlyphWindows: [String]? = nil,
-        menuBarNumberWindows: [String]? = nil
+        menuBarNumberWindows: [String]? = nil,
+        showPlanInPopover: Bool? = nil
     ) {
         self.providerId = providerId
         self.enabled = enabled
@@ -43,6 +46,7 @@ public struct ProviderConfigOverride: Codable, Equatable {
         self.menuBarNumberWindow = menuBarNumberWindow
         self.menuBarGlyphWindows = menuBarGlyphWindows
         self.menuBarNumberWindows = menuBarNumberWindows
+        self.showPlanInPopover = showPlanInPopover
     }
 }
 

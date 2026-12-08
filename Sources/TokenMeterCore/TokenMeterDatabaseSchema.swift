@@ -140,6 +140,7 @@ public enum TokenMeterDatabaseSchema {
       menubar_number_window TEXT CHECK (menubar_number_window IN ('short','long','both')),
       menubar_glyph_windows TEXT,
       menubar_number_windows TEXT,
+      show_plan_in_popover INTEGER CHECK (show_plan_in_popover IN (0,1)),
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
