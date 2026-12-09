@@ -31,7 +31,7 @@ final class PopoverQuotaReportTests: XCTestCase {
         ))
     }
 
-    func testFourRoundComparisonMatchesDesktopFilteringAndThreshold() throws {
+    func testAlignedFourRoundComparisonMatchesDesktopFilteringAndThreshold() throws {
         let expected: [(segment: Double, delta: Double, shrink: Bool)] = [
             (86, -14, true), (90, -10, true), (91, -9, false), (102, 2, false)
         ]
@@ -48,6 +48,56 @@ final class PopoverQuotaReportTests: XCTestCase {
         let zero = #"{"samples":[{"from":0,"to":5,"costMicros":0},{"from":5,"to":10,"costMicros":0}]}"#
         let noBaseline = try report(previous: zero, earlier: [zero, zero, zero])
         XCTAssertNil(noBaseline.estimate(for: snapshot(), settings: nil)?.comparison)
+    }
+
+    func testShiftedQuotaRoundsWeightPartialOverlapsAndClassifyTheDelta() throws {
+        let previous = cycle(start: 0.41746, costs: [80, 110, 120])
+        let earlier = cycle(start: 1.25, costs: [70, 100, 150])
+        // Each historical round overlaps a different length (14.58254 and 13.75).
+        // The overlap drops the earliest part of current and the latest part of each reference.
+        let cases: [(multiplier: Double, delta: Double, shrink: Bool, stable: Bool)] = [
+            (0.85, -12.4104762854, true, false),
+            (1, 3.0464984878, false, true),
+            (1.2, 23.6557981853, false, false)
+        ]
+        for scenario in cases {
+            let current = cycle(start: 0, costs: [60, 100, 150].map { $0 * scenario.multiplier })
+            let basis = PopoverQuotaReport.Basis(current: current, previous: previous, earlier: [earlier])
+            let comparison = try XCTUnwrap(PopoverQuotaComparison(basis: basis))
+            XCTAssertEqual(comparison.referenceRounds, 2)
+            XCTAssertEqual(comparison.deltaPercent, scenario.delta, accuracy: 0.000001)
+            XCTAssertEqual(comparison.isShrink, scenario.shrink)
+            XCTAssertEqual(comparison.isStable, scenario.stable)
+        }
+    }
+
+    func testQuotaRoundNeedsTwoStepsOfOverlapWithinTolerance() throws {
+        let current = cycle(start: 0, costs: [120, 120, 120])
+        let previous = cycle(start: 0, costs: [100, 100])
+        let withinTolerance = cycle(start: 5.0000005, costs: [100, 100])
+        let belowTolerance = cycle(start: 5.000002, costs: [1_000, 1_000])
+        let basis = PopoverQuotaReport.Basis(
+            current: current, previous: previous, earlier: [withinTolerance, belowTolerance]
+        )
+        let comparison = try XCTUnwrap(PopoverQuotaComparison(basis: basis))
+        XCTAssertEqual(comparison.referenceRounds, 2)
+        XCTAssertEqual(comparison.deltaPercent, 20, accuracy: 0.000001)
+
+        let insufficient = PopoverQuotaReport.Basis(current: current, previous: previous, earlier: [belowTolerance])
+        XCTAssertNil(PopoverQuotaComparison(basis: insufficient))
+    }
+
+    func testZeroCostReferenceDoesNotCountAsAComparableRound() throws {
+        let current = cycle(start: 0, costs: [120, 120, 120])
+        let valid = cycle(start: 0, costs: [100, 100, 100])
+        let zero = cycle(start: 0, costs: [0, 0, 0])
+        let basis = PopoverQuotaReport.Basis(current: current, previous: valid, earlier: [zero, valid])
+        let comparison = try XCTUnwrap(PopoverQuotaComparison(basis: basis))
+        XCTAssertEqual(comparison.referenceRounds, 2)
+        XCTAssertEqual(comparison.deltaPercent, 20, accuracy: 0.000001)
+
+        let insufficient = PopoverQuotaReport.Basis(current: current, previous: valid, earlier: [zero])
+        XCTAssertNil(PopoverQuotaComparison(basis: insufficient))
     }
 
     func testExhaustedWindowUsesValuedCreditsFromTheSameAccount() throws {
@@ -240,6 +290,13 @@ final class PopoverQuotaReportTests: XCTestCase {
          "menuBarAppearance":{"windowOrder":"\(order)"}}
         """
         return try JSONDecoder().decode(SettingsSnapshot.self, from: Data(json.utf8))
+    }
+
+    private func cycle(start: Double, costs: [Double]) -> PopoverQuotaReport.Cycle {
+        PopoverQuotaReport.Cycle(samples: costs.enumerated().map { index, cost in
+            let from = start + Double(index) * 5
+            return PopoverQuotaReport.Sample(from: from, to: from + 5, costMicros: cost, costExcluded: nil)
+        })
     }
 
     private func snapshot(remaining: Double = 62) -> ProviderUsageSnapshot {

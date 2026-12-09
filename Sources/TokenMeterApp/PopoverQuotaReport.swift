@@ -160,13 +160,23 @@ struct PopoverQuotaComparison: Equatable {
         let current = Self.pricedSegments(basis.current)
         let historical = ([basis.previous] + (basis.earlier ?? []).map(Optional.some)).prefix(4)
         let comparable: [(now: Double, reference: Double)] = historical.compactMap { round in
-            let matched = Self.pricedSegments(round).compactMap { segment -> (Double, Double)? in
-                guard let now = current.first(where: { abs($0.from - segment.from) < Self.epsilon }) else { return nil }
-                return (now.cost, segment.cost)
+            let reference = Self.pricedSegments(round)
+            var overlapWeight = 0.0
+            var currentCost = 0.0
+            var referenceCost = 0.0
+            for currentSegment in current {
+                for referenceSegment in reference {
+                    let overlap = min(currentSegment.to, referenceSegment.to) - max(currentSegment.from, referenceSegment.from)
+                    guard overlap > Self.epsilon else { continue }
+                    let share = overlap / Self.step
+                    overlapWeight += overlap
+                    currentCost += currentSegment.cost * share
+                    referenceCost += referenceSegment.cost * share
+                }
             }
-            guard matched.count >= 2 else { return nil }
-            let scale = 100 / (Self.step * Double(matched.count))
-            return (matched.reduce(0) { $0 + $1.0 } * scale, matched.reduce(0) { $0 + $1.1 } * scale)
+            guard overlapWeight >= 2 * Self.step - Self.epsilon, referenceCost > 0 else { return nil }
+            let scale = 100 / overlapWeight
+            return (currentCost * scale, referenceCost * scale)
         }
         guard comparable.count >= 2 else { return nil }
         let reference = comparable.reduce(0) { $0 + $1.reference } / Double(comparable.count)
@@ -176,12 +186,12 @@ struct PopoverQuotaComparison: Equatable {
         referenceRounds = comparable.count
     }
 
-    private static func pricedSegments(_ cycle: PopoverQuotaReport.Cycle?) -> [(from: Double, cost: Double)] {
+    private static func pricedSegments(_ cycle: PopoverQuotaReport.Cycle?) -> [(from: Double, to: Double, cost: Double)] {
         (cycle?.samples ?? []).compactMap { sample in
             guard sample.costExcluded != true, sample.from >= 0, sample.to <= 100 + epsilon,
                   abs(sample.to - sample.from - step) < epsilon,
                   let cost = sample.costMicros, cost.isFinite, cost >= 0 else { return nil }
-            return (sample.from, cost)
+            return (sample.from, sample.to, cost)
         }
     }
 }
