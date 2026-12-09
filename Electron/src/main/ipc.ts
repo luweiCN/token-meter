@@ -89,23 +89,7 @@ export function registerIpcHandlers() {
   ipcMain.handle('models:query', async (_event, filter) => models.query(filter));
   ipcMain.handle('models:trend', async (_event, filter) => models.trend(filter));
   ipcMain.handle('models:devices', async (_event, filter) => queryModelDevices(filter ?? {}));
-  ipcMain.handle('windows:report', async (_event, filter) => {
-    const result = await queryWindowReport(filter ?? {});
-    const from = filter?.fromEpochMs;
-    const to = filter?.toEpochMs;
-    const provider = filter?.provider;
-    if (typeof provider !== 'string' || !Number.isFinite(from) || !Number.isFinite(to) ||
-      to <= from || to - from > 32 * 86_400_000 || !result.models?.some((row) => row.deviceId === result.localDevice)) {
-      return result;
-    }
-    const evidence = new Map(overview.windowModelCache(provider, from, to).map((item) => [item.model, item]));
-    return { ...result, models: result.models.map((row) => {
-      const matching = row.deviceId === result.localDevice && !row.daily ? evidence.get(row.model) : undefined;
-      if (!matching || matching.tokens !== row.tokens) return row;
-      return { ...row, cacheHit: matching.input > 0 ? matching.cacheRead / matching.input : undefined,
-        costUnknownEvents: matching.unknownCost };
-    }) };
-  });
+  ipcMain.handle('windows:report', async (_event, filter) => queryWindowReport(filter ?? {}));
   ipcMain.handle('windows:refresh', async (_event, provider?: string) => refreshWindowQuota(provider));
   ipcMain.handle('windows:preferences', async () => readWindowPreferences());
   ipcMain.handle('windows:savePreferences', async (_event, patch) => saveWindowPreferences(patch ?? {}));

@@ -112,6 +112,8 @@ export const messages = {
   samples: ['近期样本', 'Recent samples'],
   sampleDevice: ['采集设备', 'Collection device'],
   sampleTime: ['采集时间', 'Collected at'],
+  apiCacheHit: ['API 缓存命中率', 'API cache hit'],
+  sampleModelUsage: ['模型用量', 'Model usage'],
   mergedDevices: ['多台设备', 'Multiple devices'],
   partial: ['部分数据', 'Partial data'],
   conflict: ['读数不一致', 'Conflicting readings'],

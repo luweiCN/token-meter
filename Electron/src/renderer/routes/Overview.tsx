@@ -155,7 +155,6 @@ export function Overview({ inventory, inventoryPending = false, quotas, windowOr
           })}
         </div> : <p className="tm-panel tm-muted">{i18n.t('noQuotas')}</p>}
         {selection && currentWindow && <QuotaWindowSheet account={selection.account}
-          accountCount={selection.quota.primary.length + selection.quota.other.length}
           title={quotaTitle(selection.quota, selection.account)} selected={currentWindow} estimate={currentWindow.modelPlan} windowOrder={windowOrder}
           open onSelect={(id) => setSelectedWindow(quotaSelection(selection.account, id))} onClose={() => setSelectedWindow(undefined)} />}
       </section>

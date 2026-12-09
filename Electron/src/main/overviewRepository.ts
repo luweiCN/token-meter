@@ -307,26 +307,6 @@ export class OverviewRepository {
     return row.total ? (row.hit ?? 0) / row.total : undefined;
   }
 
-  windowModelCache(provider: string, from: number, to: number) {
-    if (!this.tableExists('usage_events')) return [];
-    const providerId = provider === 'antigravity' ? 'antigravity-cli' : provider;
-    return this.db.prepare(`
-      SELECT e.model_canonical AS model,
-             sum(e.tokens_input + e.tokens_output + e.tokens_cache_read +
-                 e.tokens_cache_write_5m + e.tokens_cache_write_1h) AS tokens,
-             sum(e.tokens_cache_read) AS cacheRead,
-             sum(e.tokens_input + e.tokens_cache_read + e.tokens_cache_write_5m + e.tokens_cache_write_1h) AS input,
-             sum(e.cost_source = 'unknown') AS unknownCost
-        FROM usage_events e
-        JOIN agent_sessions s ON s.id = e.session_id
-       WHERE s.provider_id = ? AND s.status != 'deleted' AND e.model_canonical IS NOT NULL
-         AND e.observed_epoch_ms BETWEEN ? AND ?
-       GROUP BY e.model_canonical
-    `).all(providerId, from, to) as {
-      model: string; tokens: number; cacheRead: number; input: number; unknownCost: number;
-    }[];
-  }
-
   private tableExists(name: string): boolean {
     return this.db
       .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`)

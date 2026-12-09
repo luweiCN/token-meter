@@ -68,10 +68,11 @@ const mockSwiftClient = vi.hoisted(() => ({
   )
 }));
 
-const mockWindowUsage = vi.hoisted(() => ({ saveActiveTokenPlan: vi.fn() }));
+const mockWindowUsage = vi.hoisted(() => ({ queryWindowReport: vi.fn(), saveActiveTokenPlan: vi.fn() }));
 
 vi.mock('./windowUsage.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('./windowUsage.js')>(),
+  queryWindowReport: mockWindowUsage.queryWindowReport,
   saveActiveTokenPlan: mockWindowUsage.saveActiveTokenPlan,
 }));
 
@@ -400,6 +401,19 @@ describe('Electron secure scaffold', () => {
 
     expect(mockSettingsRepository.update).toHaveBeenCalledWith(patch, 3);
     expect(mockSwiftClient.notifySwift).toHaveBeenCalledWith('settingsChanged', { version: '4' });
+  });
+
+  it('returns the quota report intact even when a timed filter contains local model rows', async () => {
+    const report = { localDevice: 'local', accounts: [], models: [
+      { deviceId: 'local', model: 'gemini-3-pro', tokens: 640, costMicros: 5_000, cacheHit: 0.7 },
+    ] };
+    mockWindowUsage.queryWindowReport.mockResolvedValue(report);
+    const query = registerAndFindHandler('windows:report');
+    const filter = { fromEpochMs: 1_000, toEpochMs: 5_000, provider: 'antigravity' };
+
+    await expect(query({} as never, filter)).resolves.toBe(report);
+    await expect(query({} as never)).resolves.toBe(report);
+    expect(mockWindowUsage.queryWindowReport.mock.calls).toEqual([[filter], [{}]]);
   });
 
   it('notifies Swift of a changed default Token plan without waiting for its reply', async () => {

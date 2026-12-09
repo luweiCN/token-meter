@@ -259,6 +259,21 @@ export interface WindowDevice {
   account?: string;
 }
 
+export interface WindowModelUsage {
+  model: string;
+  tokens: number;
+  costMicros: number;
+  unknownCost?: number;
+  cacheHitRate?: number;
+}
+
+export interface WindowUsage {
+  from: string;
+  through: string;
+  partial?: boolean;
+  models: WindowModelUsage[];
+}
+
 export interface MeterSample {
   from: number;
   to: number;
@@ -266,6 +281,8 @@ export interface MeterSample {
   toAt?: string;
   costMicros?: number;
   tokens?: number;
+  cacheHitRate?: number;
+  models?: WindowModelUsage[];
   costExcluded?: boolean;
   tokenExcluded?: boolean;
   historical?: boolean;
@@ -375,6 +392,7 @@ export interface WindowView {
   resetAt?: string;
   valuation?: QuotaValuation;
   basis?: QuotaWindowBasis;
+  recordedUsage?: WindowUsage;
   plannerModels?: QuotaPlannerModel[];
   modelPlan?: TokenPlanResult;
   worthMedianMicros?: number;

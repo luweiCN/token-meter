@@ -130,7 +130,7 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
             selectedWindow={selectedWindow} selectedPlan={temp[key]}
             onPlan={(id) => setTemp((previous) => ({ ...previous, [key]: id }))}
             onOpen={openWindow} onClose={() => setDetailOpen(false)} now={now} detailOpen={detailOpen}
-            showDetail={chosen?.account === account} accountCount={quota.primary.length + quota.other.length} />;
+            showDetail={chosen?.account === account} />;
         })}
       </Tabs.Content>
       <Tabs.Content value="plans" className="tm-enter">
@@ -141,9 +141,9 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
   </section>;
 }
 
-function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, selectedPlan, showDetail, detailOpen, accountCount, now, onPlan, onOpen, onClose }: {
+function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, selectedPlan, showDetail, detailOpen, now, onPlan, onOpen, onClose }: {
   account: WindowAccount; quota: ProviderQuota; windowOrder: MenubarWindowOrder; saved?: ProviderTokenPlans;
-  selectedWindow?: string; selectedPlan?: string; showDetail: boolean; detailOpen: boolean; accountCount: number; now: number;
+  selectedWindow?: string; selectedPlan?: string; showDetail: boolean; detailOpen: boolean; now: number;
   onPlan: (id: string) => void; onOpen: (key: string) => void; onClose: () => void;
 }) {
   const i18n = useI18n();
@@ -182,7 +182,7 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
     })}
     {displayedBalances(account).filter((balance) => balance !== spending).map((balance, index) =>
       <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
-    {current && <QuotaWindowSheet account={account} accountCount={accountCount} title={title} selected={current} open={detailOpen}
+    {current && <QuotaWindowSheet account={account} title={title} selected={current} open={detailOpen}
       windowOrder={windowOrder} estimate={estimateFor(current, ordered.indexOf(current))}
       onSelect={(id) => onOpen(quotaSelection(account, id))} onClose={onClose} />}
   </article>;

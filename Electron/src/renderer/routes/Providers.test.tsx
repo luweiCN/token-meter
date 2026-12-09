@@ -139,6 +139,72 @@ it('opens an upcoming reset and leaves supplier management and refresh reachable
   expect(refresh).toHaveBeenCalledOnce();
 });
 
+it('shows account and pool-specific model usage for multiple Antigravity devices without a second report', () => {
+  const from = '2030-12-01T00:00:00Z';
+  const through = '2030-12-06T00:00:00Z';
+  const geminiWindow = quota('gemini-weekly', 'Gemini', {
+    resetAt: '2030-12-08T00:00:00Z', readingAt: through,
+    recordedUsage: { from, through, partial: true, models: [
+      { model: 'gemini-3-pro', tokens: 12_400_000, costMicros: 3_250_000, cacheHitRate: 0.731 },
+      { model: 'gemini-3-flash', tokens: 1_000_000, costMicros: 0, unknownCost: 4 },
+      { model: 'gemini-3-lite', tokens: 500_000, costMicros: 0, cacheHitRate: 0 },
+    ] },
+  });
+  const work = account('antigravity', [geminiWindow], { label: 'Work', hash: 'work',
+    devices: [{ id: 'local', name: 'MacBook Pro' }, { id: 'remote', name: 'Studio' }],
+  });
+  const personal = account('antigravity', [quota('gemini-weekly', 'Gemini', {
+    recordedUsage: { from, through, models: [{ model: 'other-account', tokens: 10, costMicros: 0 }] },
+  })], { label: 'Personal', hash: 'personal' });
+  const { report } = mount([work, personal], quotaSelection(work, geminiWindow.id));
+  const dialog = within(screen.getByRole('dialog', { name: /Work/ }));
+  expect(dialog.getByText('Partial data')).toBeTruthy();
+  expect(within(dialog.getByRole('row', { name: /gemini-3-pro/ })).getByText('73.1%')).toBeTruthy();
+  const flash = within(dialog.getByRole('row', { name: /gemini-3-flash/ }));
+  expect(flash.getByText('— †')).toHaveProperty('title', '† 4 unpriced events');
+  expect(flash.getByText('—')).toBeTruthy();
+  expect(within(dialog.getByRole('row', { name: /gemini-3-lite/ })).getByText('0%')).toBeTruthy();
+  expect(dialog.queryByText('other-account')).toBeNull();
+  expect(report).not.toHaveBeenCalled();
+});
+
+it('shows sampled API cache hit and toggles all sampled models with the keyboard', async () => {
+  const user = userEvent.setup();
+  const window = quota('weekly', '7d', { valuation: { ...valuation, samples: [
+    { from: 0, to: 5, costExcluded: true },
+    { from: 5, to: 10, toAt: '2030-12-06T00:00:00Z', costMicros: 8_250_000, cacheHitRate: 0.824, models: [
+      { model: 'gemini-3-pro', tokens: 12_400_000, costMicros: 7_000_000, unknownCost: 2, cacheHitRate: 0.88 },
+      { model: 'gemini-3-flash', tokens: 2_000_000, costMicros: 1_250_000 },
+    ] },
+  ] } });
+  const group = account('antigravity', [window], { devices: [{ id: 'local', name: 'MacBook Pro' }, { id: 'remote', name: 'Studio' }] });
+  mount([group], quotaSelection(group, window.id));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText('Model usage is unavailable for this window')).toBeTruthy();
+  const [populated, missing] = dialog.getAllByRole('listitem').map((row) => within(row));
+  expect(populated.getByText('API cache hit')).toBeTruthy();
+  expect(populated.getByText('82.4%')).toBeTruthy();
+  expect(populated.getByText('$8.25')).toBeTruthy();
+  expect(populated.getByText('Multiple devices')).toHaveProperty('title', 'MacBook Pro · Studio');
+  expect(missing.getAllByText('—')).toHaveLength(4);
+  expect(missing.queryByRole('button')).toBeNull();
+  const toggle = populated.getByRole('button', { name: /Model usage.*gemini-3-pro.*12.4M.*\+1/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  toggle.focus();
+  await user.keyboard('{Enter}');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(document.getElementById(toggle.getAttribute('aria-controls')!)?.hidden).toBe(false);
+  const [header, pro, flash] = populated.getAllByRole('row');
+  expect(within(header).getByRole('columnheader', { name: 'Cache hit' })).toBeTruthy();
+  expect(within(pro).getByText('$7.00 †')).toHaveProperty('title', '† 2 unpriced events');
+  expect(within(pro).getByText('88%')).toBeTruthy();
+  expect(within(flash).getByText('gemini-3-flash')).toBeTruthy();
+  expect(within(flash).getByText('—')).toBeTruthy();
+  await user.keyboard(' ');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(populated.queryByRole('table')).toBeNull();
+});
+
 it('drops a superseded anonymous Codex reading without combining account identities', () => {
   const recent = quota('codex-primary', '5h', {
     remainingPercent: 0, resetAt: '2030-12-05T04:55:38Z', readingAt: '2030-11-30T10:17:30Z',
