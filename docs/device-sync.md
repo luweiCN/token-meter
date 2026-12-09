@@ -75,9 +75,9 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 
 `from`、`to` 可同时使用带时区的 RFC 3339 秒级时间。两端所在秒均计入，允许查询单独一秒。原有日期参数继续按记账日查询。范围内的完整记账日可使用现有日汇总，来源本机剩余边界直接按已记录的事件时间汇总。对于只有分桶的来源，只计入完整落在范围内的五分钟桶。远端只有按日快照时，只计入在任何可能的记账时区都完整落在范围内的日期。秒级查询响应提供 `timePrecision`。`second` 表示可按请求边界统计，`partial` 表示使用了粗粒度读数或历史覆盖不完整。接口返回设备和模型汇总，原始事件与配对权限沿用现有边界。旧来源可能拒绝带时间的请求，客户端据此提示更新。
 
-不指定 `host`、使用相同的 `from` 和 `to` 并传入 `include=quota-estimates` 时，来源可在 `/v1/usage` 返回可选的 `quotaDetails`。它包括按识别到的账号归并的最新官方读数，以及有可归属样本时的额度和积分预估。窗口预估含剩余与整窗 Token、API 等值和实际用于估算的分段，沿用[桌面额度报告](superpowers/specs/2026-11-30-provider-window-usage-design.md)的计算口径。窗口可附带 `basis`，汇总同账号、同额度项的本轮和上轮官方读数及用量分段，供预估尚未得出时查看。`basis.earlier` 可附两个更早窗口的起止时间和用量分段，按从近到远排列。原有 `quotas` 提供官方读数，旧来源可直接使用。
+不指定 `host`、使用相同的 `from` 和 `to` 并传入 `include=quota-estimates` 时，来源可在 `/v1/usage` 返回可选的 `quotaDetails`。它包括按识别到的账号归并的最新官方读数，以及有可归属样本时的额度和积分预估。窗口预估含剩余与整窗 Token、API 等值和实际用于估算的分段，沿用[桌面额度报告](superpowers/specs/2026-11-30-provider-window-usage-design.md)的计算口径。每条 `MeterSample` 分段除区间、费用和 Token 外，还可携带该分段按比例归属的加权 `cacheHitRate`（`cacheRead / (input + cacheRead + cacheWrite)`，无输入 Token 时省略）与按 Token 降序排列的 `models`（`WindowModelUsage` 列表），供桌面端与移动端共用同一份分段明细。窗口可附带 `basis`，汇总同账号、同额度项的本轮和上轮官方读数及用量分段，供预估尚未得出时查看。`basis.earlier` 可附两个更早窗口的起止时间和用量分段，按从近到远排列。原有 `quotas` 提供官方读数，旧来源可直接使用。
 
-窗口可附带 `recordedUsage`，从同供应商、账号和额度池的五分钟用量汇总各模型的 Token、已知估算费用、未计价记录数及缓存读 Token 占全部输入 Token 的比例。统计起点由官方重置时间和窗口时长确定，无法确定时从首条读数开始并标记 `partial`。跨过窗口边界的分桶与只有按日汇总的记录无法精确归属。每次读取使用当前账本，同步历史更正后会更新这一汇总。
+窗口可附带 `recordedUsage`（同时在桌面 `_quota-report` 与只读 `quotaDetails` 中输出），从同供应商、账号和额度池的五分钟用量汇总各模型的 Token、已知估算费用、未计价记录数及缓存读 Token 占全部输入 Token 的比例。统计起点由官方重置时间和窗口时长确定，无法确定时从首条读数开始并标记 `partial`。跨过窗口边界的分桶与只有按日汇总的记录无法精确归属。每次读取使用当前账本，同步历史更正后会更新这一汇总。
 
 全部请求都未计价的五分钟用量可在额度报告中按匹配模型的价卡补算 API 等值费用。补算只使用可按累计 Token 换算的费率。含已计费用、需要请求级阶梯价格或缓存写入期限的分桶采用来源记录。
 
