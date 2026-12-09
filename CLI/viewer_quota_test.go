@@ -113,6 +113,11 @@ func TestViewerQuotaEstimatesMatchDesktopAndKeepLegacyUsage(t *testing.T) {
 		model.CacheHitRate == nil || *model.CacheHitRate != 0 {
 		t.Fatalf("unexpected model usage: %+v", model)
 	}
+	desktopRecorded := desktop.Groups[0].Windows[0].RecordedUsage
+	if desktopRecorded == nil || !desktopRecorded.From.Equal(recorded.From) ||
+		desktopRecorded.Partial != recorded.Partial || !reflect.DeepEqual(desktopRecorded.Models, recorded.Models) {
+		t.Fatalf("mobile recorded usage %+v, desktop recorded usage %+v", recorded, desktopRecorded)
+	}
 	data, err := json.Marshal(report.QuotaDetails)
 	check(t, err)
 	for _, key := range []string{`"devices"`, `"plannerModels"`, `"quantity"`, `"entries"`, `"mix"`, `"input"`, `"output"`} {
@@ -264,6 +269,97 @@ func TestViewerPlanQuotesClaudeAndCodexWithoutAQuotaReading(t *testing.T) {
 	}
 }
 
+func TestDesktopQuotaReportExportsGeminiUsageAndSamples(t *testing.T) {
+	s := testStore(t)
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	first, last := now.Add(-30*time.Minute), now.Add(-10*time.Minute)
+	period := 7 * 24 * time.Hour
+	reset := first.Add(period)
+	const login = "agy-login"
+	_, err := s.db.Exec(`INSERT INTO quota_read(provider,account_hash,device,window_id,observed,used_percent,remaining_percent,reset_at,duration_sec)
+		VALUES ('antigravity',?,?,'gemini-weekly',?,0,100,?,?),
+		       ('antigravity',?,'replica','gemini-weekly',?,10,90,?,?)`,
+		login, s.id, first.Unix(), reset.Unix(), period/time.Second,
+		login, last.Unix(), reset.Unix(), period/time.Second)
+	check(t, err)
+	at := first.Add(5 * time.Minute).Unix()
+	_, err = s.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,events)
+		VALUES (?,?,'antigravity-cli','agy/gemini-4-neon-low',?,'cli',30,50,70,0,1000,1),
+		       ('replica',?,'antigravity-cli','google/gemini-4-neon-tiered-high',?,'replica',90,150,10,100,2000,1),
+		       ('replica',?,'antigravity-cli','anthropic/claude-sonnet-5-5',?,'replica',500,0,0,0,5000,1),
+		       ('replica',?,'antigravity-cli','gemini-4-neon','other-login','replica',500,0,0,0,5000,1),
+		       (?,?,'antigravity-cli','gemini-4-neon',?,'cli',35,0,65,0,600,1)`,
+		s.id, at, login, at, login, at, login, at, s.id, now.Add(-5*time.Minute).Unix(), login)
+	check(t, err)
+
+	report, err := s.windowReport(windowFilter{details: true})
+	check(t, err)
+	data, err := json.Marshal(report)
+	check(t, err)
+	if strings.Count(string(data), `"recordedUsage"`) != 1 {
+		t.Fatalf("expected recorded usage only on the grouped Gemini window, got %s", data)
+	}
+	type sampleList struct {
+		Samples []struct {
+			CacheHitRate *float64                       `json:"cacheHitRate"`
+			Models       []windowusage.WindowModelUsage `json:"models"`
+		} `json:"samples"`
+	}
+	var exported struct {
+		Groups []struct {
+			Hash    string `json:"hash"`
+			Windows []struct {
+				ID            string                   `json:"id"`
+				RecordedUsage *windowusage.WindowUsage `json:"recordedUsage"`
+				Valuation     sampleList               `json:"valuation"`
+				Basis         struct {
+					Current sampleList `json:"current"`
+				} `json:"basis"`
+			} `json:"windows"`
+		} `json:"groups"`
+	}
+	check(t, json.Unmarshal(data, &exported))
+	for _, group := range exported.Groups {
+		if group.Hash != login {
+			continue
+		}
+		if len(group.Windows) != 1 || group.Windows[0].ID != "gemini-weekly" {
+			t.Fatalf("unexpected windows in quota report: %+v", group.Windows)
+		}
+		window := group.Windows[0]
+		recorded := window.RecordedUsage
+		wantRecorded := []windowusage.WindowModelUsage{{
+			Model: "gemini-4-neon", Tokens: 600, CostMicros: 3600, CacheHitRate: new(float64(145.0 / 400)),
+		}}
+		if recorded == nil || recorded.Partial || !recorded.From.Equal(first) || !reflect.DeepEqual(recorded.Models, wantRecorded) {
+			t.Fatalf("recorded weekly Gemini usage = %+v, want models %+v", recorded, wantRecorded)
+		}
+		const hit = 80.0 / 300
+		wantSample := []windowusage.WindowModelUsage{{
+			Model: "gemini-4-neon", Tokens: 250, CostMicros: 1500, CacheHitRate: new(float64(hit)),
+		}}
+		for path, block := range map[string]sampleList{"valuation": window.Valuation, "basis.current": window.Basis.Current} {
+			if len(block.Samples) != 2 {
+				t.Fatalf("%s.samples = %+v, want two 5-point samples", path, block.Samples)
+			}
+			for i, sample := range block.Samples {
+				if sample.CacheHitRate == nil || *sample.CacheHitRate != hit || !reflect.DeepEqual(sample.Models, wantSample) {
+					t.Errorf("%s.samples[%d] = %+v, want cache hit rate %v and models %+v", path, i, sample, hit, wantSample)
+				}
+			}
+		}
+		summary, err := s.windowReport(windowFilter{})
+		check(t, err)
+		data, err := json.Marshal(summary)
+		check(t, err)
+		if strings.Contains(string(data), `"recordedUsage"`) {
+			t.Fatal("the regular window report included detailed recorded usage")
+		}
+		return
+	}
+	t.Fatal("missing Gemini quota group in desktop JSON")
+}
+
 func TestQuotaReportPricesUnpricedAntigravityHistoryAtReadTime(t *testing.T) {
 	s := testStore(t)
 	now := time.Now().UTC().Truncate(5 * time.Minute)
@@ -290,7 +386,7 @@ func TestQuotaReportPricesUnpricedAntigravityHistoryAtReadTime(t *testing.T) {
 	if window.Valuation == nil || window.Valuation.FullCostMicros == nil || *window.Valuation.FullCostMicros != 82_000_000 {
 		t.Fatalf("missing API budget for known Claude rate: %+v", window.Valuation)
 	}
-	usage := window.recordedUsage
+	usage := window.RecordedUsage
 	if usage == nil || len(usage.Models) != 1 || usage.Models[0].Model != "claude-sonnet-5-5" ||
 		usage.Models[0].CostMicros != 4_100_000 || usage.Models[0].UnknownCost != 0 || usage.Models[0].Tokens != 2_200_000 {
 		t.Fatalf("model total did not use the same price match: %+v", usage)

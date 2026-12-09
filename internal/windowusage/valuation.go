@@ -20,15 +20,17 @@ const (
 // MeterSample holds the usage attributed to one complete movement of a meter.
 // The endpoints use consumed percent for quotas and remaining units for credits.
 type MeterSample struct {
-	From          float64 `json:"from"`
-	To            float64 `json:"to"`
-	FromAt        string  `json:"fromAt,omitempty"`
-	ToAt          string  `json:"toAt,omitempty"`
-	CostMicros    *int64  `json:"costMicros,omitempty"`
-	Tokens        *int64  `json:"tokens,omitempty"`
-	CostExcluded  bool    `json:"costExcluded,omitempty"`
-	TokenExcluded bool    `json:"tokenExcluded,omitempty"`
-	Historical    bool    `json:"historical,omitempty"`
+	From          float64            `json:"from"`
+	To            float64            `json:"to"`
+	FromAt        string             `json:"fromAt,omitempty"`
+	ToAt          string             `json:"toAt,omitempty"`
+	CostMicros    *int64             `json:"costMicros,omitempty"`
+	Tokens        *int64             `json:"tokens,omitempty"`
+	CacheHitRate  *float64           `json:"cacheHitRate,omitempty"`
+	Models        []WindowModelUsage `json:"models,omitempty"`
+	CostExcluded  bool               `json:"costExcluded,omitempty"`
+	TokenExcluded bool               `json:"tokenExcluded,omitempty"`
+	Historical    bool               `json:"historical,omitempty"`
 }
 
 // Valuation holds the typical segment and its projections at the reported
@@ -383,6 +385,13 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 	epsilon := step * 1e-9
 	var progress, cost, tokens float64
 	unpriced := false
+	var sampleCacheRead, samplePrompt float64
+	sampleModels := make(map[string]weightedModelUsage)
+	resetSample := func() {
+		progress, cost, tokens, unpriced = 0, 0, 0, false
+		sampleCacheRead, samplePrompt = 0, 0
+		clear(sampleModels)
+	}
 	appendSample := func(end float64) {
 		sample := MeterSample{
 			From: sampleStart, To: end, Tokens: pricedValue(tokens),
@@ -392,17 +401,20 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 			sample.CostMicros = pricedValue(cost)
 		}
 		if percent || sample.CostMicros != nil || sample.Tokens != nil {
+			sample.CacheHitRate = sampleCacheRate(sampleCacheRead, samplePrompt)
+			sample.Models = sampleModelRows(sampleModels)
 			samples = append(samples, sample)
 		}
+		resetSample()
 	}
 
 	for _, next := range points[1:] {
 		if next.Used < cursor.Used {
 			cursor, sampleStart, sampleStartAt, includeStart = next, next.Used, next.At, true
-			progress, cost, tokens, unpriced = 0, 0, 0, false
+			resetSample()
 			continue
 		}
-		charges := usageBetween(cursor.At, next.At, usage, includeStart)
+		charges := usageBetween(cursor.At, next.At, usage, includeStart, readings[0].Provider)
 		delta := next.Used - cursor.Used
 		cursor, includeStart = next, false
 		for left := delta; left > epsilon; {
@@ -410,6 +422,17 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 			share := take / delta
 			cost += float64(charges.cost) * share
 			tokens += float64(charges.tokens) * share
+			sampleCacheRead += float64(charges.cacheRead) * share
+			samplePrompt += float64(charges.prompt) * share
+			for model, measured := range charges.models {
+				weighted := sampleModels[model]
+				weighted.tokens += float64(measured.tokens) * share
+				weighted.cost += float64(measured.cost) * share
+				weighted.unknownCost += float64(measured.unknownCost) * share
+				weighted.cacheRead += float64(measured.cacheRead) * share
+				weighted.prompt += float64(measured.prompt) * share
+				sampleModels[model] = weighted
+			}
 			unpriced = unpriced || charges.unpriced
 			progress += take
 			left -= take
@@ -419,7 +442,6 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 			appendSample(sampleStart + step)
 			sampleStart += step
 			sampleStartAt = next.At
-			progress, cost, tokens, unpriced = 0, 0, 0, false
 		}
 	}
 	if percent && progress > epsilon {
@@ -428,12 +450,54 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 	return samples
 }
 
-type measuredUsage struct {
-	cost, tokens int64
-	unpriced     bool
+type weightedModelUsage struct {
+	tokens, cost, unknownCost, cacheRead, prompt float64
 }
 
-func usageBetween(prev, next time.Time, usage []Usage, includeStart bool) measuredUsage {
+func sampleModelRows(models map[string]weightedModelUsage) []WindowModelUsage {
+	var rows []WindowModelUsage
+	for model, totals := range models {
+		row := WindowModelUsage{
+			Model: model, Tokens: int64(math.Round(totals.tokens)), CostMicros: int64(math.Round(totals.cost)),
+		}
+		if row.Tokens <= 0 && row.CostMicros <= 0 && totals.unknownCost == 0 {
+			continue
+		}
+		if totals.unknownCost > 0 {
+			row.UnknownCost = max(1, int64(math.Round(totals.unknownCost)))
+		}
+		row.CacheHitRate = sampleCacheRate(totals.cacheRead, totals.prompt)
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Tokens != rows[j].Tokens {
+			return rows[i].Tokens > rows[j].Tokens
+		}
+		return rows[i].Model < rows[j].Model
+	})
+	return rows
+}
+
+func sampleCacheRate(cacheRead, prompt float64) *float64 {
+	if prompt <= 0 {
+		return nil
+	}
+	hit := min(1, max(0, cacheRead/prompt))
+	return &hit
+}
+
+type measuredUsage struct {
+	cost, tokens, cacheRead, prompt int64
+	unpriced                        bool
+	models                          map[string]measuredModelUsage
+}
+
+type measuredModelUsage struct {
+	tokens, cost, unknownCost, cacheRead, prompt int64
+}
+
+// The sample provider opts in to model attribution. Spent worth needs only the totals.
+func usageBetween(prev, next time.Time, usage []Usage, includeStart bool, sampleProvider ...string) measuredUsage {
 	start, end := bucketUnix(prev), bucketUnix(next)
 	var found measuredUsage
 	for _, row := range usage {
@@ -444,6 +508,30 @@ func usageBetween(prev, next time.Time, usage []Usage, includeStart bool) measur
 		found.cost += row.CostMicros
 		found.tokens += row.Tokens
 		found.unpriced = found.unpriced || row.UnknownCost > 0 || (row.Tokens > 0 && row.CostMicros <= 0)
+		if len(sampleProvider) == 0 {
+			continue
+		}
+		provider := sampleProvider[0]
+		if provider == "" {
+			provider = row.Provider
+		}
+		model := usageModelName(provider, row.Model)
+		if model == "" {
+			model = "unknown"
+		}
+		if found.models == nil {
+			found.models = make(map[string]measuredModelUsage)
+		}
+		prompt := row.tokenMix().PromptTotal()
+		found.cacheRead += row.CacheRead
+		found.prompt += prompt
+		totals := found.models[model]
+		totals.tokens += row.Tokens
+		totals.cost += row.CostMicros
+		totals.unknownCost += row.UnknownCost
+		totals.cacheRead += row.CacheRead
+		totals.prompt += prompt
+		found.models[model] = totals
 	}
 	return found
 }
