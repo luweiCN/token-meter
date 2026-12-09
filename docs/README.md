@@ -43,7 +43,8 @@
 | [settings-page-design-brief.md](settings-page-design-brief.md) | Electron 设置页 6 分组布局与信息架构说明 |
 | [menubar-styles-design-brief.md](menubar-styles-design-brief.md) | macOS 菜单栏额度组件样式族设计需求 |
 | [menubar-appearance-settings-design-brief.md](menubar-appearance-settings-design-brief.md) | 设置页「菜单栏外观」卡片设计需求 |
-| [mobile/design.md](mobile/design.md) | iPhone / iPad 移动端视觉与交互设计入口（含原型与 Pencil 稿链接） |
+| [mobile/design.md](mobile/design.md) | iPhone / iPad 移动端视觉与交互设计入口（2.5 规范、Pencil 稿与预览图链接） |
+| [mobile/design-tokens.md](mobile/design-tokens.md) | 移动端 2.5 深浅双主题 SwiftUI 色板映射、5 入口架构、统一额度阈值与中英双语术语规范 |
 | [mobile/implementation.md](mobile/implementation.md) | Apple 移动端工程、本地运行与验收方案 |
 
 ## 4. 历史方案归档
