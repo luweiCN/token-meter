@@ -28,6 +28,7 @@
 | [antigravity-quota.md](antigravity-quota.md) | Antigravity 订阅额度采集与展示规则 |
 | [codex-reset-credit-automation.md](codex-reset-credit-automation.md) | Codex 重置卡到期前自动使用规则 |
 | [realtime-session-scanning.md](realtime-session-scanning.md) | 实时会话四态状态机、PID 存活巡检、`FSEvents` 增量扫描与 `appLanguage` 跨端契约 |
+| [cross-device-session-monitoring.md](cross-device-session-monitoring.md) | 跨设备零侵入会话状态监控行业调研（JSON-RPC/ACP、`OSC 7501`、OTLP、进程关联）与演进方案 |
 
 ## 3. 设计文档、规划与分发
 
