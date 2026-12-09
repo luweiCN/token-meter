@@ -89,7 +89,10 @@ public final class LocalAgentScanner {
     package static func enabledRoots(in database: SQLiteDatabase, settings: SettingsSnapshot?) throws -> [SQLiteRow] {
         let kinds = settings.map { Set($0.enabledAgentKinds.compactMap(LocalAgentKind.init(rawValue:)).map(\.sourceKind)) }
             ?? Set(SourceKind.allCases)
-        return try database.query("SELECT id, kind, display_name FROM scan_roots WHERE enabled = 1 AND scan_mode != 'disabled' ORDER BY display_name")
+        return try database.query("""
+            SELECT id, kind, display_name, root_path, auxiliary_path, source_db_path
+            FROM scan_roots WHERE enabled = 1 AND scan_mode != 'disabled' ORDER BY display_name
+            """)
             .filter { $0.string("kind").flatMap(SourceKind.init(rawValue:)).map(kinds.contains) == true }
     }
 
@@ -98,23 +101,32 @@ public final class LocalAgentScanner {
     }
 
     package func scanRoots(ids: [Int64]) async throws -> [Int64: Error] {
-        guard !ids.isEmpty else { return [:] }
-        return try withExclusiveScan {
-            try refreshPricingIfNeeded()
-            return try scanBatch(ids, reporter: nil)
+        try await scanRootsWithChanges(ids: ids).failures
+    }
+
+    package struct ScanResult {
+        package let failures: [Int64: Error]
+        package let changed: Bool
+        let changes: RollupBuilder.Changes
+    }
+
+    package func scanRootsWithChanges(ids: [Int64]) async throws -> ScanResult {
+        try withExclusiveScan {
+            let pricingChanged = try refreshPricingIfNeeded()
+            return try scanBatch(ids, reporter: nil, pricingChanged: pricingChanged)
         }
     }
 
-    private func scanBatch(_ ids: [Int64], reporter: FullRescanProgress?) throws -> [Int64: Error] {
+    private func scanBatch(
+        _ ids: [Int64], reporter: FullRescanProgress?, pricingChanged: Bool = false
+    ) throws -> ScanResult {
         var failures: [Int64: Error] = [:]
         for id in ids {
             do { try scan(rootId: id, reporter: reporter) }
             catch { failures[id] = error }
         }
-        // 部分失败也可能已写入有效事件。每批统一投影，下一次扫描可修复中断的汇总。
-        try writer.flattenRootSessionKeys()
-        try rollupBuilder.rebuildAll()
-        return failures
+        let changes = try rollupBuilder.rebuildPending(forceFull: reporter != nil, flatten: writer.flattenRootSessionKeys)
+        return ScanResult(failures: failures, changed: pricingChanged || changes.changed, changes: changes)
     }
 
     /// 用户显式触发的数据库重建。保留配置，清空所有会话派生数据，再逐根重读原始日志。
@@ -127,7 +139,7 @@ public final class LocalAgentScanner {
         try withExclusiveScan {
             // 先把当前数据安全地收敛到最新价，再清空重扫。这样即使两步之间退出，
             // model_pricing 也不会领先于 usage_events，下一次扫描仍能正确对账。
-            try refreshPricingIfNeeded()
+            _ = try refreshPricingIfNeeded()
             try rebuildDatabase(onProgress: onProgress)
         }
     }
@@ -135,12 +147,12 @@ public final class LocalAgentScanner {
     /// 在线快照或 custom-pricing.json 变化后：重建计价器，将逐模型内容指纹与
     /// model_pricing 对账，只重投影真正变价且在库中出现的模型，最后一次性重建 rollup。
     /// 指纹未变且本进程已对账时只做两次 stat，不重解码大快照。
-    private func refreshPricingIfNeeded() throws {
+    private func refreshPricingIfNeeded() throws -> Bool {
         let overrides = (try? CustomPricingOverrides.load(url: customPricingURL)) ?? .empty
         let nextCachedFingerprint = Self.fileFingerprint(at: cachedPricingURL)
         guard !pricingStateReconciled
             || overrides.fingerprint != customPricingFingerprint
-            || nextCachedFingerprint != cachedPricingFileFingerprint else { return }
+            || nextCachedFingerprint != cachedPricingFileFingerprint else { return false }
 
         let snapshot = (try? PricingSnapshot.loadEffective(cachedURL: cachedPricingURL))
             ?? PricingSnapshot(snapshotVersion: "unavailable", source: "builtin", models: [:])
@@ -183,7 +195,7 @@ public final class LocalAgentScanner {
             )
         }
         if !usedAffected.isEmpty {
-            try rollupBuilder.rebuildAll()
+            _ = try rollupBuilder.rebuildPending(forceFull: true, flatten: writer.flattenRootSessionKeys)
         }
 
         if !affected.isEmpty {
@@ -198,6 +210,7 @@ public final class LocalAgentScanner {
         cachedPricingFileFingerprint = nextCachedFingerprint
         customPricingFingerprint = overrides.fingerprint
         pricingStateReconciled = true
+        return !usedAffected.isEmpty
     }
 
     private struct PricingFingerprintPayload: Encodable {

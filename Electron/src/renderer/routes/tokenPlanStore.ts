@@ -1,4 +1,4 @@
-import { quotaPoolId, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool } from './tokenEstimate.js';
+import { planInput, quotaPoolId, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool } from './tokenEstimate.js';
 
 interface TokenPlanCollection {
   plans: TokenPlan[];
@@ -98,7 +98,7 @@ export function readSavedTokenPlans(): Map<string, ProviderTokenPlans> {
   return plans;
 }
 
-export function updateTokenPlans(provider: string, change: TokenPlanChange): ProviderTokenPlans {
+export async function updateTokenPlans(provider: string, change: TokenPlanChange): Promise<ProviderTokenPlans> {
   const collections = readCollections(provider);
   const current = providerPlans(provider, collections);
   let activeId = current.activeId;
@@ -112,13 +112,27 @@ export function updateTokenPlans(provider: string, change: TokenPlanChange): Pro
     if (change.type === 'save') {
       const index = collection.plans.findIndex((plan) => plan.id === id);
       plans.splice(index < 0 ? plans.length : index, 0, change.plan);
-      activeId = id;
+      activeId ??= id;
     } else if (activeId === id) {
       activeId = null;
     }
     collections[scope] = { ...collection, plans };
   }
   collections[providerScope] = { plans: collections[providerScope]?.plans ?? [], activeId };
-  localStorage.setItem(storageKey(provider), JSON.stringify(collections));
-  return providerPlans(provider, collections);
+  const next = providerPlans(provider, collections);
+  const active = (value: ProviderTokenPlans) => {
+    const plan = value.plans.find(({ id }) => id === value.activeId);
+    return plan ? { id: plan.id, name: plan.name, entries: plan.entries.map(planInput) } : null;
+  };
+  const before = active(current);
+  const after = active(next);
+  const changed = JSON.stringify(before) !== JSON.stringify(after);
+  if (changed) await window.tokenMeter.windows.saveActiveTokenPlan(provider, after);
+  try {
+    localStorage.setItem(storageKey(provider), JSON.stringify(collections));
+  } catch (error) {
+    if (changed) await window.tokenMeter.windows.saveActiveTokenPlan(provider, before);
+    throw error;
+  }
+  return next;
 }

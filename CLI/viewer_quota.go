@@ -93,7 +93,7 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 					row.Windows[i].Estimate = estimate.Valuation
 					row.Windows[i].ModelPlan = estimate.ModelPlan
 					if identified || len(account.Devices) == 1 {
-						row.Windows[i].RecordedUsage = estimate.recordedUsage
+						row.Windows[i].RecordedUsage = estimate.RecordedUsage
 						row.Windows[i].Basis = estimate.Basis
 					}
 					if estimate.Valuation == nil {

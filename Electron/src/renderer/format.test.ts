@@ -6,16 +6,16 @@ describe('formatTokens', () => {
   it('uses K/M/B for aggregated (multi-day) values', () => {
     expect(formatTokens(1_111_111_111_111)).toBe('1.11T');
     expect(formatTokens(775)).toBe('775');
-    expect(formatTokens(3_400)).toBe('3.40K');
+    expect(formatTokens(3_400)).toBe('3.4K');
     expect(formatTokens(521_319_916)).toBe('521.32M');
-    expect(formatTokens(2_398_499_879)).toBe('2.40B');
+    expect(formatTokens(2_398_499_879)).toBe('2.4B');
   });
 
   it('uses K for small daily totals and keeps large daily totals in M', () => {
     // 单日数字不升 B：2.4B 写成 2398.5M，每涨一百万都看得见（用户裁定）。
     expect(formatTokens(2_398_499_879, true)).toBe('2398.5M');
     expect(formatTokens(521_319_916, true)).toBe('521.32M');   // 未过 1B 时格式不变
-    expect(formatTokens(3_400, true)).toBe('3.40K');
+    expect(formatTokens(3_400, true)).toBe('3.4K');
     expect(formatTokens(335_963, true)).toBe('335.96K');
   });
 });
@@ -54,4 +54,17 @@ describe('Credits integer formatting', () => {
   it('adds provider-grouped picos exactly beyond Number.MAX_SAFE_INTEGER', () => {
     expect(addCreditPicos('9007199254740993', '7')).toBe('9007199254741000');
   });
+});
+
+
+it('uses fixed K, M, B and T units and explicit currency symbols in both languages', async () => {
+  const { createI18n } = await import('./i18n/index.js');
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const usd = createI18n(locale);
+    expect([999, 1_000, 1_000_000, 2_000_000_000, 4_000_000_000_000].map((value) => usd.tokens(value)))
+      .toEqual(['999', '1K', '1M', '2B', '4T']);
+    expect(usd.tokens(2_000_000_000, true)).toBe('2000M');
+    expect(usd.money(10_000_000)).toBe('$10.00');
+    expect(createI18n(locale, 'CNY', 7.2).money(10_000_000)).toBe('¥72.00');
+  }
 });

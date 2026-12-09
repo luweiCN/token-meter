@@ -27,11 +27,16 @@ enum MeterDate {
         date.formatted(style.month(.defaultDigits).day())
     }
 
-    static func remaining(until target: Date, from now: Date, compact: Bool = false) -> String {
+    static func remaining(until target: Date, from now: Date, compact: Bool = false, unitSymbols: Bool = false) -> String {
         let minutes = max(0, Int(target.timeIntervalSince(now) / 60))
         let days = minutes / 1440
         let hours = minutes / 60 % 24
         let rest = minutes % 60
+        if unitSymbols || !MobileLanguage.current.isChinese {
+            if days > 0 { return hours > 0 ? "\(days)d \(hours)h" : "\(days)d" }
+            if hours > 0 { return rest > 0 ? "\(hours)h \(rest)m" : "\(hours)h" }
+            return rest > 0 ? "\(rest)m" : "<1m"
+        }
         if compact {
             if days > 0 { return hours > 0 ? "\(days)天\(hours)小时" : "\(days)天" }
             if hours > 0 { return rest > 0 ? "\(hours)小时\(rest)分" : "\(hours)小时" }

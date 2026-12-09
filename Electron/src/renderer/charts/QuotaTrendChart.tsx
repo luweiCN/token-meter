@@ -1,19 +1,17 @@
 import { useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react';
 
 import type { MeterSample, QuotaWindowBasis } from '../api.js';
-import { formatTokens, parseUtcTimestamp } from '../format.js';
+
+import { pricedQuotaSegments, historicalRounds } from '../routes/quotaComparison.js';
+import { useI18n } from '../i18n/index.js';
+import { Button } from '../components/ui/button.js';
 
 const segmentWidth = 5;
-const tolerance = 1e-6;
 const width = 600;
 const height = 156;
 const padding = 9;
 const usageTicks = [0, 25, 50, 75, 100];
-const dollarFormat = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'USD' });
-const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
-const readingTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-
-type PricedSegment = MeterSample & { costMicros: number };
+type PricedSegment = ReturnType<typeof pricedQuotaSegments>[number];
 type Coordinate = { x: number; y: number };
 
 const position = (sample: MeterSample) => (sample.from + sample.to) / 2;
@@ -21,12 +19,9 @@ const x = (percent: number) => padding + percent / 100 * (width - 2 * padding);
 
 function pricedRuns(samples: MeterSample[] = []): PricedSegment[][] {
   const runs: PricedSegment[][] = [];
-  for (const sample of samples) {
-    const { from, to, costMicros } = sample;
-    if (Math.abs(to - from - segmentWidth) > tolerance || costMicros == null) continue;
-    const point = { ...sample, costMicros };
+  for (const point of pricedQuotaSegments(samples)) {
     const run = runs.at(-1);
-    if (run && Math.abs(run[run.length - 1].to - from) < tolerance) run.push(point);
+    if (run && Math.abs(run[run.length - 1].to - point.from) < 0.000001) run.push(point);
     else runs.push([point]);
   }
   return runs;
@@ -51,16 +46,10 @@ function smoothPath(points: Coordinate[]): string {
 }
 
 function makePlot(basis: QuotaWindowBasis) {
-  const series = [
-    { key: 'current', label: '本窗口', runs: pricedRuns(basis.current.samples), dates: undefined },
-    { key: 'previous', label: '上个窗口', runs: pricedRuns(basis.previous?.samples), dates: undefined },
-    ...(basis.earlier ?? []).slice(0, 2).map((cycle, index) => {
-      const from = parseUtcTimestamp(cycle.from);
-      const through = parseUtcTimestamp(cycle.through);
-      return { key: `earlier-${index + 2}`, label: `${index + 2} 轮前`, runs: pricedRuns(cycle.samples),
-        dates: Number.isFinite(from) && Number.isFinite(through) && from <= through ? readingTime.formatRange(from, through) : undefined };
-    }),
-  ].map(line => ({ ...line, segments: line.runs.flat() }));
+  const series = [basis.current, ...historicalRounds(basis).slice(0, 3)].map((cycle, index) => {
+    const runs = pricedRuns(cycle?.samples);
+    return { key: ['current', 'previous', 'earlier-2', 'earlier-3'][index], index, runs, segments: runs.flat() };
+  });
   const segments = series.flatMap(line => line.segments);
   const largest = Math.max(0.04, ...segments.map(sample => sample.costMicros / 1_000_000));
   const idealStep = largest / 4;
@@ -83,22 +72,21 @@ function makePlot(basis: QuotaWindowBasis) {
   return { lines, costTicks, y };
 }
 
-function dollars(micros: number): string {
-  return micros > 0 && micros < 10_000 ? '<US$0.01' : dollarFormat.format(micros / 1_000_000);
-}
-
 export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
+  const i18n = useI18n();
+  const label = (index: number) => index === 0 ? i18n.t('currentWindow')
+    : index === 1 ? i18n.t('previousWindow') : i18n.t('earlierWindow', { count: index });
   const { lines, costTicks, y } = useMemo(() => makePlot(basis), [basis]);
   const [selection, setSelection] = useState<number>();
   const [hidden, setHidden] = useState<string[]>([]);
-  if (!lines.some(line => line.segments.length > 0)) return <p className="quota-meta">暂无已计价的完整 5% 分段</p>;
+  if (!lines.some(line => line.segments.length > 0)) return <p className="quota-meta">{i18n.t('pending')}</p>;
 
   const visible = lines.filter(line => !hidden.includes(line.key));
   const positions = [...new Set(visible.flatMap(line => line.segments.map(position)))].sort((a, b) => a - b);
   const selected = selection !== undefined && positions.includes(selection) ? selection : undefined;
   const readings = selected === undefined ? [] : visible.flatMap(line => {
     const segment = line.segments.find(sample => sample.from <= selected && selected < sample.to);
-    return segment ? [{ key: line.key, label: line.label, segment }] : [];
+    return segment ? [{ key: line.key, label: label(line.index), segment }] : [];
   });
 
   function inspect(event: PointerEvent<SVGSVGElement>) {
@@ -129,31 +117,31 @@ export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
   }
 
   return (
-    <section className="quota-basis-chart" aria-label="额度分段费用">
+    <section className="quota-basis-chart" aria-label={i18n.t('trend')}>
       <div className="quota-basis-chart-heading">
-        <strong>每 5% 额度的 API 等值费用</strong>
+        <strong>{i18n.t('perSegment')}</strong>
         <div className="quota-basis-legend">
-          {lines.map(line => <button key={line.key} type="button" data-cycle={line.key} title={line.dates}
+          {lines.map(line => <Button key={line.key} size="xs" variant="ghost" type="button" data-cycle={line.key}
             disabled={line.segments.length === 0} aria-pressed={line.segments.length > 0 && !hidden.includes(line.key)}
-            onClick={() => toggle(line.key)}><i />{line.label}</button>)}
+            onClick={() => toggle(line.key)}><i />{label(line.index)}</Button>)}
         </div>
       </div>
       <div className="quota-basis-plot">
         <div className="quota-basis-ticks" aria-hidden="true">
-          {costTicks.map(value => <span key={value} style={{ top: `${y(value)}px` }}>${numberFormat.format(value)}</span>)}
+          {costTicks.map(value => <span key={value} style={{ top: `${y(value)}px` }}>{i18n.usd(value)}</span>)}
         </div>
         <div>
-          <div className="quota-basis-canvas" tabIndex={0} role="group" aria-label="用方向键查看额度区间和费用"
+          <div className="quota-basis-canvas" tabIndex={0} role="group" aria-label={i18n.t('trendKeyboard')}
             onKeyDown={navigate} onBlur={() => setSelection(undefined)}>
             <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"
-              role="img" aria-label="每消耗 5 个百分点的 API 等值费用"
+              role="img" aria-label={i18n.t('perSegment')}
               onPointerDown={inspect} onPointerMove={inspect} onPointerLeave={() => setSelection(undefined)}>
               {costTicks.map(value => <line className="quota-basis-grid" key={value}
                 x1={padding} x2={width - padding} y1={y(value)} y2={y(value)} />)}
               <g className="quota-basis-curves">
                 {[...visible].reverse().map(line => (
                   <g key={line.key} data-cycle={line.key}>
-                    {line.paths.map(path => <path key={path} className="quota-basis-line" d={path} />)}
+                    {line.paths.map(path => <path key={path} className="quota-basis-line" d={path} pathLength={1} />)}
                   </g>
                 ))}
               </g>
@@ -163,15 +151,15 @@ export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
               {readings.map(({ key, segment }) => <circle key={key} data-cycle={key} className="quota-basis-point"
                 cx={x(position(segment))} cy={y(segment.costMicros / 1_000_000)} r="4" />)}
             </svg>
-            {positions.length === 0 ? <p className="quota-basis-empty">选择周期查看曲线</p> : null}
+            {positions.length === 0 ? <p className="quota-basis-empty">{i18n.t('selectRound')}</p> : null}
             {selected !== undefined && readings.length > 0 ? (
               <div className="tip quota-basis-reading" role="tooltip" data-side={selected < 50 ? 'end' : 'start'}>
                 {readings.map(({ key, label, segment }) => (
                   <div className="quota-basis-tooltip-entry" data-cycle={key} key={key}>
-                    <div className="row"><span><i />{label}</span><strong>{dollars(segment.costMicros)}</strong></div>
+                    <div className="row"><span><i />{label}</span><strong>{i18n.usd(segment.costMicros / 1_000_000)}</strong></div>
                     <div className="row">
-                      <span>{numberFormat.format(segment.from)}%–{numberFormat.format(segment.to)}%</span>
-                      {segment.tokens !== undefined ? <span>{formatTokens(segment.tokens)} Token</span> : null}
+                      <span>{i18n.percent(segment.from / 100)}–{i18n.percent(segment.to / 100)}</span>
+                      {segment.tokens !== undefined ? <span>{i18n.tokens(segment.tokens)} {i18n.t('tokens')}</span> : null}
                     </div>
                   </div>
                 ))}
@@ -179,9 +167,9 @@ export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
             ) : null}
           </div>
           <div className="quota-basis-axis" aria-hidden="true">
-            {usageTicks.map(value => <span key={value}>{value}%</span>)}
+            {usageTicks.map(value => <span key={value}>{i18n.percent(value / 100)}</span>)}
           </div>
-          <p className="quota-basis-x-title">已用额度</p>
+          <p className="quota-basis-x-title">{i18n.t('usedQuota')}</p>
         </div>
       </div>
     </section>

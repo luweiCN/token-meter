@@ -106,6 +106,10 @@ final class QuotaDisplayModelTests: XCTestCase {
         XCTAssertEqual(balance.compact, "12,345.68 积分")
         XCTAssertEqual(balance.full, "12,345.67891234 积分")
         XCTAssertEqual(AccountCredits.codex(.amount(0.003)).displayBalance?.compact, "<0.01 积分")
+        XCTAssertEqual(AccountCredits.codex(.amount(0.00999)).displayBalance?.compact, "<0.01 积分")
+        XCTAssertEqual(AccountCredits.codex(.amount(0.01)).displayBalance?.compact, "0.01 积分")
+        XCTAssertEqual(AccountCredits.codex(.amount(1.235)).displayBalance?.compact, "1.24 积分")
+        XCTAssertEqual(AccountCredits.codex(.amount(2.1)).displayBalance?.compact, "2.1 积分")
         XCTAssertEqual(AccountCredits.codex(.unlimited).displayBalance?.compact, "积分不限额")
         XCTAssertEqual(AccountCredits.codex(.available).displayBalance?.compact, "有可用积分")
         for absent in [CodexCreditBalance.amount(0), .amount(-1), .unavailable, .noCredits] {
@@ -117,6 +121,38 @@ final class QuotaDisplayModelTests: XCTestCase {
         XCTAssertNil(AccountCredits.claude(prepaid: nil, extraUsage: extra).displayBalance)
         let prepaid = ClaudeCreditAmount(value: 12.34, currency: "USD")
         XCTAssertEqual(AccountCredits.claude(prepaid: prepaid, extraUsage: nil).displayBalance?.full, prepaid.displayText)
+    }
+
+    func testCreditsBadgeRequiresExhaustedPrimaryQuotaAndAvailableCredits() {
+        func model(
+            primaryUsed: Double, secondaryUsed: Double = 100,
+            balance: CodexCreditBalance?, status: UsageStatus = .ok
+        ) -> QuotaDisplayModel {
+            QuotaDisplayModel(snapshot: .init(
+                providerId: "codex", displayName: "Codex", status: status, fetchedAt: Date(),
+                summary: nil, message: nil, groups: [
+                    .init(id: "codex", title: "Codex", subtitle: nil, items: [
+                        metric(id: "primary", used: primaryUsed, windowMinutes: 300),
+                        metric(id: "weekly", used: 20, windowMinutes: 10_080)
+                    ]),
+                    .init(id: "spark", title: "Spark", subtitle: nil, items: [
+                        metric(id: "secondary", used: secondaryUsed, windowMinutes: 300)
+                    ])
+                ], accountCredits: balance.map(AccountCredits.codex)
+            ))
+        }
+
+        XCTAssertTrue(model(primaryUsed: 100, balance: .amount(0.003)).usesCredits)
+        XCTAssertTrue(model(primaryUsed: 100, balance: .available, status: .warning).usesCredits)
+        XCTAssertTrue(model(primaryUsed: 100, balance: .unlimited).usesCredits)
+        let nearlyDepleted = model(primaryUsed: 99.6, balance: .amount(1))
+        XCTAssertFalse(nearlyDepleted.usesCredits)
+        XCTAssertTrue(nearlyDepleted.summaryText.contains("5h <1%"))
+        XCTAssertFalse(model(primaryUsed: 20, balance: .amount(1)).usesCredits)
+        XCTAssertFalse(model(primaryUsed: 100, balance: .amount(0)).usesCredits)
+        XCTAssertFalse(model(primaryUsed: 100, balance: .noCredits).usesCredits)
+        XCTAssertFalse(model(primaryUsed: 100, balance: nil).usesCredits)
+        XCTAssertFalse(model(primaryUsed: 100, balance: .amount(1), status: .error).usesCredits)
     }
 
     func testWarningHelpMatchesTheWindowOrProviderThatTriggeredIt() {

@@ -10,11 +10,13 @@ public final class SettingsStore {
     }
 
     public func importConfigIfNeeded(_ config: TokenMeterConfig) throws {
-        let count = try database.query("SELECT count(*) AS count FROM settings")[0].int("count") ?? 0
-        guard count == 0 else { return }
-
         try database.execute("BEGIN IMMEDIATE")
         do {
+            let count = try database.query("SELECT count(*) AS count FROM settings")[0].int("count") ?? 0
+            guard count == 0 else {
+                try database.execute("COMMIT")
+                return
+            }
             try set("menuBar.primaryProviderId", value: .text(config.menuBar.primaryProviderId ?? ""), version: 1, updatedBy: .importer)
             try set("scan.autoRefreshSeconds", value: .int(300), version: 1, updatedBy: .importer)
             try setJSON("filters.enabledAgentKinds", json: jsonString(LocalAgentKind.allCases.map(\.rawValue)), version: 1, updatedBy: .importer)
@@ -48,14 +50,15 @@ public final class SettingsStore {
     }
 
     public func snapshot() throws -> SettingsSnapshot {
-        let version = Int(try database.query("SELECT coalesce(max(version), 0) AS version FROM settings")[0].int("version") ?? 0)
+        let version = try settingsVersion()
         let primaryProviderId = try settingString("menuBar.primaryProviderId")
         let autoRefreshSeconds = Int(try settingInt("scan.autoRefreshSeconds") ?? 300)
         let enabledAgentKinds = try settingStringArray("filters.enabledAgentKinds") ?? []
         let providerRows = try database.query(
             """
             SELECT provider_id, enabled, display_name, menu_rank, show_in_menu_bar, show_in_charts,
-                   menubar_glyph_window, menubar_number_window, menubar_glyph_windows, menubar_number_windows
+                   menubar_glyph_window, menubar_number_window, menubar_glyph_windows, menubar_number_windows,
+                   show_plan_in_popover
             FROM provider_config_overrides
             ORDER BY menu_rank ASC, provider_id ASC
             """
@@ -71,7 +74,8 @@ public final class SettingsStore {
                 menuBarGlyphWindow: row.string("menubar_glyph_window").flatMap(MenuBarWindowChoice.init(rawValue:)),
                 menuBarNumberWindow: row.string("menubar_number_window").flatMap(MenuBarWindowChoice.init(rawValue:)),
                 menuBarGlyphWindows: Self.windowLabels(from: row.string("menubar_glyph_windows")),
-                menuBarNumberWindows: Self.windowLabels(from: row.string("menubar_number_windows"))
+                menuBarNumberWindows: Self.windowLabels(from: row.string("menubar_number_windows")),
+                showPlanInPopover: row.int("show_plan_in_popover").map { $0 == 1 }
             )
         }
 
@@ -85,7 +89,9 @@ public final class SettingsStore {
             menuBarAppearance: menuBarAppearance(),
             displayCurrency: (try? settingString("display.currency"))
                 .flatMap(DisplayCurrency.init(rawValue:)) ?? .cny,
-            codexResetAutoRedeemEnabled: (try? settingInt("codex.resetCredits.autoRedeemEnabled")) == 1
+            codexResetAutoRedeemEnabled: (try? settingInt("codex.resetCredits.autoRedeemEnabled")) == 1,
+            appLanguage: try database.query("SELECT app_language FROM app_settings WHERE id = 1")
+                .first?.string("app_language").flatMap(AppLanguage.init(rawValue:)) ?? .system
         )
     }
 
@@ -126,6 +132,27 @@ public final class SettingsStore {
         try set("menubar.pinnedBalanceProviderId", value: .text(providerId ?? ""), updatedBy: .swift)
     }
 
+    public func setShowPlanInPopover(
+        _ show: Bool?, for providerId: String, updatedBy: SettingsUpdatedBy = .swift
+    ) throws {
+        try database.execute("BEGIN IMMEDIATE")
+        do {
+            try database.execute(
+                """
+                INSERT INTO provider_config_overrides(provider_id, show_plan_in_popover)
+                VALUES (?, ?) ON CONFLICT(provider_id) DO UPDATE
+                SET show_plan_in_popover = excluded.show_plan_in_popover, updated_at = CURRENT_TIMESTAMP
+                """,
+                [.text(providerId), show.map { .int($0 ? 1 : 0) } ?? .null]
+            )
+            try set("providers.overridesUpdatedAt", value: .text(Date().ISO8601Format()), updatedBy: updatedBy)
+            try database.execute("COMMIT")
+        } catch {
+            try? database.execute("ROLLBACK")
+            throw error
+        }
+    }
+
     public func apply(
         _ patch: SettingsPatch,
         expectedVersion: Int,
@@ -154,6 +181,11 @@ public final class SettingsStore {
             if let enabledAgentKinds = patch.enabledAgentKinds {
                 try validateEnabledAgentKinds(enabledAgentKinds)
                 try setJSON("filters.enabledAgentKinds", json: jsonString(enabledAgentKinds), version: nextVersion, updatedBy: updatedBy)
+            }
+            if let appLanguage = patch.appLanguage {
+                try database.execute("UPDATE app_settings SET app_language = ? WHERE id = 1", [.text(appLanguage.rawValue)])
+                // 保持 Electron 现有 max(version) 序列，语言值仅存在 app_settings。
+                try setJSON("appSettings.revision", json: "null", version: nextVersion, updatedBy: updatedBy)
             }
             try database.execute("COMMIT")
         } catch {

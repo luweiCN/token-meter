@@ -13,7 +13,7 @@ enum UsageNotificationAuthorizationState: Equatable {
 protocol UsageNotificationDelivering: AnyObject {
     func authorizationState() async -> UsageNotificationAuthorizationState
     func requestAuthorization() async -> UsageNotificationAuthorizationState
-    func deliver(_ events: [UsageNotificationEvent])
+    func deliver(_ events: [UsageNotificationEvent], strings: MenuBarStrings)
     func openNotificationSettings()
 }
 
@@ -44,11 +44,9 @@ final class UsageNotificationCenter: UsageNotificationDelivering {
         return await authorizationState()
     }
 
-    func deliver(_ events: [UsageNotificationEvent]) {
+    func deliver(_ events: [UsageNotificationEvent], strings: MenuBarStrings) {
         for event in events {
-            let content = UNMutableNotificationContent()
-            content.title = title(for: event)
-            content.body = body(for: event)
+            let content = Self.content(for: event, strings: strings)
 
             let request = UNNotificationRequest(
                 identifier: "tokenmeter.\(UUID().uuidString)",
@@ -67,34 +65,33 @@ final class UsageNotificationCenter: UsageNotificationDelivering {
         NSWorkspace.shared.open(url)
     }
 
-    private func title(for event: UsageNotificationEvent) -> String {
+    static func content(for event: UsageNotificationEvent, strings: MenuBarStrings) -> UNNotificationContent {
+        let content = UNMutableNotificationContent()
         switch event {
-        case let .resetCreditsAdded(_, providerName, _, _):
-            return "\(providerName) 新增重置卡"
-        case let .resetCreditsConsumed(_, providerName, _, _):
-            return "\(providerName) 重置卡减少"
-        case let .quotaRefreshed(_, providerName, _):
-            return "\(providerName) 额度已刷新"
-        case let .quotaDepleted(_, providerName, _):
-            return "\(providerName) 额度已用尽"
-        case let .quotaThresholdCrossed(_, providerName, _, _, _):
-            return "\(providerName) 额度告警"
+        case let .resetCreditsAdded(_, provider, added, total):
+            content.title = strings("\(provider) 新增重置卡", "\(provider) reset cards added")
+            content.body = strings("新增 \(added) 张，当前共 \(total) 张", "\(added) added · \(total) available")
+        case let .resetCreditsConsumed(_, provider, removed, remaining):
+            content.title = strings("\(provider) 重置卡减少", "\(provider) reset cards used or expired")
+            content.body = strings("减少 \(removed) 张，剩余 \(remaining) 张", "\(removed) removed · \(remaining) remaining")
+        case let .quotaRefreshed(_, provider, label):
+            let metric = localizedMetricLabel(label, strings: strings)
+            content.title = strings("\(provider) 额度已刷新", "\(provider) quota refreshed")
+            content.body = strings("\(metric) 已恢复", "\(metric) is available again")
+        case let .quotaDepleted(_, provider, label):
+            let metric = localizedMetricLabel(label, strings: strings)
+            content.title = strings("\(provider) 额度已用尽", "\(provider) quota depleted")
+            content.body = strings("\(metric) 剩余 0%", "\(metric) has 0% remaining")
+        case let .quotaThresholdCrossed(_, provider, label, used, threshold):
+            let metric = localizedMetricLabel(label, strings: strings)
+            content.title = strings("\(provider) 额度提醒", "\(provider) quota alert")
+            content.body = strings("\(metric) 已用 \(used)%，已达 \(threshold)% 提醒阈值", "\(metric): \(used)% used · \(threshold)% alert threshold")
         }
+        return content
     }
 
-    private func body(for event: UsageNotificationEvent) -> String {
-        switch event {
-        case let .resetCreditsAdded(_, _, addedCount, totalCount):
-            return "新增 \(addedCount) 张，当前共 \(totalCount) 张"
-        case let .resetCreditsConsumed(_, _, removedCount, remainingCount):
-            return "减少 \(removedCount) 张（已使用或过期），剩余 \(remainingCount) 张"
-        case let .quotaRefreshed(_, _, metricLabel):
-            return "\(metricLabel) 已恢复"
-        case let .quotaDepleted(_, _, metricLabel):
-            return "\(metricLabel) 已到 0%"
-        case let .quotaThresholdCrossed(_, _, metricLabel, usedPercent, thresholdPercent):
-            return "\(metricLabel) 已用 \(usedPercent)%，超过 \(thresholdPercent)% 阈值"
-        }
+    private static func localizedMetricLabel(_ label: String, strings: MenuBarStrings) -> String {
+        label.split(separator: " ", omittingEmptySubsequences: false).map { strings.quotaLabel(String($0)) }.joined(separator: " ")
     }
 
     private static func authorizationState(from status: UNAuthorizationStatus) -> UsageNotificationAuthorizationState {

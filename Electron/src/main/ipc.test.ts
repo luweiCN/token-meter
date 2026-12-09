@@ -68,6 +68,14 @@ const mockSwiftClient = vi.hoisted(() => ({
   )
 }));
 
+const mockWindowUsage = vi.hoisted(() => ({ queryWindowReport: vi.fn(), saveActiveTokenPlan: vi.fn() }));
+
+vi.mock('./windowUsage.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./windowUsage.js')>(),
+  queryWindowReport: mockWindowUsage.queryWindowReport,
+  saveActiveTokenPlan: mockWindowUsage.saveActiveTokenPlan,
+}));
+
 vi.mock('./database.js', () => ({
   openTokenMeterDatabase: vi.fn(() => mockDatabase.instance)
 }));
@@ -196,6 +204,7 @@ const allowedIpcChannels: Record<string, true> = {
   'overview:dayModelBreakdown': true,
   'overview:dayProjectBreakdown': true,
   'index:fullReindex': true,
+  'index:scanNow': true,
   'index:isScanning': true,
   'index:setRootEnabled': true,
   'index:status': true,
@@ -231,13 +240,13 @@ const allowedPreloadApiShape: Record<string, string[]> = {
   devices: ['query'],
   pairing: ['start', 'decide', 'cancel', 'copy', 'list', 'remove', 'takeInvitation', 'onInvitation', 'onUpdate'],
   overview: ['dayModelBreakdown', 'dayProjectBreakdown', 'onInvalidate', 'onSessionEvent', 'query', 'subagentBreakdown'],
-  index: ['isScanning', 'onScanProgress', 'setRootEnabled', 'startFullReindex', 'status'],
+  index: ['isScanning', 'onScanProgress', 'scanNow', 'setRootEnabled', 'startFullReindex', 'status'],
   models: ['devices', 'query', 'trend'],
   notifications: ['requestAuthorization', 'state'],
   opencodeGo: ['login', 'logout', 'status'],
   projects: ['detail', 'list'],
   sessions: ['projects', 'query', 'trend'],
-  settings: ['get', 'onOpenRequested', 'takeOpenRequest', 'update'],
+  settings: ['get', 'onChanged', 'onOpenRequested', 'takeOpenRequest', 'update'],
   windowControls: ['setButtonsVisible'],
   windows: ['preferences', 'previewTokenPlans', 'refresh', 'report', 'saveActiveTokenPlan', 'savePreferences']
 };
@@ -363,7 +372,8 @@ describe('Electron secure scaffold', () => {
     const patch = {
       menuBarPrimaryProviderId: 'claude-code',
       autoRefreshSeconds: 60,
-      enabledAgentKinds: ['claudeCode', 'omp']
+      enabledAgentKinds: ['claudeCode', 'omp'],
+      providerShowPlanInPopover: { codex: false }
     };
     mockSwiftClient.notifySwift.mockResolvedValue({ ok: true, result: { status: 'settingsApplied' } });
     const updateHandler = registerAndFindHandler('settings:update');
@@ -391,6 +401,42 @@ describe('Electron secure scaffold', () => {
 
     expect(mockSettingsRepository.update).toHaveBeenCalledWith(patch, 3);
     expect(mockSwiftClient.notifySwift).toHaveBeenCalledWith('settingsChanged', { version: '4' });
+  });
+
+  it('returns the quota report intact even when a timed filter contains local model rows', async () => {
+    const report = { localDevice: 'local', accounts: [], models: [
+      { deviceId: 'local', model: 'gemini-3-pro', tokens: 640, costMicros: 5_000, cacheHit: 0.7 },
+    ] };
+    mockWindowUsage.queryWindowReport.mockResolvedValue(report);
+    const query = registerAndFindHandler('windows:report');
+    const filter = { fromEpochMs: 1_000, toEpochMs: 5_000, provider: 'antigravity' };
+
+    await expect(query({} as never, filter)).resolves.toBe(report);
+    await expect(query({} as never)).resolves.toBe(report);
+    expect(mockWindowUsage.queryWindowReport.mock.calls).toEqual([[filter], [{}]]);
+  });
+
+  it('notifies Swift of a changed default Token plan without waiting for its reply', async () => {
+    mockWindowUsage.saveActiveTokenPlan.mockResolvedValueOnce(true);
+    let rejectReply: (error: Error) => void = () => {};
+    const reply = new Promise<never>((_resolve, reject) => { rejectReply = reject; });
+    mockSwiftClient.notifySwift.mockReturnValueOnce(reply);
+    const save = registerAndFindHandler('windows:saveActiveTokenPlan');
+    const plan = { id: 'daily', name: 'Daily', entries: [{ modelId: 'gpt-5', mode: 'share', quantity: 10_000 }] };
+
+    await expect(save({} as never, 'codex', plan)).resolves.toBe(true);
+    expect(mockWindowUsage.saveActiveTokenPlan).toHaveBeenCalledWith('codex', plan);
+    expect(mockSwiftClient.notifySwift).toHaveBeenCalledExactlyOnceWith('settingsChanged', { version: '3' });
+    rejectReply(new Error('Swift IPC unavailable'));
+  });
+
+  it('does not notify Swift when the default Token plan is unchanged or the save fails', async () => {
+    mockWindowUsage.saveActiveTokenPlan.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('Save failed'));
+    const save = registerAndFindHandler('windows:saveActiveTokenPlan');
+
+    await expect(save({} as never, 'codex', null)).resolves.toBe(false);
+    await expect(save({} as never, 'codex', null)).rejects.toThrow('Save failed');
+    expect(mockSwiftClient.notifySwift).not.toHaveBeenCalled();
   });
 
   it('settings:update surfaces Swift failure responses with the requested version instead of reporting applied', async () => {
@@ -543,6 +589,7 @@ describe('Electron secure scaffold', () => {
 
     emit({ kind: 'agent.sessionEvent', agent: 'claudeCode', event: 'heartbeat', sessionId: 's-1' });
     emit({ kind: 'agent.sessionEvent', agent: 'codex', event: 'blocked', sessionId: 's-2' });
+    emit({ kind: 'agent.sessionEvent', agent: 'dsh', event: 'idle', sessionId: 's-3' });
 
     expect(send).toHaveBeenCalledWith('session:stateChanged', {
       sourceKind: 'claude_jsonl',
@@ -554,6 +601,7 @@ describe('Electron secure scaffold', () => {
       sessionKey: 's-2',
       event: 'blocked'
     });
+    expect(send).toHaveBeenCalledWith('session:stateChanged', { sourceKind: 'dsh_jsonl', sessionKey: 's-3', event: 'idle' });
     expect(send).not.toHaveBeenCalledWith('dashboard:invalidate');
   });
 
@@ -571,6 +619,7 @@ describe('Electron secure scaffold', () => {
 
     send.mockClear();
     emit({ kind: 'agent.sessionEvent', agent: 'claudeCode', event: 'stop', sessionId: 's-1' });
+    expect(send).toHaveBeenCalledWith('session:stateChanged', { sourceKind: 'claude_jsonl', sessionKey: 's-1', event: 'stop' });
     expect(send).toHaveBeenCalledWith('dashboard:invalidate');
 
     send.mockClear();

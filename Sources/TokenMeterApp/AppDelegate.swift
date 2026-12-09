@@ -7,6 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: ProviderStore?
     private var statusBarController: StatusBarController?
     private var refreshTimer: Timer?
+    private var liveSessionTimer: Timer?
+    private var logWatcher: LocalLogDirectoryWatcher?
+    private var watchedScanTask: Task<Void, Never>?
+    private var pendingLogRoots: Set<Int64> = []
     private var accountWatcher: SnapshotWatcher?
     private var usageWatcher: SnapshotWatcher?
     private let mainInterface = ElectronMainInterfaceLauncher()
@@ -40,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.store = store
         self.statusBarController = StatusBarController(store: store, mainInterfaceLauncher: mainInterface)
         accountWatcher = SnapshotWatcher(file: store.accountFeed.snapshotURL) { [weak store] in
-            Task { @MainActor in await store?.reloadAccountSnapshots() }
+            Task { @MainActor in await store?.reloadAccountSnapshots(fromFileChange: true) }
         }
         usageWatcher = SnapshotWatcher(file: DesktopNode.summaryURL(in: DesktopNode.directory)) { [weak store] in
             Task { @MainActor in await store?.reloadDailyNodeSummary() }
@@ -48,6 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let ipcServer = TokenMeterIPCServer(store: store)
         try? ipcServer.start()
         self.ipcServer = ipcServer
+        ipcServer.onAgentSessionEvent = { [weak self] in self?.updateLiveSessionTimer() }
+        ipcServer.reapAgentSessions()
+        updateLiveSessionTimer()
+        bindLogWatcher(to: store)
 
         startupTask?.cancel()
         startupTask = Task { [weak self] in
@@ -56,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let ipcServer = self.ipcServer else { return }
             await store.reloadAccountSnapshots()
             guard !Task.isCancelled else { return }
+            store.refreshQuotaReport()
             await store.reloadTodaySummary()
             guard !Task.isCancelled else { return }
             self.statusBarController?.preparePopover()
@@ -101,6 +110,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
     }
 
+    private func bindLogWatcher(to store: ProviderStore) {
+        let watcher = LocalLogDirectoryWatcher { [weak self] ids in
+            Task { @MainActor in self?.scheduleWatchedScan(ids) }
+        }
+        logWatcher = watcher
+        store.$settingsSnapshot
+            .sink { [weak self] settings in self?.updateLogWatcher(settings: settings) }
+            .store(in: &cancellables)
+    }
+
+    private func updateLogWatcher(settings: SettingsSnapshot?) {
+        if let roots = try? store?.watchedLogRoots(settings: settings) {
+            logWatcher?.update(roots: roots)
+        }
+    }
+
+    private func scheduleWatchedScan(_ ids: Set<Int64>) {
+        guard !isTerminating, let store, !store.isScanPaused else { return }
+        pendingLogRoots.formUnion(ids)
+        guard watchedScanTask == nil else { return }
+        watchedScanTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.watchedScanTask = nil }
+            while !Task.isCancelled && !self.pendingLogRoots.isEmpty {
+                let ids = self.pendingLogRoots
+                self.pendingLogRoots.removeAll()
+                let result = await store.refreshLocalAgentIndex(rootIDs: ids)
+                guard !Task.isCancelled else { return }
+                if result.changed { self.ipcServer?.broadcastDataChanged() }
+                if result.busy {
+                    // 保留扫描进行中抵达的文件事件，与外部索引器共用扫描锁。
+                    self.pendingLogRoots.formUnion(ids)
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+    }
+
+    private func updateLiveSessionTimer() {
+        guard store?.hasActiveAgentSessions == true else {
+            liveSessionTimer?.invalidate()
+            liveSessionTimer = nil
+            return
+        }
+        guard liveSessionTimer == nil else { return }
+        liveSessionTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.ipcServer?.reapAgentSessions()
+                self?.updateLiveSessionTimer()
+            }
+        }
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         guard urls.count == 1, let url = urls.first, ElectronMainInterfaceLauncher.isPairingInvitation(url) else { return }
         mainInterface.openPairingInvitation(url)
@@ -112,6 +174,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startupTask = nil
         ipcServer?.stop()
         refreshTimer?.invalidate()
+        liveSessionTimer?.invalidate()
+        liveSessionTimer = nil
+        logWatcher = nil
+        watchedScanTask?.cancel()
+        pendingLogRoots.removeAll()
         accountWatcher = nil
         usageWatcher = nil
         exchangeRateTimer?.invalidate()
@@ -136,10 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
+                self?.updateLogWatcher(settings: self?.store?.settingsSnapshot)
                 await self?.store?.reloadAccountSnapshots()
                 await self?.store?.refreshScheduledLocalIndex()
-                // 扫描是数据更新的唯一定时来源（hooks 事件不再触发扫描），
-                // 扫完必须广播，Electron 页面才知道该重取了。
                 self?.ipcServer?.broadcastDataChanged()
             }
         }

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import TokenMeterCore
 
-// MARK: - 主题（OpenDesign 稿 coolnight，深色原生 / 浅色派生，随弹窗右上角按钮切换）
+// MARK: - 菜单栏弹窗色板
 
 struct MBTheme: Equatable {
     let bg: Color
@@ -14,27 +14,46 @@ struct MBTheme: Equatable {
     let border: Color
     let accent: Color
     let onAccent: Color
+    let cost: Color
     let ok: Color
     let warn: Color
     let danger: Color
+    let tintAccent: Color
+    let tintCost: Color
+    let tintOk: Color
     let tintWarn: Color
     let tintDanger: Color
 
     static let dark = MBTheme(
-        bg: Color(hex: 0x00111E), surface: Color(hex: 0x02182A), surface2: Color(hex: 0x032138),
-        fg: Color(hex: 0xCBE0F0), fg2: Color(hex: 0xA9B1D6), muted: Color(hex: 0x5D84A6),
-        border: Color(hex: 0x033259), accent: Color(hex: 0x0FC5ED), onAccent: Color(hex: 0x011423),
-        ok: Color(hex: 0x44FFB1), warn: Color(hex: 0xFFE073), danger: Color(hex: 0xE52E2E),
-        tintWarn: Color(hex: 0xFFE073).opacity(0.1), tintDanger: Color(hex: 0xE52E2E).opacity(0.12)
+        bg: Color(hex: 0x0B0D11), surface: Color(hex: 0x12161D), surface2: Color(hex: 0x181D26),
+        fg: Color(hex: 0xF1F5F9), fg2: Color(hex: 0x94A3B8), muted: Color(hex: 0x738299),
+        border: Color(hex: 0x222936), accent: Color(hex: 0x22D3EE), onAccent: Color(hex: 0x04151C),
+        cost: Color(hex: 0xA78BFA), ok: Color(hex: 0x34D399), warn: Color(hex: 0xFBBF24), danger: Color(hex: 0xF87171),
+        tintAccent: Color(hex: 0x22D3EE).opacity(0.12), tintCost: Color(hex: 0xA78BFA).opacity(0.12),
+        tintOk: Color(hex: 0x34D399).opacity(0.12), tintWarn: Color(hex: 0xFBBF24).opacity(0.10), tintDanger: Color(hex: 0xF87171).opacity(0.11)
     )
 
     static let light = MBTheme(
-        bg: Color(hex: 0xF2F7FB), surface: Color(hex: 0xFFFFFF), surface2: Color(hex: 0xE9F1F7),
-        fg: Color(hex: 0x0A2540), fg2: Color(hex: 0x3D5A78), muted: Color(hex: 0x4A6B8A),
-        border: Color(hex: 0xD8E6F0), accent: Color(hex: 0x0895BD), onAccent: Color(hex: 0xFFFFFF),
-        ok: Color(hex: 0x0F9D6E), warn: Color(hex: 0x9A7500), danger: Color(hex: 0xC92A2A),
-        tintWarn: Color(hex: 0x9A7500).opacity(0.12), tintDanger: Color(hex: 0xC92A2A).opacity(0.1)
+        bg: Color(hex: 0xF5F6F8), surface: Color(hex: 0xFFFFFF), surface2: Color(hex: 0xF0F2F5),
+        fg: Color(hex: 0x0F172A), fg2: Color(hex: 0x475569), muted: Color(hex: 0x64748B),
+        border: Color(hex: 0xE3E7EE), accent: Color(hex: 0x0891B2), onAccent: Color(hex: 0xFFFFFF),
+        cost: Color(hex: 0x7C3AED), ok: Color(hex: 0x059669), warn: Color(hex: 0xB45309), danger: Color(hex: 0xDC2626),
+        tintAccent: Color(hex: 0x0891B2).opacity(0.10), tintCost: Color(hex: 0x7C3AED).opacity(0.10),
+        tintOk: Color(hex: 0x059669).opacity(0.10), tintWarn: Color(hex: 0xD97706).opacity(0.09), tintDanger: Color(hex: 0xDC2626).opacity(0.08)
     )
+    // 浅色模式的小字使用同色系深色，以便在淡底上保持可读性。
+    var accentText: Color { self == .light ? Color(hex: 0x0E7490) : accent }
+    var okText: Color { self == .light ? Color(hex: 0x047857) : ok }
+
+    func quotaColors(_ tone: UsageMetricTone) -> (stroke: Color, text: Color, tint: Color) {
+        switch tone {
+        case .ok: return (ok, okText, tintOk)
+        case .warning: return (warn, self == .light ? Color(hex: 0x92400E) : warn, tintWarn)
+        case .bad: return (danger, self == .light ? Color(hex: 0xB91C1C) : danger, tintDanger)
+        case .muted: return (muted, fg2, surface2)
+        }
+    }
+
 }
 
 extension Color {
@@ -126,7 +145,7 @@ extension EnvironmentValues {
 }
 
 enum MenuBarProviderName {
-    static func label(_ providerId: String) -> String {
+    static func label(_ providerId: String, strings: MenuBarStrings = .chinese) -> String {
         switch providerId {
         case "claude-code": return "Claude Code"
         case "codex": return "Codex CLI"
@@ -137,7 +156,7 @@ enum MenuBarProviderName {
         case "hermes": return "Hermes Agent"
         case "dsh": return "DeepSeek Harness"
         case "grok": return "Grok Build"
-        case "qwen-code": return "千问 Code"
+        case "qwen-code": return strings("千问 Code", "Qwen Code")
         case "qoder-cli": return "Qoder CLI"
         case "qoder-desktop": return "Qoder Desktop"
         case "workbuddy": return "WorkBuddy"
@@ -159,13 +178,11 @@ enum MenuBarNumberFormat {
     }
 
     /// 金额显示：美元直接用存储值，人民币按当前汇率换算。两位小数。
-    static func money(_ micros: Int64, currency: DisplayCurrency, usdToCny: Double) -> String {
-        switch currency {
-        case .usd:
-            return String(format: "$%.2f", Double(micros) / 1_000_000)
-        case .cny:
-            return String(format: "¥%.2f", Double(micros) / 1_000_000 * usdToCny)
-        }
+    static func money(_ micros: Int64, currency: DisplayCurrency, usdToCny: Double, compact: Bool = false) -> String {
+        let dollars = Double(micros) / 1_000_000
+        let symbol = currency == .usd ? "$" : "¥"
+        let amount = String(format: "%.2f", currency == .usd ? dollars : dollars * usdToCny)
+        return symbol + (compact && amount.hasSuffix(".00") ? String(amount.dropLast(3)) : amount)
     }
 }
 
@@ -184,6 +201,8 @@ struct PopoverView: View {
     var onOpenMainInterface: () -> Void = {}
     var onOpenSettings: () -> Void = {}
     var onThemeChange: () -> Void = {}
+
+    private var strings: MenuBarStrings { store.menuBarStrings }
 
     private var theme: MBTheme { themeName == "light" ? .light : .dark }
 
@@ -228,7 +247,7 @@ struct PopoverView: View {
                         usdToCny: store.exchangeRate.usdToCny
                     )
                 } else {
-                    Text("设备历史汇总暂不可用")
+                    Text(strings("设备历史汇总暂不可用", "Device history unavailable"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(theme.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,7 +283,7 @@ struct PopoverView: View {
 
                     if store.settingsSnapshot?.menuBarAppearance.showPeakSection != false,
                        store.peakPricingRows.contains(where: { $0.tier.phase(at: Date()) != .notYetEffective }) {
-                        SectionBlock(title: "峰谷时段") {
+                        SectionBlock(title: strings("峰谷时段", "Peak pricing")) {
                             PeakPricingSection(rows: store.peakPricingRows)
                         }
                         PanelDivider()
@@ -287,13 +306,17 @@ struct PopoverView: View {
                     }
 
                     if !store.displayProviderSnapshots.isEmpty {
-                        SectionBlock(title: "账户额度") {
+                        SectionBlock(title: strings("账户额度", "Account quotas")) {
                             VStack(spacing: 8) {
                                 ForEach(store.displayProviderSnapshots, id: \.providerId) { snapshot in
                                     QuotaGroupView(
                                         snapshot: snapshot,
+                                        strings: strings,
                                         isExpanded: resolvedExpandedProviderId == snapshot.providerId,
                                         isRefreshing: store.isRefreshingQuota(for: snapshot.providerId),
+                                        estimate: store.quotaEstimate(for: snapshot),
+                                        displayCurrency: store.displayCurrency,
+                                        usdToCny: store.exchangeRate.usdToCny,
                                         onToggleExpanded: {
                                             expandedProviderId = resolvedExpandedProviderId == snapshot.providerId
                                                 ? "" : snapshot.providerId
@@ -336,10 +359,9 @@ struct PopoverView: View {
         }
         .frame(width: 378, height: panelHeight, alignment: .top)
         .background(theme.surface)
-        .background(PopoverChromeTint(
-            color: themeName == "light"
-                ? NSColor(red: 1, green: 1, blue: 1, alpha: 1)
-                : NSColor(red: 0x02 / 255.0, green: 0x18 / 255.0, blue: 0x2A / 255.0, alpha: 1)))
+        .background(PopoverChromeTint(color: NSColor(theme.surface)))
+        .environment(\.menuBarStrings, strings)
+        .environment(\.locale, strings.locale)
         .environment(\.mbTheme, theme)
         .environment(\.colorScheme, themeName == "light" ? .light : .dark)
         .onAppear {
@@ -356,7 +378,8 @@ struct PopoverView: View {
     private var sourceLineText: String {
         guard let updatedAt = store.localIndexUpdatedAt else { return store.localIndexStatusText }
         let minutes = max(0, Int(Date().timeIntervalSince(updatedAt) / 60))
-        let ago = minutes == 0 ? "刚刚" : "\(minutes) 分钟前"
+        let ago = minutes == 0
+            ? strings("刚刚", "Just now") : strings("\(minutes) 分钟前", "\(minutes) min ago")
         return "\(store.localIndexStatusText) · \(ago)"
     }
 }
@@ -364,6 +387,7 @@ struct PopoverView: View {
 // MARK: - .head：logo + TokenMeter + 日期 + 主题按钮
 
 private struct PanelHead: View {
+    @Environment(\.menuBarStrings) private var strings
     @ObservedObject var store: ProviderStore
     @Binding var themeName: String
     @Environment(\.mbTheme) private var theme
@@ -409,16 +433,13 @@ private struct PanelHead: View {
             }
             .buttonStyle(.plain)
         .focusable(false)
-            .help("切换外观")
+            .help(strings("切换外观", "Switch appearance"))
         }
         .padding(EdgeInsets(top: 20, leading: 16, bottom: 10, trailing: 16))
     }
 
     private var dateText: String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 EEE"
-        return formatter.string(from: Date())
+        strings.date(Date(), .dateTime.month(.abbreviated).day().weekday(.abbreviated))
     }
 }
 
@@ -468,6 +489,7 @@ private extension View {
 }
 
 private struct TodayBlock: View {
+    @Environment(\.menuBarStrings) private var strings
     let summary: MenuTodayUsage
     let monthActivity: [DayActivity]?
     let displayCurrency: DisplayCurrency
@@ -482,7 +504,7 @@ private struct TodayBlock: View {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(summary.usage.tokenAmount.dailyText)
                         .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(theme.fg)
+                        .foregroundStyle(theme.accent)
                         .monospacedDigit()
                         .rollingNumber(value: summary.usage.tokens)
                     Text("tokens")
@@ -491,13 +513,14 @@ private struct TodayBlock: View {
                 }
 
                 HStack(spacing: 0) {
-                    Text("花费 ")
-                    Text(verbatim: summary.usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny))
-                        .foregroundStyle(theme.fg2)
+                    Text(strings("API 等值", "API eq.") + " ")
+                    Text(verbatim: summary.usage.estimatedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings))
+                        .fontWeight(.semibold)
+                        .foregroundStyle(theme.cost)
                     if let sessions = summary.sessions {
                         Text(" · ")
                         Text(verbatim: "\(sessions)").foregroundStyle(theme.fg2)
-                        Text(" 个会话")
+                        Text(strings(" 个会话", sessions == 1 ? " session" : " sessions"))
                     }
                 }
                 .font(.system(size: 11.5))
@@ -520,7 +543,22 @@ private struct TodayBlock: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(EdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16))
+        .padding(6)
+        .background {
+            let rim = RoundedRectangle(cornerRadius: 9)
+            rim.fill(theme.surface)
+                .overlay {
+                    rim.fill(LinearGradient(colors: [theme.tintAccent, .clear], startPoint: .top, endPoint: .bottom))
+                }
+                .overlay {
+                    rim.strokeBorder(
+                        LinearGradient(colors: [theme.accent.opacity(0.28), theme.border], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1
+                    )
+                }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
         // 浮窗从热力图向下延伸、会覆盖到三张卡片区域；把本块画在 header 其他
         // 兄弟之上，浮窗才不会被后面的卡片盖住。
         .zIndex(1)
@@ -536,6 +574,7 @@ private struct TodayBlock: View {
 /// 还没到的日期不响应悬浮、也不弹浮窗。顶部一行极淡的「一二三四五六日」作列标题，
 /// 不抢视觉但让「第几列是周几」一目了然。
 private struct MonthHeatmapView: View {
+    @Environment(\.menuBarStrings) private var strings
     let days: [DayActivity]
     let displayCurrency: DisplayCurrency
     let usdToCny: Double
@@ -549,8 +588,9 @@ private struct MonthHeatmapView: View {
     private static let columns = 7
     private static let cellSize: CGFloat = 10
     private static let spacing: CGFloat = 3
-    private static let popupWidth: CGFloat = 300
-    private static let weekdayTitles = ["一", "二", "三", "四", "五", "六", "日"]
+    private var weekdayTitles: [String] {
+        strings.isChinese ? ["一", "二", "三", "四", "五", "六", "日"] : ["M", "T", "W", "T", "F", "S", "S"]
+    }
 
     private var calendar: Calendar { Calendar.current }
 
@@ -584,7 +624,7 @@ private struct MonthHeatmapView: View {
             // 标题行：字号收小、字重加粗、透明度压低到恰好可辨，不与点抢视觉；
             // 与点阵的间距收紧到 2.5，避免截图里「标题悬空」的割裂感。
             HStack(spacing: Self.spacing) {
-                ForEach(Array(Self.weekdayTitles.enumerated()), id: \.offset) { _, title in
+                ForEach(Array(weekdayTitles.enumerated()), id: \.offset) { _, title in
                     Text(title)
                         .font(.system(size: 6.5, weight: .semibold))
                         .foregroundStyle(theme.muted.opacity(0.55))
@@ -610,12 +650,19 @@ private struct MonthHeatmapView: View {
                 }
             }
         }
+        .onChange(of: strings) { _ in
+            guard let hoveredDay else { return }
+            HeatmapDetailPopover.shared.update(strings: strings) {
+                detailCard(day: hoveredDay).environment(\.mbTheme, theme)
+            }
+        }
     }
 
     @ViewBuilder
     private func cell(dayNumber: Int) -> some View {
         let activity = byDay[dayText(dayNumber)]
         let tokens = activity?.tokens ?? 0
+        let amount = PopoverTokenAmount(tokens: tokens, unreportedEvents: activity?.tokenUnreportedEvents ?? 0)
         let isFuture = dayNumber > todayDay
         RoundedRectangle(cornerRadius: 2.5)
             .fill(color(tokens: tokens, isFuture: isFuture))
@@ -631,18 +678,14 @@ private struct MonthHeatmapView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(dayLabel(dayNumber)))
-            .accessibilityValue(Text(PopoverTokenAmount(tokens: tokens, unreportedEvents: activity?.tokenUnreportedEvents ?? 0).detail))
+            .accessibilityValue(Text(amount.detail(strings: strings)))
             .onHover { hovering in
                 if isFuture { return }
                 if hovering {
                     pendingClose?.cancel()
                     hoveredDay = dayNumber
-                    let date = dayText(dayNumber)
-                    let models = modelBreakdown(date)
-                    let devices = deviceBreakdown(date)
-                    HeatmapDetailPopover.shared.show(below: NSEvent.mouseLocation) {
-                        detailCard(day: dayNumber, models: models, devices: devices)
-                            .environment(\.mbTheme, theme)
+                    HeatmapDetailPopover.shared.show(below: NSEvent.mouseLocation, strings: strings) {
+                        detailCard(day: dayNumber).environment(\.mbTheme, theme)
                     }
                 } else if hoveredDay == dayNumber {
                     scheduleClose(dayNumber)
@@ -663,72 +706,12 @@ private struct MonthHeatmapView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 
-    @ViewBuilder
-    private func detailCard(day: Int, models: [DailyModelSummary.Row], devices: [DayDeviceUsage]) -> some View {
-        let activity = byDay[dayText(day)]
-        let usage = activity.map(DailyUsage.init(activity:)) ?? .zero
-        VStack(spacing: 0) {
-            arrow
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(dayLabel(day))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(theme.fg)
-
-                HStack(alignment: .top, spacing: 8) {
-                    stat("Token", usage.tokenAmount.dailyText)
-                    stat("花费", usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny))
-                    if activity?.includesAllSessionCounts != false {
-                        stat("会话", "\(activity?.sessions ?? 0)")
-                    }
-                    stat("事件", "\(activity?.events ?? 0)")
-                }
-
-                let band = MonthHeatmapBand.band(for: activity?.tokens ?? 0)
-                HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(band.color(in: theme))
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text("日用量档位 · \(band.rangeLabel)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.fg2)
-                    Spacer(minLength: 4)
-                    let cache = usage.cacheUsage
-                    Text("缓存命中 \(cache.percentText)")
-                        .font(.system(size: 10))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.fg2)
-                        .accessibilityLabel(cache.detail)
-                }
-
-                Rectangle().fill(theme.border).frame(height: 1)
-
-                if models.isEmpty {
-                    Text("当天无模型明细")
-                        .font(.system(size: 11))
-                        .foregroundStyle(theme.muted)
-                        .padding(.vertical, 4)
-                } else {
-                    usageTable("模型", rows: models, name: \.id, usage: \.usage)
-                }
-
-                if !devices.isEmpty {
-                    Rectangle().fill(theme.border).frame(height: 1)
-                    let table = usageTable("设备", rows: devices, name: \.name, usage: \.usage)
-                    if devices.count > 6 {
-                        ScrollView { table }
-                            .frame(height: 140)
-                    } else {
-                        table
-                    }
-                }
-            }
-            .padding(12)
-        }
-        .frame(width: Self.popupWidth, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
+    private func detailCard(day: Int) -> some View {
+        let date = dayText(day)
+        return HeatmapDayDetail(
+            dateLabel: dayLabel(day), activity: byDay[date], models: modelBreakdown(date),
+            devices: deviceBreakdown(date), displayCurrency: displayCurrency, usdToCny: usdToCny
+        )
         .onHover { hovering in
             if hovering {
                 pendingClose?.cancel()
@@ -738,76 +721,6 @@ private struct MonthHeatmapView: View {
         }
     }
 
-    private func usageTable<Row: Identifiable>(
-        _ title: LocalizedStringKey, rows: [Row], name: KeyPath<Row, String>, usage: KeyPath<Row, DailyUsage>
-    ) -> some View {
-        Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 4) {
-            GridRow {
-                Text(title).frame(maxWidth: .infinity, alignment: .leading)
-                Text("Token")
-                Text("花费")
-                Text("命中率")
-            }
-            .font(.system(size: 9.5))
-            .foregroundStyle(theme.muted)
-
-            ForEach(rows) { row in
-                let usage = row[keyPath: usage]
-                GridRow {
-                    Text(verbatim: row[keyPath: name])
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(verbatim: usage.tokenAmount.dailyText)
-                    Text(verbatim: usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny))
-                    Text(verbatim: usage.cacheUsage.percentText)
-                        .accessibilityLabel(usage.cacheUsage.detail)
-                }
-                .font(.system(size: 10.5, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(theme.fg2)
-            }
-        }
-    }
-
-    /// 浮窗顶部的小箭头：浮窗水平居中于鼠标，箭头顶点自然指向被悬浮的格子。
-    private var arrow: some View {
-        let arrowX = Self.popupWidth / 2
-        return Path { path in
-            path.move(to: CGPoint(x: arrowX, y: 0))
-            path.addLine(to: CGPoint(x: arrowX - 6, y: 6))
-            path.addLine(to: CGPoint(x: arrowX + 6, y: 6))
-            path.closeSubpath()
-        }
-        .fill(theme.surface)
-        .overlay {
-            Path { path in
-                path.move(to: CGPoint(x: arrowX, y: 0))
-                path.addLine(to: CGPoint(x: arrowX - 6, y: 6))
-                path.addLine(to: CGPoint(x: arrowX + 6, y: 6))
-                path.closeSubpath()
-            }
-            .stroke(theme.border, lineWidth: 1)
-        }
-        .frame(height: 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func stat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(theme.fg)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(theme.muted)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private func color(tokens: Int64, isFuture: Bool) -> Color {
         // 未来日期用 muted 半透明：浅色模式下也不至于和面板底色糊成一片。
         if isFuture { return theme.muted.opacity(0.3) }
@@ -815,14 +728,10 @@ private struct MonthHeatmapView: View {
     }
 
     private func dayLabel(_ day: Int) -> String {
-        let month = calendar.component(.month, from: Date())
-        let year = calendar.component(.year, from: Date())
-        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else {
-            return "\(month)月\(day)日"
-        }
-        let weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-        let weekday = weekdays[calendar.component(.weekday, from: date) - 1]
-        return "\(month)月\(day)日 · \(weekday)"
+        var components = calendar.dateComponents([.year, .month], from: Date())
+        components.day = day
+        guard let date = calendar.date(from: components) else { return dayText(day) }
+        return strings.date(date, .dateTime.month(.abbreviated).day().weekday(.abbreviated))
     }
 
     private func dayText(_ day: Int) -> String {
@@ -837,6 +746,7 @@ private struct MonthHeatmapView: View {
 // MARK: - .tiles：总计 / 本月 / 本周三张并排卡
 
 private struct OverviewTilesView: View {
+    @Environment(\.menuBarStrings) private var strings
     let stats: MenuUsagePeriods
     let displayCurrency: DisplayCurrency
     let usdToCny: Double
@@ -844,9 +754,9 @@ private struct OverviewTilesView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            tile(title: "总计", usage: stats.total)
-            tile(title: "本月", usage: stats.month)
-            tile(title: "本周", usage: stats.week)
+            tile(title: strings("总计", "All time"), usage: stats.total)
+            tile(title: strings("本月", "This month"), usage: stats.month)
+            tile(title: strings("本周", "This week"), usage: stats.week)
         }
         .padding(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
     }
@@ -854,27 +764,27 @@ private struct OverviewTilesView: View {
     private func tile(title: String, usage: DailyUsage) -> some View {
         let amount = usage.tokenAmount
         let cache = usage.cacheUsage
-        let details = [title, amount.detail, cache.detail].joined(separator: "\n")
+        let details = [title, amount.detail(strings: strings), cache.detail(strings: strings)].joined(separator: "\n")
         return VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(theme.muted)
             Text(verbatim: amount.aggregateText)
                 .font(.system(size: 16, weight: .bold, design: .monospaced))
-                .foregroundStyle(theme.fg)
+                .foregroundStyle(theme.accentText)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-            Text(verbatim: usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny))
+            Text(verbatim: usage.estimatedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings))
                 .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(theme.fg2)
+                .foregroundStyle(theme.cost)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text("缓存命中 \(cache.percentText)")
+            Text(strings(.cacheHit) + " " + cache.percentText(strings: strings))
                 .font(.system(size: 10))
                 .monospacedDigit()
-                .foregroundStyle(theme.fg2)
+                .foregroundStyle(cache.hitRate == nil ? theme.muted : theme.okText)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -1054,6 +964,7 @@ private struct PeakPricingSection: View {
 }
 
 private struct PeakPhaseRow: View {
+    @Environment(\.menuBarStrings) private var strings
     let row: PeakPricingRow
     let now: Date
     @Environment(\.mbTheme) private var theme
@@ -1097,43 +1008,49 @@ private struct PeakPhaseRow: View {
 
     private var phaseLabel: String {
         switch phase {
-        case .peak: return "峰"
-        case .offPeak, .notYetEffective: return "谷"
+        case .peak: return strings("峰", "Peak")
+        case .offPeak, .notYetEffective: return strings("谷", "Off-peak")
         }
     }
 
     private var transitionText: String {
         guard let transition = row.tier.nextTransition(after: now) else { return "" }
-        let time = Self.timeText(transition.at, sameDayAs: now)
+        let time = timeText(transition.at)
         switch transition.phase {
-        case .peak: return "\(time) 转峰"
-        case .offPeak, .notYetEffective: return "\(time) 转谷"
+        case .peak: return strings("\(time) 转峰", "Peak at \(time)")
+        case .offPeak, .notYetEffective: return strings("\(time) 转谷", "Off-peak at \(time)")
         }
     }
 
     /// 时段说明收进悬停提示，行内只留明确标识。
     private var helpText: String {
+        let formatter = DateIntervalFormatter()
+        formatter.locale = strings.locale
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.timeStyle = .short
         let windows = row.tier.beijingPeakRanges.map { start, end in
-            String(format: "%d:00–%d:00", start, end)
+            formatter.string(
+                from: Date(timeIntervalSince1970: TimeInterval(start * 3_600)),
+                to: Date(timeIntervalSince1970: TimeInterval(end * 3_600))
+            )
         }
-        .joined(separator: "、")
+        .joined(separator: strings("、", ", "))
         var lines = [
-            "\(row.brandName)：\(row.modelNames.joined(separator: " / "))",
-            "高峰：\(windows)（北京时间）",
+            row.brandName + strings("：", ": ") + row.modelNames.joined(separator: " / "),
+            strings("高峰：\(windows)（北京时间）", "Peak hours: \(windows) (Beijing time)"),
         ]
         if row.tier.weekdaysOnly {
-            lines.append("仅工作日；周末与法定节假日整天空闲")
+            lines.append(strings("高峰仅限工作日", "Peak pricing applies on working days only"))
         }
         return lines.joined(separator: "\n")
     }
 
     /// 同一天只显示时刻，跨天带日期与星期（用户机器时区，通常是北京）。
-    private static func timeText(_ date: Date, sameDayAs now: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = .current
-        formatter.dateFormat = Calendar.current.isDate(date, inSameDayAs: now) ? "HH:mm" : "M/d (EEE) HH:mm"
-        return formatter.string(from: date)
+    private func timeText(_ date: Date) -> String {
+        let time = Date.FormatStyle(date: .omitted, time: .shortened)
+        let style = Calendar.current.isDate(date, inSameDayAs: now)
+            ? time : time.month(.defaultDigits).day().weekday(.abbreviated)
+        return strings.date(date, style)
     }
 }
 
@@ -1152,6 +1069,7 @@ private struct DisclosureChevron: View {
 }
 
 private struct UsageTableHeader: View {
+    @Environment(\.menuBarStrings) private var strings
     let title: String
     var count = 0
     var expanded: Binding<Bool>?
@@ -1168,8 +1086,8 @@ private struct UsageTableHeader: View {
             }
             .frame(maxWidth: .infinity, minHeight: 14, alignment: .leading)
             Text("Token")
-            Text("花费")
-            Text("缓存命中")
+            Text(strings(.cost))
+            Text(strings(.cacheHit))
         }
         .font(.system(size: 10.5, weight: .semibold))
         .foregroundStyle(theme.muted)
@@ -1183,7 +1101,8 @@ private struct UsageTableHeader: View {
 
     private func disclosureButton(expanded: Binding<Bool>) -> some View {
         let shown = PopoverUsageList.visibleCount(count, expanded: expanded.wrappedValue)
-        let action = expanded.wrappedValue ? "收起\(title)" : "展开全部\(title)"
+        let action = expanded.wrappedValue
+            ? strings("收起\(title)", "Collapse \(title)") : strings("展开全部\(title)", "Show all \(title)")
         // 不用 Button：菜单栏打开时系统会给第一个按钮套强调色，Agent 就会和模型看起来不是同一层。
         return HStack(spacing: 4) {
             titleLabel
@@ -1197,13 +1116,14 @@ private struct UsageTableHeader: View {
         .help(action)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: action))
-        .accessibilityValue(Text(verbatim: "显示 \(shown) 项，共 \(count) 项"))
+        .accessibilityValue(Text(verbatim: strings("显示 \(shown) 项，共 \(count) 项", "Showing \(shown) of \(count)")))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { expanded.wrappedValue.toggle() }
     }
 }
 
 private struct DailyUsageGrid: View {
+    @Environment(\.menuBarStrings) private var strings
     let machines: [NodeDeviceSummary]
     let agents: [DailyAgentRow]
     let models: DailyModelSummary?
@@ -1216,14 +1136,17 @@ private struct DailyUsageGrid: View {
     var body: some View {
         Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 5) {
             if !machines.isEmpty {
-                UsageTableHeader(title: "机器")
+                UsageTableHeader(title: strings("机器", "Devices"))
                 ForEach(machines) { device in
                     usageRow(device.usage) {
-                        let lastSeen = device.observed.formatted(date: .abbreviated, time: .shortened)
-                        let info = device.partialSources > 0 ? " · \(device.partialSources) 个来源未更新" : ""
+                        let lastSeen = strings.date(device.observed, .dateTime.month(.abbreviated).day().year().hour().minute())
+                        let info = device.partialSources > 0
+                            ? strings(" · \(device.partialSources) 个来源未更新", " · \(device.partialSources) sources out of date") : ""
+                        let local = device.local ? strings("（本机）", " (this Mac)") : ""
+                        let collected = strings("最后采集", "Last collected")
                         Text(verbatim: device.name)
                             .lineLimit(1).truncationMode(.middle)
-                            .help("\(device.name)\(device.local ? "（本机）" : "") · 最后采集 \(lastSeen)\(info)")
+                            .help("\(device.name)\(local) · \(collected) \(lastSeen)\(info)")
                     }
                 }
             }
@@ -1235,7 +1158,7 @@ private struct DailyUsageGrid: View {
                 }
             }
             if let models, !models.rows.isEmpty {
-                UsageTableHeader(title: "模型", count: models.rows.count, expanded: $modelsExpanded)
+                UsageTableHeader(title: strings(.models), count: models.rows.count, expanded: $modelsExpanded)
                     .padding(.top, machines.isEmpty && agents.isEmpty ? 0 : 4)
                 ForEach(models.rows.prefix(PopoverUsageList.visibleCount(
                     models.rows.count, expanded: modelsExpanded
@@ -1244,7 +1167,7 @@ private struct DailyUsageGrid: View {
                 }
 
                 Rectangle().fill(theme.border).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                modelRow("合计", usage: models.total)
+                modelRow(strings("合计", "Total"), usage: models.total, isTotal: true)
             }
         }
         .padding(.horizontal, 16)
@@ -1254,10 +1177,13 @@ private struct DailyUsageGrid: View {
     private func usageRow(_ metrics: DailyUsage, @ViewBuilder name: () -> some View) -> some View {
         GridRow {
             name().frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: metrics.tokenAmount.dailyText).help(metrics.tokenAmount.detail)
-            Text(verbatim: metrics.formattedCost(currency: displayCurrency, usdToCny: usdToCny))
-                .help(metrics.unknownCost > 0 ? "部分用量未能计价" : "花费")
-            Text(verbatim: metrics.cacheUsage.percentText).help(metrics.cacheUsage.detail)
+            Text(verbatim: metrics.tokenAmount.dailyText).help(metrics.tokenAmount.detail(strings: strings))
+                .foregroundStyle(metrics.tokenAmount.isUnreported ? theme.muted : theme.accentText)
+            Text(verbatim: metrics.formattedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings))
+                .foregroundStyle(metrics.unknownCost > 0 && metrics.costMicros == 0 ? theme.muted : theme.cost)
+                .help(metrics.unknownCost > 0 ? strings("部分用量未能计价", "Some usage could not be priced") : strings(.cost))
+            Text(verbatim: metrics.cacheUsage.percentText(strings: strings)).help(metrics.cacheUsage.detail(strings: strings))
+                .foregroundStyle(metrics.cacheUsage.hitRate == nil ? theme.muted : theme.okText)
         }
         .lineLimit(1)
         .font(.system(size: 11, design: .monospaced)).monospacedDigit()
@@ -1265,15 +1191,15 @@ private struct DailyUsageGrid: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func modelRow(_ name: String, usage: DailyUsage) -> some View {
+    private func modelRow(_ name: String, usage: DailyUsage, isTotal: Bool = false) -> some View {
         let amount = usage.tokenAmount
         let cache = usage.cacheUsage
         return GridRow {
             HStack(spacing: 4) {
                 Group {
-                    if name != "合计" {
+                    if !isTotal {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(theme.muted)
+                            .fill(theme.accent.opacity(0.5))
                             .frame(width: 7, height: 7)
                     }
                 }
@@ -1286,14 +1212,16 @@ private struct DailyUsageGrid: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(name)
             Text(verbatim: amount.dailyText)
+                .foregroundStyle(amount.isUnreported ? theme.muted : theme.accentText)
                 .rollingNumber(value: amount.tokens)
-                .help(amount.detail)
-            Text(usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny))
-                .foregroundStyle(theme.fg2)
+                .help(amount.detail(strings: strings))
+            Text(usage.formattedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings))
+                .foregroundStyle(usage.unknownCost > 0 && usage.costMicros == 0 ? theme.muted : theme.cost)
                 .rollingNumber(value: usage.costMicros)
-            Text(verbatim: cache.percentText)
-                .help(cache.detail)
-                .accessibilityLabel(Text(verbatim: cache.detail))
+            Text(verbatim: cache.percentText(strings: strings))
+                .foregroundStyle(cache.hitRate == nil ? theme.muted : theme.okText)
+                .help(cache.detail(strings: strings))
+                .accessibilityLabel(Text(verbatim: cache.detail(strings: strings)))
         }
         .font(.system(size: 11, design: .monospaced))
         .monospacedDigit()
@@ -1302,12 +1230,13 @@ private struct DailyUsageGrid: View {
 }
 
 private struct AgentNameCell: View {
+    @Environment(\.menuBarStrings) private var strings
     let row: DailyAgentRow
     @Environment(\.mbTheme) private var theme
 
     var body: some View {
-        let label = MenuBarProviderName.label(row.id)
-        let sessions = row.sessions.map { "\($0) 会话" }
+        let label = MenuBarProviderName.label(row.id, strings: strings)
+        let sessions = row.sessions.map(strings.sessions)
         let credits = row.creditsPicos.map(MenuBarNumberFormat.credits)
         HStack(alignment: .center, spacing: 4) {
             AgentBrandMark(providerId: row.id)
@@ -1393,15 +1322,19 @@ struct QuotaDisplayModel {
     let bars: [Bar]
     let resetCredits: ResetCreditSummary?
     let creditDetails: [DetailRow]
+    let accountBalance: AccountBalanceDisplay?
+    let usesCredits: Bool
 
     var hasDetails: Bool {
         staleMinutes != nil || alertMessage != nil || !rings.isEmpty || !bars.isEmpty
             || (resetCredits?.availableCount ?? 0) > 0 || !creditDetails.isEmpty
     }
 
-    init(snapshot: ProviderUsageSnapshot, now: Date = Date()) {
+    init(snapshot: ProviderUsageSnapshot, now: Date = Date(), strings: MenuBarStrings = .chinese) {
         name = snapshot.displayName
         badge = Self.badgeText(snapshot.displayName)
+        let accountBalance = snapshot.accountCredits?.displayBalance(strings: strings)
+        self.accountBalance = accountBalance
 
         // 摊平时带上组名：多组时代（Codex 主额度 + Spark 模型额度、Claude 的
         // Fable 等 scoped 额度）只写「7d」分不清是谁的额度；主组（组名与
@@ -1413,12 +1346,13 @@ struct QuotaDisplayModel {
                 let isPrimary = isGoogle ? group.id == "gemini"
                     : (snapshot.providerId == "codex" ? group.id == "codex" : group.title == snapshot.displayName)
                 let ownLabel = group.id.hasSuffix("-billing") || (isPrimary && !isGoogle) || group.title == window
-                let label = ownLabel ? window : "\(group.title) \(window)"
+                let title = strings.quotaLabel(window)
+                let label = ownLabel ? title : "\(strings.quotaLabel(group.title)) \(title)"
                 return (label, metric, isPrimary, group.id)
             }
         }
         let warnStatuses: [UsageStatus] = [.warning, .error]
-        let metricWarnings = labeledMetrics.compactMap { Self.warning(for: $0.metric, label: $0.label) }
+        let metricWarnings = labeledMetrics.compactMap { Self.warning(for: $0.metric, label: $0.label, strings: strings) }
         isWarn = warnStatuses.contains(snapshot.status) || !metricWarnings.isEmpty
         let loginHint = [snapshot.message, snapshot.summary]
             .compactMap { $0?.lowercased() }
@@ -1431,7 +1365,7 @@ struct QuotaDisplayModel {
         let message = snapshot.message?.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason: String?
         if needsLogin && (snapshot.providerId == "grok" || loginHint.contains("grok login")) {
-            reason = Self.grokLoginHelp
+            reason = strings(Self.grokLoginHelp, "Your login expired. Run grok login in Terminal, then retry or wait for the next refresh.")
         } else if warnStatuses.contains(snapshot.status), let message, !message.isEmpty {
             reason = message
         } else if !metricWarnings.isEmpty {
@@ -1439,11 +1373,13 @@ struct QuotaDisplayModel {
         } else if isWarn {
             let summary = snapshot.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
             reason = summary.flatMap { $0.isEmpty ? nil : $0 }
-                ?? (snapshot.status == .error ? "\(name) 额度查询失败" : "\(name) 返回了额度告警")
+                ?? (snapshot.status == .error
+                    ? strings("\(name) 额度查询失败", "Could not read \(name) quota")
+                    : strings("\(name) 返回了额度告警", "\(name) quota alert"))
         } else {
             reason = nil
         }
-        let reasons = [reason, staleMinutes.map(Self.staleDataText)].compactMap { $0 }
+        let reasons = [reason, staleMinutes.map { Self.staleDataText(minutes: $0, strings: strings) }].compactMap { $0 }
         statusHelp = reasons.isEmpty ? nil : reasons.joined(separator: "\n")
 
         // 环＝主组（组名与 provider 同名）里【≤7 天或没有时间窗】的 quota，按时间窗
@@ -1484,6 +1420,18 @@ struct QuotaDisplayModel {
                 note: entry.metric.detail,
                 tone: metricTone(entry.metric)
             )
+        }
+
+        if case .codex = snapshot.accountCredits,
+           snapshot.providerId == "codex",
+           snapshot.status == .ok || snapshot.status == .warning,
+           accountBalance != nil {
+            usesCredits = primaryWindowMetrics.contains { entry in
+                let metric = entry.metric
+                return (metric.status == .ok || metric.status == .warning) && Self.remainingPercent(metric) == 0
+            }
+        } else {
+            usesCredits = false
         }
 
         let ringCandidates = percentMetrics
@@ -1529,14 +1477,14 @@ struct QuotaDisplayModel {
         if rings.isEmpty {
             summarySegments = bars.prefix(2).compactMap { bar in
                 bar.percent.map {
-                    SummarySegment(text: "\(bar.label) \(Int($0.rounded()))%", tone: bar.tone)
+                    SummarySegment(text: "\(bar.label) \(Self.percentText($0))", tone: bar.tone)
                 }
             }
         } else {
             summarySegments = rings.enumerated().map { index, ring in
                 let label = snapshot.providerId == AntigravityQuota.providerID
                     ? Self.shortWindowLabel(ringMetrics[index].metric) : ring.label
-                return SummarySegment(text: "\(label) \(Int(ring.percent.rounded()))%", tone: ring.tone)
+                return SummarySegment(text: "\(label) \(Self.percentText(ring.percent))", tone: ring.tone)
             }
         }
         // 额度用尽已经由红色环与标题告警完整表达，不再额外堆一张大号“额度提醒”卡。
@@ -1545,9 +1493,7 @@ struct QuotaDisplayModel {
             && labeledMetrics.contains { ($0.metric.usedPercent ?? 0) >= 99.5 || ($0.metric.remainingPercent ?? 100) <= 0.5 }
         if isWarn, !warningRepresentedByQuota, let message = snapshot.message, !message.isEmpty {
             alertMessage = message
-            let formatter = DateFormatter()
-            formatter.dateFormat = "HH:mm"
-            alertTime = formatter.string(from: snapshot.fetchedAt)
+            alertTime = strings.date(snapshot.fetchedAt, .dateTime.hour().minute())
         } else {
             alertMessage = nil
             alertTime = nil
@@ -1558,34 +1504,34 @@ struct QuotaDisplayModel {
             let m = entry.metric
             guard m.usedPercent == nil, m.remainingPercent == nil else { return [] }
             if entry.groupID.hasSuffix("-billing") {
-                return Self.billingDetail(entry)
+                return Self.billingDetail(entry, strings: strings)
             }
-            let fields = [("剩余", m.remainingAmount), ("已用", m.usedAmount), ("总额", m.totalAmount)]
-                .compactMap { field, value in value.flatMap { $0.isEmpty ? nil : (field, $0) } }
+            let amounts: [(MenuBarStrings.Key, String?)] = [(.remaining, m.remainingAmount), (.used, m.usedAmount), (.total, m.totalAmount)]
+            let fields = amounts.compactMap { field, value in value.flatMap { $0.isEmpty ? nil : (field, $0) } }
             if fields.isEmpty, snapshot.providerId == AntigravityQuota.providerID, let detail = m.detail {
                 return [DetailRow(id: [entry.groupID, m.id], label: entry.label, value: detail, exactValue: detail)]
             }
             return fields.compactMap { field, raw in
-                if field == "剩余", Self.duplicatesWallet(m, raw: raw, wallet: snapshot.accountCredits) { return nil }
-                let label = fields.count == 1 && field == "剩余" ? entry.label : "\(entry.label) · \(field)"
+                if field == .remaining, Self.duplicatesWallet(m, raw: raw, wallet: snapshot.accountCredits) { return nil }
+                let label = fields.count == 1 && field == .remaining ? entry.label : "\(entry.label) · \(strings(field))"
                 let unit = m.unit.flatMap { $0.isEmpty ? nil : " " + $0 } ?? ""
                 let credit = UsageFormatter.isCreditUnit(m.unit) ? UsageFormatter.creditAmount(raw) : nil
-                return DetailRow(id: [entry.groupID, m.id, field], label: label,
+                return DetailRow(id: [entry.groupID, m.id, field.rawValue], label: label,
                                  value: (credit ?? Self.compactAmount(raw)) + unit, exactValue: raw + unit)
             }
         }
         var extras: [DetailRow] = []
         if case let .claude(_, extra?) = snapshot.accountCredits {
             extras = [
-                ("额外用量", extra.enabled == false ? "已关闭" : nil),
-                ("本月额外已用", extra.used?.displayText),
-                ("每月支出上限", extra.monthlyLimit?.displayText)
-            ].compactMap { label, value in
-                value.map { DetailRow(id: ["account", label], label: label, value: $0, exactValue: $0) }
+                ("extra", strings("额外用量", "Extra usage"), extra.enabled == false ? strings("已关闭", "Off") : nil),
+                ("extra-used", strings("本月额外已用", "Extra used this month"), extra.used?.displayText(strings: strings)),
+                ("extra-limit", strings("每月支出上限", "Monthly spend limit"), extra.monthlyLimit?.displayText(strings: strings))
+            ].compactMap { id, label, value in
+                value.map { DetailRow(id: ["account", id], label: label, value: $0, exactValue: $0) }
             }
         }
         let canUseHeader = summarySegments.isEmpty && snapshot.status == .ok && !isWarn
-            && snapshot.accountCredits?.displayBalance == nil && extras.isEmpty && (resetCredits?.availableCount ?? 0) == 0
+            && accountBalance == nil && extras.isEmpty && (resetCredits?.availableCount ?? 0) == 0
         let summary = snapshot.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
         let promotesSingleAmount = quantities.count == 1 && quantities[0].id.first?.hasSuffix("-billing") != true
         if canUseHeader, promotesSingleAmount, let row = quantities.first {
@@ -1600,7 +1546,7 @@ struct QuotaDisplayModel {
             creditDetails = quantities + extras
             let windows = Set(quantities.map { Array($0.id.prefix(2)) })
             if canUseHeader, windows.count > 1 {
-                plainSummary = "\(windows.count) 项额度"
+                plainSummary = strings("\(windows.count) 项额度", "\(windows.count) quotas")
             } else {
                 plainSummary = canUseHeader && creditDetails.isEmpty && snapshot.providerId != AntigravityQuota.providerID
                     ? summary.flatMap { $0.isEmpty ? nil : $0 } : nil
@@ -1610,10 +1556,13 @@ struct QuotaDisplayModel {
     }
 
     /// Grok 资金行：0 不占一行；同一项的已用和总额合成一条，避免拆成「已用 / 总额」两行。
-    private static func billingDetail(_ entry: (label: String, metric: UsageMetric, isPrimary: Bool, groupID: String)) -> [DetailRow] {
+    private static func billingDetail(
+        _ entry: (label: String, metric: UsageMetric, isPrimary: Bool, groupID: String), strings: MenuBarStrings
+    ) -> [DetailRow] {
         let metric = entry.metric
         let unit = metric.unit.flatMap { $0.isEmpty ? nil : " " + $0 } ?? ""
-        let visible = [("已用", metric.usedAmount), ("总额", metric.totalAmount), ("剩余", metric.remainingAmount)].compactMap { name, raw -> (String, String)? in
+        let visible = [(strings(.used), metric.usedAmount), (strings(.total), metric.totalAmount),
+                       (strings(.remaining), metric.remainingAmount)].compactMap { name, raw -> (String, String)? in
             guard let raw, !raw.isEmpty, !isZeroAmount(raw) else { return nil }
             return (name, raw)
         }
@@ -1670,27 +1619,44 @@ struct QuotaDisplayModel {
         min(100, max(0, metric.remainingPercent ?? (100 - (metric.usedPercent ?? 0))))
     }
 
-    private static func warning(for metric: UsageMetric, label: String) -> String? {
+    static func percentText(_ percent: Double) -> String {
+        if percent > 0 && percent < 1 { return "<1%" }
+        return "\(Int(percent.rounded()))%"
+    }
+
+    private static func warning(for metric: UsageMetric, label: String, strings: MenuBarStrings) -> String? {
         let detail = metric.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
         if metric.status == .error {
-            return detail.flatMap { $0.isEmpty ? nil : "\(label)：\($0)" } ?? "\(label) 额度读取失败"
+            if let detail, !detail.isEmpty { return strings("\(label)：\(detail)", "\(label): \(detail)") }
+            return strings("\(label) 额度读取失败", "Could not read \(label) quota")
         }
         let remaining = metric.remainingPercent ?? metric.usedPercent.map { 100 - $0 }
         if let remaining, remaining <= 0.5 {
-            return remaining <= 0 ? "\(label) 额度已用尽" : "\(label) 额度剩余不足 1%"
+            return remaining <= 0
+                ? strings("\(label) 额度已用尽", "\(label) quota depleted")
+                : strings("\(label) 额度剩余不足 1%", "\(label) quota below 1%")
         }
         guard metric.status == .warning else { return nil }
-        if let detail, !detail.isEmpty { return "\(label)：\(detail)" }
-        if let remaining { return "\(label) 额度告警，剩余 \(UsageFormatter.numberText(remaining))%" }
-        return "\(label) 额度告警"
+        if let detail, !detail.isEmpty { return strings("\(label)：\(detail)", "\(label): \(detail)") }
+        if let remaining {
+            let percent = UsageFormatter.numberText(remaining)
+            return strings("\(label) 额度告警，剩余 \(percent)%", "\(label) quota alert: \(percent)% remaining")
+        }
+        return strings("\(label) 额度告警", "\(label) quota alert")
     }
 
-    static func staleDataText(minutes: Int) -> String {
+    static func staleDataText(minutes: Int, strings: MenuBarStrings = .chinese) -> String {
         let age: String
-        if minutes < 60 { age = "\(minutes) 分钟" }
-        else if minutes < 24 * 60 { age = "\(minutes / 60) 小时" }
-        else { age = "\(minutes / (24 * 60)) 天" }
-        return "当前显示 \(age)前的额度数据"
+        if minutes < 60 {
+            age = strings("\(minutes) 分钟", "\(minutes) min")
+        } else if minutes < 24 * 60 {
+            let hours = minutes / 60
+            age = strings("\(hours) 小时", "\(hours) hr")
+        } else {
+            let days = minutes / (24 * 60)
+            age = strings("\(days) 天", "\(days) \(days == 1 ? "day" : "days")")
+        }
+        return strings("当前显示 \(age)前的额度数据", "Quota last updated \(age) ago")
     }
 
     /// 窗口标签压缩为稿上的「5h / 7d」形态；识别不了就用原 label。
@@ -1704,37 +1670,55 @@ struct QuotaDisplayModel {
     }
 }
 
-private struct QuotaGroupView: View {
+struct QuotaGroupView: View {
+    @Environment(\.menuBarStrings) private var strings
     let snapshot: ProviderUsageSnapshot
     /// 展开态由列表层受控（手风琴：至多一家展开），不再各组自持。
     let isExpanded: Bool
     let isRefreshing: Bool
+    let estimate: PopoverQuotaEstimate?
+    let displayCurrency: DisplayCurrency
+    let usdToCny: Double
     let onToggleExpanded: () -> Void
     let onRetry: () -> Void
     @Environment(\.mbTheme) private var theme
     private let model: QuotaDisplayModel
+    private var canExpand: Bool { model.hasDetails || estimate != nil }
 
     init(
         snapshot: ProviderUsageSnapshot,
+        strings: MenuBarStrings,
         isExpanded: Bool,
         isRefreshing: Bool = false,
+        estimate: PopoverQuotaEstimate?,
+        displayCurrency: DisplayCurrency,
+        usdToCny: Double,
         onToggleExpanded: @escaping () -> Void,
         onRetry: @escaping () -> Void
     ) {
         self.snapshot = snapshot
         self.isExpanded = isExpanded
         self.isRefreshing = isRefreshing
+        self.estimate = estimate
+        self.displayCurrency = displayCurrency
+        self.usdToCny = usdToCny
         self.onToggleExpanded = onToggleExpanded
         self.onRetry = onRetry
-        self.model = QuotaDisplayModel(snapshot: snapshot)
+        self.model = QuotaDisplayModel(snapshot: snapshot, strings: strings)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             summaryRow
                 .contextMenu {
-                    Button("刷新额度", action: onRetry).disabled(isRefreshing)
+                    Button(strings("刷新额度", "Refresh quota"), action: onRetry).disabled(isRefreshing)
                 }
+
+            if isExpanded, let estimate {
+                QuotaEstimateStrip(estimate: estimate, displayCurrency: displayCurrency, usdToCny: usdToCny)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 9)
+            }
 
             if isExpanded && model.hasDetails {
                 VStack(alignment: .leading, spacing: 0) {
@@ -1811,7 +1795,7 @@ private struct QuotaGroupView: View {
     @ViewBuilder private var summaryRow: some View {
         // 内容即时插拔，不做 SwiftUI 高度动画——面板高度的平滑过渡由 NSPopover 的
         // contentSize 原生动画负责，两边同时动画会互相打架（内容先压扁再弹开）。
-        if model.hasDetails {
+        if canExpand {
             Button(action: onToggleExpanded) { summaryHeader }
                 .buttonStyle(.plain)
                 .focusable(false)
@@ -1828,15 +1812,8 @@ private struct QuotaGroupView: View {
                 .frame(width: 22, height: 22)
                 .background(RoundedRectangle(cornerRadius: 6).fill(theme.surface2))
 
-            if let credits = snapshot.accountCredits?.displayBalance {
-                let balance = Text(verbatim: credits.compact)
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(theme.fg2)
-                    .lineLimit(1)
-                    .background(PopoverToolTip(text: credits.help).accessibilityHidden(true))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: credits.help))
+            if let credits = model.accountBalance {
+                let balance = accountBalance(credits)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 7) {
                         providerName
@@ -1864,25 +1841,57 @@ private struct QuotaGroupView: View {
                     .background(PopoverToolTip(text: model.plainSummaryHelp ?? text).accessibilityHidden(true))
                     .accessibilityLabel(Text(verbatim: model.plainSummaryHelp ?? text))
             } else {
-                model.summarySegments.enumerated().reduce(Text("")) { acc, pair in
-                    acc
-                        + Text(pair.offset > 0 ? " · " : "").foregroundColor(theme.muted)
-                        + Text(pair.element.text)
-                            .foregroundColor(summaryToneColor(pair.element.tone, theme: theme))
+                HStack(spacing: 3) {
+                    ForEach(Array(model.summarySegments.enumerated()), id: \.offset) { _, segment in
+                        QuotaPercentChip(text: segment.text, tone: segment.tone, textSize: 10)
+                    }
                 }
-                .font(.system(size: 10, design: .monospaced))
-                .monospacedDigit()
-                .lineLimit(1)
                 .layoutPriority(1)
             }
 
-            if model.hasDetails {
+            if canExpand {
                 DisclosureChevron(isExpanded: isExpanded)
                     .animation(.easeOut(duration: 0.15), value: isExpanded)
             }
         }
         .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
         .contentShape(Rectangle())
+    }
+
+    private func accountBalance(_ credits: AccountBalanceDisplay) -> some View {
+        let amount = Text(verbatim: credits.compact)
+            .font(.system(size: 11, weight: model.usesCredits ? .semibold : .regular))
+            .monospacedDigit()
+            .foregroundStyle(model.usesCredits ? theme.cost : theme.fg2)
+            .lineLimit(1)
+        let status = strings("积分续用", "Using credits")
+
+        return Group {
+            if model.usesCredits {
+                let badge = Text(status)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(theme.cost)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(theme.tintCost, in: Capsule())
+                    .fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        amount
+                        badge
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        amount
+                        badge
+                    }
+                }
+            } else {
+                amount
+            }
+        }
+        .background(PopoverToolTip(text: credits.help).accessibilityHidden(true))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: model.usesCredits ? "\(status) · \(credits.help)" : credits.help))
     }
 
     private var providerName: some View {
@@ -1930,6 +1939,107 @@ private struct PopoverToolTip: NSViewRepresentable {
     }
 }
 
+private struct QuotaEstimateStrip: View {
+    @Environment(\.mbTheme) private var theme
+    @Environment(\.menuBarStrings) private var strings
+    let estimate: PopoverQuotaEstimate
+    let displayCurrency: DisplayCurrency
+    let usdToCny: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if estimate.source == .credits {
+                HStack(spacing: 6) {
+                    Text(verbatim: strings(.quotaCredits)).foregroundStyle(theme.cost)
+                    projectedAmounts
+                }
+                .lineLimit(1)
+            }
+            if estimate.source != .credits || estimate.fullCostMicros != nil || estimate.comparison != nil {
+                if let comparison = estimate.comparison {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) {
+                            windowAmounts.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 0)
+                            comparisonBadge(comparison)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            windowAmounts
+                            comparisonBadge(comparison)
+                        }
+                    }
+                } else {
+                    windowAmounts
+                }
+            }
+            if !estimate.models.isEmpty {
+                let models = estimate.models.map { "\($0.label) \(MenuBarNumberFormat.tokens($0.tokens))" }
+                    .joined(separator: " · ")
+                HStack(spacing: 6) {
+                    Text(verbatim: strings(.remaining))
+                        .foregroundStyle(theme.fg2)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: models).foregroundStyle(theme.accentText)
+                }
+                .lineLimit(1)
+                .help(estimate.planName.map { "\($0) · \(models)" } ?? models)
+            }
+        }
+        .font(.system(size: 10, weight: .medium))
+        .monospacedDigit()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(theme.surface2, in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var windowAmounts: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: estimate.windowLabel).foregroundStyle(theme.muted)
+            if estimate.source == .window {
+                projectedAmounts
+            }
+            if estimate.source == .exhausted {
+                Text(verbatim: strings(.quotaExhausted)).foregroundStyle(theme.quotaColors(.bad).text)
+                if estimate.fullCostMicros != nil {
+                    Text("·").foregroundStyle(theme.muted).accessibilityHidden(true)
+                }
+            }
+            if let full = estimate.fullCostMicros {
+                Text(verbatim: "\(strings(.fullWindow)) \(money(full))")
+                    .foregroundStyle(theme.cost)
+            }
+        }
+        .lineLimit(1)
+    }
+
+    @ViewBuilder private var projectedAmounts: some View {
+        if let tokens = estimate.tokens {
+            Text(verbatim: "\(strings(.quotaEstimate)) \(MenuBarNumberFormat.tokens(tokens))")
+                .foregroundStyle(theme.accentText)
+        }
+        if let cost = estimate.availableCostMicros {
+            Text(verbatim: estimate.tokens == nil ? "\(strings(.quotaEstimate)) \(money(cost))" : money(cost))
+                .foregroundStyle(theme.cost)
+        }
+    }
+
+    private func money(_ value: Int64) -> String {
+        "≈" + MenuBarNumberFormat.money(value, currency: displayCurrency, usdToCny: usdToCny, compact: true)
+    }
+
+    private func comparisonBadge(_ comparison: PopoverQuotaComparison) -> some View {
+        let colors = theme.quotaColors(comparison.isShrink ? .warning : .ok)
+        return Text(verbatim: strings.quotaComparison(comparison))
+            .foregroundStyle(colors.text)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(colors.tint, in: Capsule())
+            .fixedSize()
+    }
+}
+
 /// 稿 .gwarn：警告三角。
 private struct WarnTriangle: View {
     @Environment(\.mbTheme) private var theme
@@ -1962,6 +2072,7 @@ private struct WarnTriangle: View {
 // MARK: - .alert / .stale 卡
 
 private struct AlertCard: View {
+    @Environment(\.menuBarStrings) private var strings
     let message: String
     let time: String?
     @Environment(\.mbTheme) private var theme
@@ -1974,7 +2085,7 @@ private struct AlertCard: View {
                 .background(PopoverToolTip(text: message))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("额度提醒")
+                Text(strings("额度提醒", "Quota alert"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(theme.warn)
                 Text(message)
@@ -1999,6 +2110,7 @@ private struct AlertCard: View {
 }
 
 private struct StaleCard: View {
+    @Environment(\.menuBarStrings) private var strings
     let minutes: Int?
     let help: String
     let failure: String?
@@ -2019,11 +2131,13 @@ private struct StaleCard: View {
                 .accessibilityLabel(Text(verbatim: help))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(failure == nil ? "额度数据待更新" : "额度刷新失败")
+                Text(failure == nil
+                     ? strings("额度数据待更新", "Quota data is outdated")
+                     : strings("额度刷新失败", "Could not refresh quota"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accent)
                 if let failure { Text(failure).font(.system(size: 11.5)).foregroundStyle(theme.fg) }
-                if let minutes { Text(QuotaDisplayModel.staleDataText(minutes: minutes))
+                if let minutes { Text(QuotaDisplayModel.staleDataText(minutes: minutes, strings: strings))
                     .font(.system(size: 11.5))
                     .foregroundStyle(theme.fg2)
                     .lineSpacing(2)
@@ -2034,7 +2148,7 @@ private struct StaleCard: View {
 
             Spacer(minLength: 8)
 
-            Button(isRefreshing ? "刷新中" : "重试", action: onRetry)
+            Button(isRefreshing ? strings("刷新中", "Refreshing") : strings(.retry), action: onRetry)
                 .disabled(isRefreshing)
                 .buttonStyle(.plain)
                 .focusable(false)
@@ -2054,33 +2168,22 @@ private struct StaleCard: View {
 
 // MARK: - 环形主额度（.qring：44×44，r19 stroke4，-90° 起笔）
 
-/// tone → 主题色。ok = 绿（用户裁定 2026-07-17：额度安全就该是绿色，
-/// 原「正常态用 accent」的设计语言只保留给 muted/数据不足）。
-private func toneStroke(_ tone: UsageMetricTone, theme: MBTheme) -> Color {
-    switch tone {
-    case .warning: return theme.warn
-    case .bad: return theme.danger
-    case .ok: return theme.ok
-    case .muted: return theme.accent
-    }
-}
+private struct QuotaPercentChip: View {
+    let text: String
+    let tone: UsageMetricTone
+    let textSize: CGFloat
+    @Environment(\.mbTheme) private var theme
 
-private func toneText(_ tone: UsageMetricTone, theme: MBTheme) -> Color {
-    switch tone {
-    case .warning: return theme.warn
-    case .bad: return theme.danger
-    case .ok, .muted: return theme.fg
-    }
-}
-
-/// 折叠行摘要的分段色（tmux 同款语义）：健康绿、超速黄、用尽/严重超速红；
-/// 无法判定 pace 的（缺窗口/重置时间）保持 muted。
-private func summaryToneColor(_ tone: UsageMetricTone, theme: MBTheme) -> Color {
-    switch tone {
-    case .ok: return theme.ok
-    case .warning: return theme.warn
-    case .bad: return theme.danger
-    case .muted: return theme.muted
+    var body: some View {
+        let colors = theme.quotaColors(tone)
+        Text(verbatim: text)
+            .font(.system(size: textSize, weight: .semibold, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(colors.text)
+            .lineLimit(1)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(colors.tint, in: Capsule())
     }
 }
 
@@ -2097,22 +2200,20 @@ private struct QRingCard: View {
     }
 
     var body: some View {
+        let colors = theme.quotaColors(ring.tone)
         HStack(spacing: 9) {
             ZStack {
                 Circle()
-                    .stroke(theme.surface2, lineWidth: 4)
+                    .stroke(colors.tint, lineWidth: 4)
                 Circle()
                     .trim(from: 0, to: appeared ? fraction : 0)
                     .stroke(
-                        toneStroke(ring.tone, theme: theme),
+                        colors.stroke,
                         style: StrokeStyle(lineWidth: 4, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
                     .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: ring.percent)
-                Text("\(Int(ring.percent.rounded()))%")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(toneText(ring.tone, theme: theme))
-                    .monospacedDigit()
+                QuotaPercentChip(text: QuotaDisplayModel.percentText(ring.percent), tone: ring.tone, textSize: 10.5)
                     .rollingNumber(value: Int(ring.percent.rounded()))
             }
             .frame(width: 44, height: 44)
@@ -2179,6 +2280,7 @@ private struct BarRowCard: View {
     @State private var appeared = false
 
     var body: some View {
+        let colors = theme.quotaColors(bar.tone)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(bar.label)
@@ -2186,10 +2288,7 @@ private struct BarRowCard: View {
                     .foregroundStyle(theme.fg)
                     .lineLimit(1)
                 if let percent = bar.percent {
-                    Text("\(Int(percent.rounded()))%")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(toneText(bar.tone, theme: theme))
-                        .monospacedDigit()
+                    QuotaPercentChip(text: QuotaDisplayModel.percentText(percent), tone: bar.tone, textSize: 11.5)
                         .rollingNumber(value: Int(percent.rounded()))
                 }
                 if let reset = bar.resetText {
@@ -2210,9 +2309,9 @@ private struct BarRowCard: View {
 
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(theme.surface2)
+                    Capsule().fill(colors.tint)
                     Capsule()
-                        .fill(toneStroke(bar.tone, theme: theme))
+                        .fill(colors.stroke)
                         .frame(width: appeared ? proxy.size.width * CGFloat(min(100, max(0, bar.percent ?? 0))) / 100 : 0)
                         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: bar.percent)
                 }
@@ -2238,6 +2337,7 @@ private struct BarRowCard: View {
 // MARK: - 重置卡组（.rcgroup：虚线框，可展开）
 
 private struct ResetCardsGroup: View {
+    @Environment(\.menuBarStrings) private var strings
     let summary: ResetCreditSummary
     @Environment(\.mbTheme) private var theme
     @State private var expanded = false
@@ -2261,18 +2361,20 @@ private struct ResetCardsGroup: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(theme.accent)
 
-                    (Text("重置卡 ") + Text("\(summary.availableCount) 张").fontWeight(.semibold))
+                    let count = summary.availableCount
+                    (Text(strings("重置卡 ", "Reset cards · "))
+                     + Text(strings("\(count) 张", "\(count)")).fontWeight(.semibold))
                         .font(.system(size: 11.5))
                         .foregroundStyle(theme.fg)
 
                     Spacer(minLength: 8)
 
                     if let earliest {
-                        Text(earliest.remainingText)
+                        Text(strings.resetCreditLifetime(earliest, now: now))
                             .font(.system(size: 10))
                             .foregroundStyle(theme.muted)
                             .lineLimit(1)
-                            .help("最快到期的重置卡")
+                            .help(strings("最快到期的重置卡", "Next reset card to expire"))
                     }
 
                     DisclosureChevron(isExpanded: expanded)
@@ -2289,7 +2391,7 @@ private struct ResetCardsGroup: View {
                     ForEach(summary.credits.indices, id: \.self) { i in
                         ResetCardRow(item: ResetCreditDisplay.item(
                             index: i + 1, credit: summary.credits[i], now: now
-                        ))
+                        ), now: now)
                     }
                 }
                 .padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
@@ -2303,7 +2405,9 @@ private struct ResetCardsGroup: View {
 }
 
 private struct ResetCardRow: View {
+    @Environment(\.menuBarStrings) private var strings
     let item: ResetCreditDisplayItem
+    let now: Date
     @Environment(\.mbTheme) private var theme
 
     private var lifetimeColor: Color {
@@ -2316,9 +2420,7 @@ private struct ResetCardRow: View {
 
     private func shortDate(_ date: Date?) -> String {
         guard let date else { return "—" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "M/d"
-        return formatter.string(from: date)
+        return strings.date(date, .dateTime.month(.defaultDigits).day())
     }
 
     var body: some View {
@@ -2327,12 +2429,12 @@ private struct ResetCardRow: View {
                 Text("#\(item.index)")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(theme.muted)
-                Text("\(shortDate(item.credit.issuedAt)) 发放")
+                Text(strings("\(shortDate(item.credit.issuedAt)) 发放", "Issued \(shortDate(item.credit.issuedAt))"))
                     .font(.system(size: 11))
                     .foregroundStyle(theme.fg2)
                 Spacer(minLength: 8)
                 if item.credit.expiresAt != nil {
-                    Text(item.remainingText)
+                    Text(strings.resetCreditLifetime(item, now: now))
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(item.tone == .ok ? theme.fg : lifetimeColor)
                         .monospacedDigit()
@@ -2360,17 +2462,21 @@ private struct ResetCardRow: View {
 // MARK: - .unk 底注 与 .foot 操作行
 
 private struct UnknownNote: View {
+    @Environment(\.menuBarStrings) private var strings
     let summary: DailyModelSummary
     @Environment(\.mbTheme) private var theme
 
     var body: some View {
         let details = summary.rows
             .filter { $0.usage.unknownCost > 0 }
-            .map { "\($0.id) · \($0.usage.unknownCost) 条" }
+            .map { strings("\($0.id) · \($0.usage.unknownCost) 条", "\($0.id) · \($0.usage.unknownCost)") }
             .joined(separator: "\n")
         HStack(spacing: 5) {
             Circle().fill(theme.warn).frame(width: 6, height: 6).accessibilityHidden(true)
-            Text("\(summary.total.unknownCost) 条用量未能计价，未计入花费")
+            Text(strings(
+                "\(summary.total.unknownCost) 条用量未能计价，未计入花费",
+                "\(summary.total.unknownCost) unpriced usage records excluded from cost"
+            ))
                 .font(.system(size: 10.5))
                 .foregroundStyle(theme.muted)
         }
@@ -2382,6 +2488,7 @@ private struct UnknownNote: View {
 }
 
 private struct FootBar: View {
+    @Environment(\.menuBarStrings) private var strings
     @ObservedObject var store: ProviderStore
     let onOpenMainInterface: () -> Void
     let onOpenSettings: () -> Void
@@ -2391,7 +2498,7 @@ private struct FootBar: View {
         HStack(spacing: 8) {
             // 主操作：accent 实底
             Button(action: onOpenMainInterface) {
-                Text("打开应用")
+                Text(strings(.openApp))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(theme.onAccent)
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
@@ -2405,7 +2512,7 @@ private struct FootBar: View {
             Button {
                 store.isScanPaused.toggle()
             } label: {
-                Text(store.isScanPaused ? "恢复扫描" : "暂停扫描")
+                Text(store.isScanPaused ? strings("恢复扫描", "Resume scanning") : strings("暂停扫描", "Pause scanning"))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(store.isScanPaused ? theme.warn : theme.fg2)
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
@@ -2427,8 +2534,8 @@ private struct FootBar: View {
             FootButton(action: onOpenSettings) {
                 Image(systemName: "gearshape")
             }
-            .accessibilityLabel("打开设置")
-            .help("打开设置")
+            .accessibilityLabel(strings("打开设置", "Open Settings"))
+            .help(strings("打开设置", "Open Settings"))
         }
         .padding(EdgeInsets(top: 10, leading: 14, bottom: 12, trailing: 14))
     }
@@ -2456,6 +2563,7 @@ private struct FootButton<Label: View>: View {
 }
 
 private struct NotificationPermissionControl: View {
+    @Environment(\.menuBarStrings) private var strings
     @ObservedObject var store: ProviderStore
 
     var body: some View {
@@ -2466,7 +2574,7 @@ private struct NotificationPermissionControl: View {
                     await store.requestNotificationAuthorization()
                 }
             } label: {
-                Label("开启通知", systemImage: "bell")
+                Label(strings("开启通知", "Enable notifications"), systemImage: "bell")
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.borderless)

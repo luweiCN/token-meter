@@ -25,18 +25,12 @@ struct AgentHooksInstaller: Sendable {
         )
     }
 
-    /// 事件 → 上报动作。Codex 没有 SessionEnd 事件，会话结束靠心跳停摆兜底
-    /// （见 Electron 侧 isLive 判定）。
-    /// blocked 的解除不靠专门事件：用户回应后必然跟着 UserPromptSubmit（回答提问）
-    /// 或 PostToolUse（权限批准后工具跑完），heartbeat 顺路清掉。
     static let claudeEvents: [(hook: String, action: String)] = [
         ("SessionStart", "start"),
         ("UserPromptSubmit", "heartbeat"),
-        // PostToolUse 兼两职：长任务心跳（防 5 分钟停摆误灭）+ 权限批准后及时解除 blocked。
+        ("PreToolUse", "heartbeat"),
         ("PostToolUse", "heartbeat"),
-        ("Stop", "heartbeat"),
-        // PermissionRequest 在权限确认弹出时即刻触发；Notification 兜底覆盖
-        // 「等输入超过 60 秒」（含 AskUserQuestion 待答）——都算 blocked。
+        ("Stop", "idle"),
         ("PermissionRequest", "blocked"),
         ("Notification", "blocked"),
         ("SessionEnd", "stop")
@@ -44,9 +38,8 @@ struct AgentHooksInstaller: Sendable {
     static let codexEvents: [(hook: String, action: String)] = [
         ("SessionStart", "start"),
         ("UserPromptSubmit", "heartbeat"),
-        ("Stop", "heartbeat"),
-        // Codex 没有 SessionEnd，退出只能靠心跳停摆兜底——PostToolUse 提高心跳
-        // 密度（长任务期间工具调用不断），停摆窗口才能压到 5 分钟。
+        ("Stop", "idle"),
+        ("PreToolUse", "heartbeat"),
         ("PostToolUse", "heartbeat"),
         ("PermissionRequest", "blocked")
     ]
@@ -126,13 +119,15 @@ struct AgentHooksInstaller: Sendable {
         }
 
         if enabled {
+            let escapedScriptPath = hookScriptPath.replacingOccurrences(of: "'", with: "'\\''")
             for (event, action) in events {
                 var array = hooks[event] as? [[String: Any]] ?? []
                 array.append([
                     "matcher": "",
                     "hooks": [[
                         "type": "command",
-                        "command": "'\(hookScriptPath)' \(agentKind) \(action) \(Self.marker)",
+                        // 用 exec 让脚本的 PPID 指向 agent，进程巡检不依赖 shell 的尾调用优化。
+                        "command": "exec '\(escapedScriptPath)' \(agentKind) \(action) \(Self.marker)",
                         "timeout": 10
                     ] as [String: Any]]
                 ])

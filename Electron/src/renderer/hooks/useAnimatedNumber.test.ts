@@ -5,13 +5,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useAnimatedNumber } from './useAnimatedNumber.js';
 
 describe('useAnimatedNumber', () => {
-  // 用同步、可控的时钟替代真实 requestAnimationFrame：真实 RAF 依赖挂钟，vitest
-  // 并发跑时会被别的测试挤到超时，导致这几个测试间歇性 flaky。这里让每帧的时间
-  // 直接跳过任何 duration，一帧就跑到终点，动画变确定、不再靠真实时间。
+  // 用可控的帧时钟验证过渡，不依赖 Vitest 并发时的渲染速度。
   let clock = 0;
   beforeEach(() => {
     clock = 0;
-    vi.spyOn(performance, 'now').mockImplementation(() => clock);
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       clock += 1000;
       cb(clock);
@@ -52,5 +49,15 @@ describe('useAnimatedNumber', () => {
     await waitFor(() => {
       expect(result.current).toBe(500);
     });
+  });
+
+  it('hides an unavailable value and settles on the next estimate', () => {
+    const { result, rerender } = renderHook(({ value }: { value?: number }) => useAnimatedNumber(value), {
+      initialProps: { value: 1000 } as { value?: number },
+    });
+    rerender({ value: undefined });
+    expect(result.current).toBeUndefined();
+    rerender({ value: 2000 });
+    expect(result.current).toBe(2000);
   });
 });

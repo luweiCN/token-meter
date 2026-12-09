@@ -78,6 +78,28 @@ describe('SettingsRepository', () => {
     expect(repo.get().codexResetAutoRedeemEnabled).toBe(false);
   });
 
+  it('migrates and persists each popover plan preference using the shared provider table', () => {
+    const db = memoryDb();
+    openedDbs.push(db);
+    const repo = new SettingsRepository(db);
+    const popoverSettings = () => Object.fromEntries(repo.get().providerOverrides.map(
+      ({ providerId, showPlanInPopover }) => [providerId, showPlanInPopover]
+    ));
+
+    expect(popoverSettings()).toEqual({ codex: null, 'claude-code': null });
+    expect(repo.update({ providerShowPlanInPopover: { codex: false, grok: true } }, 3).requestedVersion).toBe(4);
+    expect(db.prepare('SELECT show_plan_in_popover FROM provider_config_overrides WHERE provider_id = ?')
+      .get('codex')).toEqual({ show_plan_in_popover: 0 });
+    expect(popoverSettings()).toEqual({ codex: false, 'claude-code': null, grok: true });
+    expect(new SettingsRepository(db).get().providerOverrides).toEqual(repo.get().providerOverrides);
+    expect(repo.update({ providerShowPlanInPopover: { codex: null } }, 4).requestedVersion).toBe(5);
+    expect(popoverSettings().codex).toBeNull();
+    expect(repo.get().providerOverrides.find(({ providerId }) => providerId === 'codex')?.displayName).toBe('Codex');
+    expect(settingRows(db).find(({ key }) => key === 'providers.overridesUpdatedAt')?.version).toBe(5);
+    expect(() => repo.update({ providerShowPlanInPopover: { codex: '0' } }, 5)).toThrow(/providerShowPlanInPopover/);
+    expect(repo.get().version).toBe(5);
+  });
+
   it('saves provider display names into overrides and bumps the settings version', () => {
     const { repo } = openRepo();
 
@@ -113,6 +135,7 @@ describe('SettingsRepository', () => {
         showPeakSection: true,
         peakBadgeStyle: 'dotWord'
       },
+      appLanguage: 'system',
       displayCurrency: 'cny',
       enabledAgentKinds: ['claudeCode', 'codex'],
       providerOverrides: [
@@ -122,7 +145,8 @@ describe('SettingsRepository', () => {
           displayName: 'Codex',
           menuRank: 1,
           showInMenuBar: true,
-          showInCharts: true
+          showInCharts: true,
+          showPlanInPopover: null
         },
         {
           providerId: 'claude-code',
@@ -130,7 +154,8 @@ describe('SettingsRepository', () => {
           displayName: 'Claude Code',
           menuRank: 2,
           showInMenuBar: false,
-          showInCharts: true
+          showInCharts: true,
+          showPlanInPopover: null
         }
       ]
     });
@@ -377,5 +402,20 @@ describe('SettingsRepository', () => {
       expect(() => repo.update({ menubarWindowOrder: 'upsideDown' }, 3)).toThrow(/menubarWindowOrder/);
       expect(() => repo.update({ menubarShowGlyph: 1 }, 3)).toThrow(/menubarShowGlyph/);
     });
+  });
+  it('writes the Swift singleton and revision in one settings version on a legacy database', () => {
+    const { db, repo } = openRepo();
+    db.exec('CREATE TABLE app_settings (id INTEGER PRIMARY KEY CHECK (id = 1)); INSERT INTO app_settings VALUES (1)');
+    expect(repo.get().appLanguage).toBe('system');
+
+    expect(repo.update({ appLanguage: 'en', autoRefreshSeconds: 60 }, 3)).toEqual({ requestedVersion: 4, status: 'pending' });
+    expect(repo.get()).toMatchObject({ version: 4, autoRefreshSeconds: 60, appLanguage: 'en' });
+    expect(db.prepare("SELECT value_json, value_type, version FROM settings WHERE key = 'appSettings.revision'").get())
+      .toEqual({ value_json: 'null', value_type: 'json', version: 4 });
+    expect(() => repo.update({ appLanguage: 'zh-CN' }, 3)).toThrow(/stale settings version/);
+    expect(repo.get().appLanguage).toBe('en');
+    expect(() => repo.update({ appLanguage: 'fr' }, 4)).toThrow(/Invalid app language/);
+    db.prepare("UPDATE app_settings SET app_language = 'zh-CN' WHERE id = 1").run();
+    expect(repo.get().appLanguage).toBe('zh-CN');
   });
 });

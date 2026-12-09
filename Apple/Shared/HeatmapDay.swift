@@ -8,11 +8,12 @@ struct HeatmapDay: View {
     var compact = false
     var monochrome = false
     var rowHeight: CGFloat? = nil
+    var calendarStyle = false
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? 5 : 7)
+        let shape = RoundedRectangle(cornerRadius: calendarStyle ? 6 : compact ? 5 : 7)
         let colors = Self.palette(for: reading, dark: scheme == .dark, monochrome: monochrome)
         Text(label)
             .font(.system(compact ? .caption2 : .caption, design: .monospaced))
@@ -24,17 +25,24 @@ struct HeatmapDay: View {
                 switch reading {
                 case .unread:
                     shape.strokeBorder(colors.ink, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                case .future where calendarStyle:
+                    shape.strokeBorder(MeterColors.line.opacity(0.6))
                 default:
                     EmptyView()
                 }
             }
             .overlay {
-                if selected || (compact && today) {
+                if calendarStyle && today {
+                    shape.strokeBorder(MeterColors.token, lineWidth: 1.5)
+                    if selected {
+                        shape.inset(by: 2).stroke(MeterColors.title, lineWidth: 1)
+                    }
+                } else if selected || (compact && today) {
                     shape.strokeBorder(monochrome ? .primary : MeterColors.title, lineWidth: 1.5)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if today {
+                if today && !calendarStyle {
                     Circle().fill(colors.ink).frame(width: 4, height: 4).padding(compact ? 2 : 4)
                 } else {
                     switch reading {
@@ -55,7 +63,7 @@ struct HeatmapDay: View {
         switch reading {
         case .known(let tokens):
             if monochrome {
-                let level = CoolnightPalette.activityBands.lastIndex { tokens >= $0.minimumTokens } ?? 0
+                let level = MeterPalette.activityBands.lastIndex { tokens >= $0.minimumTokens } ?? 0
                 return (.primary.opacity(0.07 + 0.035 * Double(level)), ink)
             }
             return MeterColors.activity(tokens, dark: dark)

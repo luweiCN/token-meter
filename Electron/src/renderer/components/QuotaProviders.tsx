@@ -1,15 +1,19 @@
+import { Switch } from './ui/switch.js';
+import { Button } from './ui/button.js';
+import { useI18n } from '../i18n/index.js';
+import { settingsMessages } from '../i18n/settingsMessages.js';
 import { ArrowRight, KeyRound, RefreshCw, Settings2 } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { WindowAccount, WindowDevice, WindowPreferencePatch } from '../api.js';
-import { QUOTA_PROVIDERS, quotaProviderLabel, type QuotaProvider } from '../providers.js';
+import { QUOTA_PROVIDERS, quotaWindowLabel, quotaProviderLabel, type QuotaProvider } from '../providers.js';
 import { settingsStore, useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { DetailDialog } from './DetailDialog.js';
 import { ProviderBrandMark } from './ProviderBrandMark.js';
 import { Input } from './ui/input.js';
-import './quotaProviders.css';
+
 
 type SaveAccount = (patch: WindowPreferencePatch) => Promise<void>;
 export type QuotaRefreshError = string | { providerId?: string; message: string } | null;
@@ -44,12 +48,13 @@ export function QuotaProviders({ accounts, open, onOpenChange, refreshing, refre
   onRefresh?: (providerId?: string) => Promise<void> | void;
   onOpenMenubar?: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Trigger asChild>
-        <button className="btn quota-manage" type="button"><Settings2 size={15} aria-hidden="true" />管理供应商</button>
+        <Button variant="outline" size="sm" className="quota-manage" type="button"><Settings2 size={15} aria-hidden="true" />{t('manageProviders')}</Button>
       </Dialog.Trigger>
-      <DetailDialog title="管理供应商" wide>
+      <DetailDialog title={t('manageProviders')} wide>
         <QuotaProviderManager
           accounts={accounts}
           refreshing={refreshing}
@@ -72,6 +77,7 @@ export function QuotaProviderManager({
   onSaveAccount,
   onOpenMenubar
 }: QuotaProviderManagerProps) {
+  const { t } = useI18n();
   const settings = useSettings();
   const [credStates, setCredStates] = useState<Record<string, boolean | null>>({});
   const [goConfigured, setGoConfigured] = useState<boolean | null>(null);
@@ -149,13 +155,13 @@ export function QuotaProviderManager({
   }, [active, activeAccounts]);
 
   function statusFor(entry: ProviderListEntry): { label: string; tone: 'ok' | 'warn' | 'muted' } {
-    if (!entry.enabled) return { label: '已停用', tone: 'muted' };
-    if (entry.hasData) return { label: '有额度记录', tone: 'ok' };
-    if (entry.provider?.keyed && credStates[entry.id] === false) return { label: '待配置 Key', tone: 'warn' };
-    if (entry.provider?.login && goConfigured === false) return { label: '待登录', tone: 'warn' };
-    if (entry.provider?.keyed && credStates[entry.id] === true) return { label: '已配置 Key', tone: 'ok' };
-    if (entry.provider?.login && goConfigured === true) return { label: '已登录', tone: 'ok' };
-    return { label: '已启用', tone: 'ok' };
+    if (!entry.enabled) return { label: t('inactive'), tone: 'muted' };
+    if (entry.hasData) return { label: t('quotaRecorded'), tone: 'ok' };
+    if (entry.provider?.keyed && credStates[entry.id] === false) return { label: t('apiKeyNeeded'), tone: 'warn' };
+    if (entry.provider?.login && goConfigured === false) return { label: t('loginNeeded'), tone: 'warn' };
+    if (entry.provider?.keyed && credStates[entry.id] === true) return { label: t('apiKeyStored'), tone: 'ok' };
+    if (entry.provider?.login && goConfigured === true) return { label: t('signedIn'), tone: 'ok' };
+    return { label: t('enabled'), tone: 'ok' };
   }
 
   const renderGroup = (title: string, items: ProviderListEntry[]) => {
@@ -166,17 +172,17 @@ export function QuotaProviderManager({
           <span>{title}</span>
           <span className="num">{items.length}</span>
         </div>
-        <ul className="qp-list" aria-label={`${title}供应商`}>
+        <ul className="qp-list" aria-label={title}>
           {items.map((entry) => {
             const status = statusFor(entry);
             const selected = active?.id === entry.id;
             return (
               <li key={entry.id}>
-                <button
+                <Button variant="ghost" size="sm"
                   type="button"
                   className={selected ? 'qp-item active' : 'qp-item'}
                   aria-current={selected ? 'true' : undefined}
-                  aria-label={`选择 ${entry.displayName}`}
+                  aria-label={t('chooseNamed', { name: entry.displayName })}
                   onClick={() => setSelectedId(entry.id)}
                 >
                   <span className="qp-item-mark"><ProviderBrandMark providerId={entry.id} /></span>
@@ -185,7 +191,7 @@ export function QuotaProviderManager({
                     <span className="qp-item-meta">{status.label}</span>
                   </span>
                   <span className={`qp-dot ${status.tone}`} aria-hidden="true" />
-                </button>
+                </Button>
               </li>
             );
           })}
@@ -196,9 +202,9 @@ export function QuotaProviderManager({
 
   return (
     <div className="qp-layout">
-      <aside className="qp-sidebar" aria-label="供应商列表">
-        {renderGroup('已启用', enabledEntries)}
-        {renderGroup('未启用', disabledEntries)}
+      <aside className="qp-sidebar" aria-label={t('providerList')}>
+        {renderGroup(t('enabled'), enabledEntries)}
+        {renderGroup(t('disabled'), disabledEntries)}
       </aside>
       <div className="qp-pane">
         {active ? (
@@ -256,6 +262,7 @@ function ProviderDetailPane({
   onSaveAccount: SaveAccount;
   onOpenMenubar?: () => void;
 }) {
+  const { t, percent, locale } = useI18n();
   const settings = useSettings();
   const { save, saving, saveError } = useSettingsSave();
   const { id, provider, displayName, enabled } = entry;
@@ -272,7 +279,7 @@ function ProviderDetailPane({
     for (const account of accounts) {
       for (const w of account.windows) {
         if (w.remainingPercent !== undefined) {
-          chips.push(`${w.label} 剩 ${Math.round(w.remainingPercent)}%`);
+          chips.push(quotaWindowLabel(w.label, locale) + ' · ' + t('remaining', { value: percent(w.remainingPercent / 100) }));
         }
       }
       for (const b of account.balances ?? []) {
@@ -282,7 +289,7 @@ function ProviderDetailPane({
       }
     }
     return chips.slice(0, 4);
-  }, [accounts]);
+  }, [accounts, percent, t, locale]);
 
   return (
     <div className="qp-detail" aria-label={displayName}>
@@ -294,26 +301,24 @@ function ProviderDetailPane({
               <h2>{displayName}</h2>
               {provider && displayName !== provider.name ? <span className="qp-origin">{provider.name}</span> : null}
             </div>
-            {provider ? <p className="detail-note">{provider.how}</p> : null}
+            {provider ? <p className="detail-note">{t(provider.login ? 'providerSignInInfo' : provider.keyed ? 'providerKeyInfo' : 'providerCredentialsInfo')}</p> : null}
           </div>
         </div>
         <div className="qp-hero-actions">
           {onRefresh ? (
-            <button type="button" className="btn qp-refresh-btn" disabled={refreshing} onClick={() => void onRefresh(id)}>
+            <Button type="button" variant="outline" size="sm" className="qp-refresh-btn" disabled={refreshing} onClick={() => void onRefresh(id)}>
               <RefreshCw size={13} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
-              {refreshing ? '刷新中' : '刷新'}
-            </button>
+              {refreshing ? t('refreshing') : t('refresh')}
+            </Button>
           ) : null}
           {provider ? (
             <label className="qp-enable-toggle">
-              <span>读取额度</span>
-              <button
-                type="button"
-                className={enabled ? 'sw on' : 'sw'}
-                aria-label={`启用 ${provider.name}`}
-                aria-pressed={enabled}
+              <span>{t('readQuotas')}</span>
+              <Switch
+                aria-label={t('enableNamed', { name: provider.name })}
+                checked={enabled}
                 disabled={saving}
-                onClick={() => apply((current) => {
+                onCheckedChange={() => apply((current) => {
                   const item = current.providerOverrides.find((candidate) => candidate.providerId === id);
                   const isEnabled = item?.enabled ?? id !== 'antigravity';
                   return { providerEnabled: { [id]: !isEnabled } };
@@ -324,11 +329,11 @@ function ProviderDetailPane({
         </div>
       </header>
 
-      {refreshError ? <p role="status" className="status-error">额度刷新失败：{refreshError}</p> : null}
+      {refreshError ? <p role="status" className="status-error">{t('loadFailed')}</p> : null}
 
       {summaryChips.length > 0 ? (
-        <div className="qp-live-strip" aria-label="当前额度摘要">
-          <span className="qp-live-label">当前读数</span>
+        <div className="qp-live-strip" aria-label={t('currentQuota')}>
+          <span className="qp-live-label">{t('currentReading')}</span>
           <div className="qp-live-chips">
             {summaryChips.map((chip) => <span key={chip} className="qp-chip num">{chip}</span>)}
           </div>
@@ -338,9 +343,9 @@ function ProviderDetailPane({
       {provider ? (
         <fieldset className="detail-fields" disabled={saving}>
           {provider.keyed || provider.login ? (
-            <section className="qp-card" aria-label="连接凭证">
+            <section className="qp-card" aria-label={t('connectionCredentials')}>
               <div className="qp-card-head">
-                <h3><KeyRound size={14} aria-hidden="true" />连接凭证</h3>
+                <h3><KeyRound size={14} aria-hidden="true" />{t('connectionCredentials')}</h3>
               </div>
               <Credentials
                 provider={provider}
@@ -352,9 +357,9 @@ function ProviderDetailPane({
             </section>
           ) : null}
 
-          <section className="qp-card" aria-label="显示与菜单栏">
+          <section className="qp-card" aria-label={t('displayAndMenu')}>
             <div className="qp-card-head">
-              <h3>显示与菜单栏</h3>
+              <h3>{t('displayAndMenu')}</h3>
             </div>
             <form className="detail-row" onSubmit={(event) => {
               event.preventDefault();
@@ -367,24 +372,24 @@ function ProviderDetailPane({
               });
             }}>
               <div>
-                <label htmlFor={nameId}>显示名</label>
+                <label htmlFor={nameId}>{t('displayName')}</label>
                 {nameSaved && nameDraft === null
-                  ? <p className="detail-note provider-saved" role="status">已保存</p>
-                  : <p className="detail-note">用于菜单栏与额度页面中的展示名称。</p>}
+                  ? <p className="detail-note provider-saved" role="status">{t('saved')}</p>
+                  : <p className="detail-note">{t('displayNameHelp')}</p>}
               </div>
               <div className="detail-control">
                 <Input
                   id={nameId}
                   className="provider-input"
-                  aria-label={`${provider.name} 显示名`}
+                  aria-label={t('namedDisplayName', { name: provider.name })}
                   value={nameDraft ?? displayName}
                   placeholder={provider.shortName ?? provider.name}
                   onChange={(event) => { setNameDraft(event.target.value); setNameSaved(false); }}
                 />
-                <button className="btn" type="submit" disabled={nameDraft === null || nameDraft.trim() === displayName}>保存</button>
+                <Button variant="outline" size="sm" type="submit" disabled={nameDraft === null || nameDraft.trim() === displayName}>{t('save')}</Button>
                 {hasCustomName ? (
-                  <button
-                    className="btn ghost"
+                  <Button
+                    variant="ghost" size="sm"
                     type="button"
                     onClick={() => void save({ providerDisplayNames: { [id]: '' } }).then((ok) => {
                       if (ok) {
@@ -393,8 +398,7 @@ function ProviderDetailPane({
                       }
                     })}
                   >
-                    恢复默认
-                  </button>
+                    {t('restoreDefault')}</Button>
                 ) : null}
               </div>
             </form>
@@ -402,25 +406,23 @@ function ProviderDetailPane({
             {provider.menuWindows ? (
               <div className="detail-row">
                 <div>
-                  <span>在菜单栏显示</span>
+                  <span>{t('showInMenuBar')}</span>
                   <p className="detail-note">
                     {provider.menuWindows.length > 1
-                      ? '图形与数字窗口可在「菜单栏外观」中结合实时预览调整。'
-                      : '控制该供应商是否显示在顶部菜单栏。'}
+                      ? t('providerMenuEditHelp')
+                      : t('providerMenuShowHelp')}
                   </p>
                 </div>
                 <div className="detail-control">
                   {onOpenMenubar && provider.menuWindows.length > 1 ? (
-                    <button type="button" className="qp-inline-link" onClick={onOpenMenubar}>
-                      菜单栏窗口 <ArrowRight size={13} aria-hidden="true" />
-                    </button>
+                    <Button variant="ghost" size="sm" type="button" className="qp-inline-link" onClick={onOpenMenubar}>
+                      {t('menuBarWindows')}<ArrowRight size={13} aria-hidden="true" />
+                    </Button>
                   ) : null}
-                  <button
-                    type="button"
-                    className={visibleInMenubar ? 'sw on' : 'sw'}
-                    aria-pressed={visibleInMenubar}
-                    aria-label={`${provider.name} 菜单栏显示`}
-                    onClick={() => apply((current) => {
+                  <Switch
+                    checked={visibleInMenubar}
+                    aria-label={t('namedMenuBarShow', { name: provider.name })}
+                    onCheckedChange={() => apply((current) => {
                       const item = current.providerOverrides.find((candidate) => candidate.providerId === id);
                       const isVisible = item?.showInMenuBar ?? true;
                       return { providerMenubarVisible: { [id]: !isVisible } };
@@ -438,17 +440,17 @@ function ProviderDetailPane({
             />
           ) : null}
 
-          {saveError ? <p role="status" className="status-error">设置保存失败：{saveError}</p> : null}
+          {saveError ? <p role="status" className="status-error">{t('saveFailed')}</p> : null}
         </fieldset>
       ) : null}
 
       {devices.length > 0 ? (
-        <section className="qp-card" aria-label="设备账号">
+        <section className="qp-card" aria-label={t('deviceAccounts')}>
           <div className="qp-card-head">
-            <h3>设备账号</h3>
-            <span className="entry-meta">{devices.length} 台</span>
+            <h3>{t('deviceAccounts')}</h3>
+            <span className="entry-meta">{t('deviceCount', { count: devices.length })}</span>
           </div>
-          <p className="detail-note qp-devices-note">为不同设备填写相同账号名可将它们合并到同一额度窗口；留空则自动识别。</p>
+          <p className="detail-note qp-devices-note">{t('deviceAccountHelp')}</p>
           {devices.map((device) => (
             <DeviceAccount
               device={device}
@@ -476,6 +478,7 @@ function Credentials({
   goConfigured: boolean | null;
   onGoChange: (configured: boolean) => void;
 }) {
+  const { t } = useI18n();
   const [keyDraft, setKeyDraft] = useState('');
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{ error: boolean; message: string } | null>(null);
@@ -487,7 +490,7 @@ function Credentials({
     try {
       setStatus({ error: false, message: await action() });
     } catch (error) {
-      setStatus({ error: true, message: error instanceof Error ? error.message : '操作失败' });
+      setStatus({ error: true, message: error instanceof Error ? error.message : t('operationFailed') });
     } finally {
       setPending(false);
     }
@@ -495,10 +498,10 @@ function Credentials({
 
   const saveKey = (token: string) => run(async () => {
     const stored = await window.tokenMeter.credentials.set(provider.id, token);
-    if (stored !== Boolean(token)) throw new Error(token ? 'API Key 保存失败' : 'API Key 清除失败');
+    if (stored !== Boolean(token)) throw new Error(token ? t('apiKeySaveFailed') : t('apiKeyClearFailed'));
     onKeyChange(stored);
     setKeyDraft('');
-    return stored ? 'API Key 已存入钥匙串' : 'API Key 已清除';
+    return stored ? t('apiKeySaved') : t('apiKeyCleared');
   });
 
   return (
@@ -515,7 +518,7 @@ function Credentials({
           <div className="qp-cred-label-row">
             <label htmlFor={keyId}>API Key</label>
             {hasKey !== null ? (
-              <span className={hasKey ? 'qp-badge ok' : 'qp-badge'}>{hasKey ? '已存入钥匙串' : '未配置'}</span>
+              <span className={hasKey ? 'qp-badge ok' : 'qp-badge'}>{hasKey ? t('storedInKeychain') : t('notConfigured')}</span>
             ) : null}
           </div>
           <div className="qp-cred-inputs">
@@ -525,13 +528,13 @@ function Credentials({
               type="password"
               aria-label={`${provider.name} API Key`}
               value={keyDraft}
-              placeholder={hasKey ? '输入新 API Key 以覆盖' : '输入 API Key'}
+              placeholder={hasKey ? t('replaceApiKey') : t('enterApiKey')}
               disabled={pending}
               onChange={(event) => setKeyDraft(event.target.value)}
             />
-            <button className="btn" type="submit" disabled={pending || keyDraft.trim() === ''}>存入钥匙串</button>
+            <Button variant="outline" size="sm" type="submit" disabled={pending || keyDraft.trim() === ''}>{t('saveInKeychain')}</Button>
             {hasKey ? (
-              <button className="btn ghost" type="button" disabled={pending} onClick={() => void saveKey('')}>清除</button>
+              <Button variant="ghost" size="sm" type="button" disabled={pending} onClick={() => void saveKey('')}>{t('clearKey')}</Button>
             ) : null}
           </div>
         </form>
@@ -539,41 +542,40 @@ function Credentials({
       {provider.login ? (
         <div className="detail-row">
           <div className="qp-cred-label-inline">
-            <span>OpenCode 账号</span>
+            <span>{t('openCodeAccount')}</span>
             {goConfigured !== null ? (
-              <span className={goConfigured ? 'qp-badge ok' : 'qp-badge'}>{goConfigured ? '应用内已登录' : '未登录'}</span>
+              <span className={goConfigured ? 'qp-badge ok' : 'qp-badge'}>{goConfigured ? t('signedInHere') : t('signedOut')}</span>
             ) : null}
           </div>
           <div className="detail-control">
-            <button
-              className="btn"
+            <Button
+              variant="outline" size="sm"
               type="button"
               disabled={pending}
               onClick={() => void run(async () => {
                 const result = await window.tokenMeter.opencodeGo.login();
                 if (!result.ok) {
-                  if (result.reason === 'missing-cookie') throw new Error('请完成登录并停留在用量页。');
-                  return '登录已取消';
+                  if (result.reason === 'missing-cookie') throw new Error(t('finishOpenCodeSignIn'));
+                  return t('signInCancelled');
                 }
                 onGoChange(true);
-                return result.swiftRefresh === false ? '已登录。额度将在下次刷新时更新。' : '已登录 OpenCode Go';
+                return result.swiftRefresh === false ? t('signedInWaitForRefresh') : t('openCodeSignedIn');
               })}
             >
-              {goConfigured ? '重新登录' : '登录 OpenCode Go'}
-            </button>
+              {goConfigured ? t('openCodeSignInAgain') : t('openCodeSignIn')}
+            </Button>
             {goConfigured ? (
-              <button
-                className="btn ghost"
+              <Button
+                variant="ghost" size="sm"
                 type="button"
                 disabled={pending}
                 onClick={() => void run(async () => {
                   await window.tokenMeter.opencodeGo.logout();
                   onGoChange(false);
-                  return '已退出 OpenCode Go';
+                  return t('openCodeSignedOut');
                 })}
               >
-                退出
-              </button>
+                {t('signOut')}</Button>
             ) : null}
           </div>
         </div>
@@ -583,11 +585,20 @@ function Credentials({
   );
 }
 
+const resetStatusKeys = [
+  'resetAutoOff', 'resetAutoPaused', 'resetWaiting', 'resetChecking', 'resetNeedsLogin', 'resetMissingDetails',
+  'resetSucceeded', 'resetNothingToDo', 'resetUnavailableCard', 'resetUncertain', 'resetNetworkUnavailable',
+  'resetUnsupported', 'resetUnavailable', 'resetAppOffline',
+] as const;
+
 function CodexResetSettings({ providerEnabled, onChange }: {
   providerEnabled: boolean;
   onChange: (enabled: boolean) => void;
 }) {
+  const { t } = useI18n();
   const settings = useSettings();
+  // Earlier menu bar versions return a Chinese message without a status code.
+  const statusKey = resetStatusKeys.find((key) => settingsMessages[key][0] === settings.codexResetAutoRedeemStatus);
   const enabled = settings.codexResetAutoRedeemEnabled;
   useEffect(() => {
     if (!enabled || !providerEnabled) return;
@@ -595,26 +606,24 @@ function CodexResetSettings({ providerEnabled, onChange }: {
     return () => window.clearInterval(timer);
   }, [enabled, providerEnabled]);
   return (
-    <section className="qp-card" aria-label="重置卡">
+    <section className="qp-card" aria-label={t('resetCard')}>
       <div className="qp-card-head">
-        <h3>重置卡</h3>
+        <h3>{t('resetCard')}</h3>
       </div>
       <div className="detail-row">
         <div>
-          <span>到期前自动使用</span>
-          <p className="detail-note">到期前 1 小时内尝试使用，需保持 TokenMeter 运行并联网。</p>
+          <span>{t('autoUseBeforeExpiry')}</span>
+          <p className="detail-note">{t('autoUseRequirements')}</p>
         </div>
-        <button
-          type="button"
-          className={enabled ? 'sw on' : 'sw'}
-          aria-label="重置卡到期前自动使用"
-          aria-pressed={enabled}
-          onClick={() => onChange(!enabled)}
+        <Switch
+          aria-label={t('autoUseResetCard')}
+          checked={enabled}
+          onCheckedChange={() => onChange(!enabled)}
         />
       </div>
       {enabled ? (
         <p className="detail-note" role="status">
-          {!providerEnabled ? 'Codex 已停用，自动使用已暂停' : settings.codexResetAutoRedeemStatus ?? '等待检查重置卡'}
+          {!providerEnabled ? t('resetCardPaused') : t(statusKey ?? (settings.codexResetAutoRedeemStatus ? 'resetUnavailable' : 'resetCardAwaiting'))}
         </p>
       ) : null}
     </section>
@@ -626,6 +635,7 @@ function DeviceAccount({ device, provider, onSave }: {
   provider: string;
   onSave: SaveAccount;
 }) {
+  const { t } = useI18n();
   const fieldId = useId();
   const externalAccount = device.account ?? '';
   const [saved, setSaved] = useState(externalAccount);
@@ -658,7 +668,7 @@ function DeviceAccount({ device, provider, onSave }: {
       setDraft(account);
       setJustSaved(true);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '设备账号保存失败');
+      setError(failure instanceof Error ? failure.message : t('deviceAccountSaveFailed'));
     } finally {
       setSaving(false);
     }
@@ -669,15 +679,15 @@ function DeviceAccount({ device, provider, onSave }: {
       <div className="detail-row">
         <div>
           <label htmlFor={fieldId}>{name}</label>
-          {justSaved && !dirty ? <p className="detail-note provider-saved" role="status">已保存</p> : null}
+          {justSaved && !dirty ? <p className="detail-note provider-saved" role="status">{t('saved')}</p> : null}
         </div>
         <div className="detail-control">
           <Input
             id={fieldId}
             className="provider-input"
-            aria-label={`${name} 的登录账号`}
+            aria-label={t('deviceAccountName', { name })}
             value={draft}
-            placeholder="自动识别"
+            placeholder={t('autoDetect')}
             disabled={saving}
             aria-invalid={!!error}
             aria-describedby={error ? `${fieldId}-error` : undefined}
@@ -685,15 +695,14 @@ function DeviceAccount({ device, provider, onSave }: {
             onKeyDown={(event) => { if (event.key === 'Enter') void commit(); }}
             onBlur={() => void commit()}
           />
-          <button
-            className="btn"
+          <Button
+            variant="outline" size="sm"
             type="button"
             disabled={saving || !dirty}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void commit()}
           >
-            保存
-          </button>
+            {t('save')}</Button>
         </div>
       </div>
       {error ? <p className="status-error" role="status" id={`${fieldId}-error`}>{error}</p> : null}

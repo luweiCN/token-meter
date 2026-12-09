@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TokenMeterCore
 @testable import TokenMeterApp
 
 @MainActor
@@ -30,15 +31,23 @@ final class MonthHeatmapBandTests: XCTestCase {
         XCTAssertEqual(MonthHeatmapBand.green.rangeLabel, "6亿至不足10亿 Token")
         XCTAssertEqual(MonthHeatmapBand.yellow.rangeLabel, "10亿至不足20亿 Token")
         XCTAssertEqual(MonthHeatmapBand.red.rangeLabel, "20亿及以上 Token")
+        XCTAssertEqual(MonthHeatmapBand.green.rangeLabel(strings: .init(language: .en)), "600M to under 1B tokens")
         for band in MonthHeatmapBand.allCases {
             XCTAssertEqual(MonthHeatmapBand.band(for: band.minimumTokens), band)
         }
     }
 
+    func testBundledColorsKeepAllSixPositiveBandsAndUseNewZeroInBothThemes() {
+        let dark: [UInt32] = [0x181D26, 0x4D7C97, 0x4C8DD8, 0x2BA2B5, 0x45B68B, 0xD0AD48, 0xF4A5A0]
+        let light: [UInt32] = [0xECEFF4, 0x5289AC, 0x3476BE, 0x00798F, 0x087559, 0x866200, 0xB82F39]
+        XCTAssertEqual(MonthHeatmapBand.allCases.map { $0.color(in: .dark) }, dark.map(Color.init(hex:)))
+        XCTAssertEqual(MonthHeatmapBand.allCases.map { $0.color(in: .light) }, light.map(Color.init(hex:)))
+    }
+
     func testEveryPositiveBandContrastsWithZeroAndThePanelInBothThemes() throws {
         for theme in [MBTheme.dark, .light] {
             for band in MonthHeatmapBand.allCases where band != .zero {
-                for background in [theme.surface2, theme.surface, theme.bg] {
+                for background in [MonthHeatmapBand.zero.color(in: theme), theme.surface2, theme.surface, theme.bg] {
                     let foreground = try luminance(band.color(in: theme), over: background)
                     let backdrop = try luminance(background)
                     let contrast = (max(foreground, backdrop) + 0.05) / (min(foreground, backdrop) + 0.05)

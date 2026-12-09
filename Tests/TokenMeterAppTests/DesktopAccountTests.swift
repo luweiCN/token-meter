@@ -52,7 +52,7 @@ final class DesktopAccountTests: XCTestCase {
         var events: [UsageNotificationEvent] = []
         func authorizationState() async -> UsageNotificationAuthorizationState { .authorized }
         func requestAuthorization() async -> UsageNotificationAuthorizationState { .authorized }
-        func deliver(_ next: [UsageNotificationEvent]) { events.append(contentsOf: next) }
+        func deliver(_ next: [UsageNotificationEvent], strings: MenuBarStrings) { events.append(contentsOf: next) }
         func openNotificationSettings() {}
     }
 

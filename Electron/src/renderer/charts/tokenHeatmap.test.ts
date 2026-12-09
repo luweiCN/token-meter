@@ -12,11 +12,9 @@ describe('fixed token heatmap bands', () => {
     for (const [value, expected] of cases) expect(tokenHeatmapBand(value).level).toBe(expected);
   });
 
-  it('derives all seven labels from the shared thresholds', () => {
-    expect(TOKEN_HEATMAP_BANDS.map(band => band.rangeLabel)).toEqual([
-      '0 Token', '非零，不足1亿 Token', '1亿至不足3亿 Token', '3亿至不足6亿 Token',
-      '6亿至不足10亿 Token', '10亿至不足20亿 Token', '20亿及以上 Token',
-    ]);
+  it('keeps the zero band themed and the other colors from the shared palette', () => {
+    expect(TOKEN_HEATMAP_BANDS[0].cssColor).toBe('var(--heat-0)');
+    expect(TOKEN_HEATMAP_BANDS.slice(1).every(band => band.cssColor.startsWith('light-dark('))).toBe(true);
     expect(TOKEN_HEATMAP_BANDS.every(band => /^#[\da-f]{6}$/i.test(band.dark) && /^#[\da-f]{6}$/i.test(band.light))).toBe(true);
   });
 });

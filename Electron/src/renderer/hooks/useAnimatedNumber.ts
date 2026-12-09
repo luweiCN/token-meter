@@ -1,38 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
-
-const DEFAULT_DURATION_MS = 450;
+import { numberDuration, reducedMotion } from '../lib/motion.js';
 
 function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
-/// 数字变化时用短暂过渡代替瞬间跳变，让"刷新后数字变了"这件事本身可感知。
-/// 首次挂载【不】animate——否则每次开窗口都要看着 KPI 从 0 爬到实际值，纯噪音，
-/// 只在 value 真的变化时才动。若动画进行中 value 又变了，从当前显示位置
-/// （而不是上一次的起点）继续插值到新目标，避免画面往回跳。
-export function useAnimatedNumber(value: number, durationMs = DEFAULT_DURATION_MS): number {
+// 试算结果暂缺时隐藏数值，拿到下一份结果后从上次显示的位置继续插值。
+export function useAnimatedNumber(value: number, durationMs?: number): number;
+export function useAnimatedNumber(value: number | undefined, durationMs?: number): number | undefined;
+export function useAnimatedNumber(value: number | undefined, durationMs = numberDuration): number | undefined {
   const [display, setDisplay] = useState(value);
   const displayRef = useRef(value);
-  const mountedRef = useRef(false);
   const rafRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (!mountedRef.current) {
-      mountedRef.current = true;
+    if (value === undefined) return;
+    const from = displayRef.current;
+    if (from === undefined || reducedMotion() || durationMs <= 0) {
       displayRef.current = value;
       setDisplay(value);
       return;
     }
 
-    if (rafRef.current !== undefined) cancelAnimationFrame(rafRef.current);
-
-    const from = displayRef.current;
     const delta = value - from;
     if (delta === 0) return;
 
-    const start = performance.now();
+    let start: number | undefined;
     const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / durationMs);
+      start ??= now;
+      const t = reducedMotion() ? 1 : Math.max(0, Math.min(1, (now - start) / durationMs));
       const next = from + delta * easeOutCubic(t);
       displayRef.current = next;
       setDisplay(next);
@@ -47,5 +43,5 @@ export function useAnimatedNumber(value: number, durationMs = DEFAULT_DURATION_M
     };
   }, [value, durationMs]);
 
-  return display;
+  return value === undefined ? undefined : display ?? value;
 }

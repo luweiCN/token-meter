@@ -21,23 +21,23 @@ struct DevicePath: Codable, Hashable, Identifiable, Sendable {
     let address: String
     var name: String? = nil
 
-    var title: String { name ?? (kind == .relay ? "TokenMeter 中继" : displayAddress) }
+    var title: String { name ?? (kind == .relay ? tr("TokenMeter 中继") : displayAddress) }
     var symbol: String { kind == .relay ? "point.3.connected.trianglepath.dotted" : "link" }
     var displayAddress: String {
         guard kind == .relay else { return address }
-        return URL(string: address)?.host ?? "由配对添加"
+        return URL(string: address)?.host ?? tr("由配对添加")
     }
 }
 
 enum PathStrategy: String, Codable, CaseIterable, Sendable {
     case auto, ordered
 
-    var title: String { self == .auto ? "自动择优" : "按优先级" }
+    var title: String { self == .auto ? tr("自动择优") : tr("按优先级") }
 
     var summary: String {
         switch self {
-        case .auto: "优先使用延迟较低的已验证路径。当前路径可用时，保留稳定连接。"
-        case .ordered: "从上到下使用第一条可用路径。失联时自动尝试下一条。"
+        case .auto: tr("优先使用延迟较低的已验证路径。当前路径可用时，保留稳定连接。")
+        case .ordered: tr("从上到下使用第一条可用路径。失联时自动尝试下一条。")
         }
     }
 }
@@ -54,11 +54,11 @@ struct PathCheck: Decodable, Sendable {
 
         var label: String {
             switch self {
-            case .available: "可用"
-            case .unreachable: "不可达"
-            case .mismatch: "设备身份不符"
-            case .unauthorized: "读取授权被拒绝"
-            case .invalid: "地址无效"
+            case .available: tr("可用")
+            case .unreachable: tr("不可达")
+            case .mismatch: tr("设备身份不符")
+            case .unauthorized: tr("读取授权被拒绝")
+            case .invalid: tr("地址无效")
             }
         }
     }

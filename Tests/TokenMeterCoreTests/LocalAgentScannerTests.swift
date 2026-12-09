@@ -2,6 +2,49 @@ import XCTest
 @testable import TokenMeterCore
 
 final class LocalAgentScannerTests: XCTestCase {
+    func testUnchangedScanSkipsRollupsAndAppendUpdatesOnlyAffectedSessionAndDate() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("growing.jsonl")
+        try writeJSONL("""
+            {"type":"turn_context","payload":{"model":"gpt-5"}}
+            \(codexJSONL(inputTokens: 7, outputTokens: 1, sessionId: "growing"))
+            """, to: file)
+        try writeJSONL(
+            codexJSONL(inputTokens: 13, outputTokens: 1, sessionId: "other", timestamp: "2026-07-01T01:00:00Z"),
+            to: root.appendingPathComponent("other.jsonl")
+        )
+        let db = try migratedDatabase(rootKind: .codexJSONL, rootPath: root.path)
+        let scanner = LocalAgentScanner(database: db)
+        try await scanner.scanRoot(id: 1)
+        try db.execute("""
+            CREATE TEMP TRIGGER no_rollup_writes BEFORE DELETE ON daily_rollup
+            BEGIN SELECT RAISE(ABORT, 'unchanged scan rebuilt rollups'); END;
+            """)
+        let unchanged = try await scanner.scanRootsWithChanges(ids: [1])
+        XCTAssertTrue(unchanged.failures.isEmpty)
+        XCTAssertFalse(unchanged.changed)
+        try db.execute("""
+            DROP TRIGGER no_rollup_writes;
+            CREATE TEMP TRIGGER keep_other_session BEFORE DELETE ON session_rollup
+            WHEN old.session_id = (SELECT id FROM agent_sessions WHERE source_session_key = 'other')
+            BEGIN SELECT RAISE(ABORT, 'unrelated session'); END;
+            """)
+
+        try appendJSONL(codexTokenCount(inputTokens: 20, outputTokens: 5, timestamp: "2026-07-09T01:00:00Z"), to: file)
+        let appended = try await scanner.scanRootsWithChanges(ids: [1])
+        let event = try XCTUnwrap(db.query("""
+            SELECT session_id, date(observed_epoch_ms / 1000, 'unixepoch', 'localtime') AS usage_date
+            FROM usage_events ORDER BY observed_epoch_ms DESC LIMIT 1
+            """).first)
+        XCTAssertTrue(appended.failures.isEmpty)
+        XCTAssertTrue(appended.changed)
+        XCTAssertFalse(appended.changes.requiresFullRollup)
+        XCTAssertEqual(appended.changes.sessionIds, [try XCTUnwrap(event.int("session_id"))])
+        XCTAssertEqual(appended.changes.usageDates, [try XCTUnwrap(event.string("usage_date"))])
+        XCTAssertEqual(try scalarInt(db, "SELECT sum(tokens_total) AS value FROM session_rollup"), 39)
+    }
+
     func testBatchProjectsSuccessfulRootsOnceAndReportsTheFailedRoot() async throws {
         let home = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: home) }

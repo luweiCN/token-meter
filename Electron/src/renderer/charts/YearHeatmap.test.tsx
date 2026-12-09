@@ -10,7 +10,7 @@ const days = [
 ];
 
 const breakdown = [
-  { model: 'claude-fable-5', tokens: 320_690_000, tokenUnreportedEvents: 0, costUsdMicros: 3_000_000, sessions: 5, events: 120 },
+  { model: 'claude-fable-5', tokens: 320_690_000, tokenUnreportedEvents: 0, costUsdMicros: 3_000_000, cacheHit: 0.75, sessions: 5, events: 120 },
   { model: 'gpt-5.5', tokens: 100_220_000, tokenUnreportedEvents: 0, costUsdMicros: 2_000_000, sessions: 2, events: 30 }
 ];
 
@@ -20,6 +20,7 @@ const projectBreakdown = [
 ];
 
 beforeEach(() => {
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
   (window as unknown as { tokenMeter: unknown }).tokenMeter = {
     overview: {
       dayModelBreakdown: vi.fn().mockResolvedValue(breakdown),
@@ -31,7 +32,7 @@ beforeEach(() => {
 describe('YearHeatmap', () => {
   it('renders one cell per day using fixed token bands', () => {
     const { container } = render(<YearHeatmap days={days} lastDay="2026-07-10" />);
-    expect(container.querySelectorAll('[data-date]')).toHaveLength(371);
+    expect(container.querySelectorAll('[data-date]')).toHaveLength(365);
 
     // 有数据但为零的一天是 level 0，不是空洞
     expect(container.querySelector('[data-date="2026-07-09"]')!.getAttribute('data-level')).toBe('0');
@@ -63,10 +64,11 @@ describe('YearHeatmap', () => {
     expect(levels()).toEqual(['0', '1', '2', '3', '4', '4', '5', '6', '6']);
   });
 
-  it('shows the fixed band only for token hovers and keeps other metrics on their own scale', () => {
+  it('shows the cell color without redundant band labels and keeps the relative metrics on their own scale', () => {
     const { container, rerender } = render(<YearHeatmap days={days} lastDay="2026-07-10" />);
     fireEvent.mouseOver(container.querySelector('[data-date="2026-07-10"]')!);
-    expect(screen.getByRole('tooltip').textContent).toContain('10亿至不足20亿 Token');
+    expect(screen.getByRole('tooltip').querySelector('.tm-heat-dot')).toBeTruthy();
+    expect(screen.getByRole('tooltip').textContent).not.toContain('1000M 至 <2000M');
     for (const metric of ['costUsdMicros', 'sessions', 'events'] as const) {
       rerender(<YearHeatmap days={days} lastDay="2026-07-10" metric={metric} />);
       expect(container.querySelector('[data-date="2026-07-10"]')?.getAttribute('data-level')).toBe('4');
@@ -80,12 +82,12 @@ describe('YearHeatmap', () => {
     fireEvent.mouseOver(container.querySelector('[data-date="2026-07-10"]')!);
 
     const card = screen.getByRole('tooltip');
-    expect(card.textContent).toContain('2026-07-10');
-    expect(card.textContent).toContain('1000.0M'); // 单日锁 M 单位（不升 B），百万级变化可见
+    expect(card.textContent).toContain('2026年7月10日');
+    expect(card.textContent).toContain('1000M'); // 单日锁 M 单位（不升 B），百万级变化可见
     expect(card.textContent).toContain('$5.00'); // 花费
     expect(card.textContent).toContain('40');    // 事件（第四栏，曾经缺失）
     // Token 栏排在花费栏前面（token 首位、花费第二位）
-    const labels = Array.from(card.querySelectorAll('.dp-stats span')).map(el => el.textContent);
+    const labels = Array.from(card.querySelectorAll('.tm-heat-readings small')).map(el => el.textContent);
     expect(labels).toEqual(['Token', '花费', '会话', '事件']);
   });
 
@@ -93,7 +95,7 @@ describe('YearHeatmap', () => {
     const { container } = render(<YearHeatmap days={days} lastDay="2026-07-10" />);
     fireEvent.mouseOver(container.querySelector('[data-date="2026-07-10"]')!);
     expect(screen.queryByRole('tooltip')).not.toBeNull();
-    fireEvent.mouseLeave(container.querySelector('.year-heatmap__grid')!);
+    fireEvent.mouseLeave(container.querySelector('.tm-heat-grid')!);
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
@@ -106,14 +108,14 @@ describe('YearHeatmap', () => {
     expect(window.tokenMeter.overview.dayModelBreakdown).toHaveBeenCalledWith('2026-07-10');
   });
 
-  it('shows the per-model values in the currently selected metric, not always tokens', async () => {
+  it('keeps token, spend and cache columns when the heatmap is set to spend', async () => {
     const { container } = render(<YearHeatmap days={days} lastDay="2026-07-10" metric="costUsdMicros" />);
     fireEvent.mouseOver(container.querySelector('[data-date="2026-07-10"]')!);
 
     await waitFor(() => expect(screen.getByText('claude-fable-5')).toBeTruthy());
-    // 切到成本：模型行显示各自成本，而不是 token 数
     expect(screen.getByText('$3.00')).toBeTruthy();
-    expect(screen.queryByText('320.69M')).toBeNull();
+    expect(screen.getByText('320.69M')).toBeTruthy();
+    expect(screen.getByText('75%')).toBeTruthy();
   });
 
   it('switches the breakdown to projects for the sessions/events metrics', async () => {
@@ -135,6 +137,7 @@ describe('YearHeatmap', () => {
     fireEvent.mouseOver(peak);
     await waitFor(() => expect(screen.getByText('claude-fable-5')).toBeTruthy());
     fireEvent.mouseOver(container.querySelector('[data-date="2026-07-09"]')!);
+    await waitFor(() => expect(window.tokenMeter.overview.dayModelBreakdown).toHaveBeenCalledTimes(2));
     fireEvent.mouseOver(peak);
     await waitFor(() => expect(screen.getByText('claude-fable-5')).toBeTruthy());
 

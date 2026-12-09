@@ -195,7 +195,7 @@ type windowView struct {
 	Basis             *windowusage.WindowBasis `json:"basis,omitempty"`
 	PlannerModels     []plannerModel           `json:"plannerModels,omitempty"`
 	ModelPlan         *tokenPlanResult         `json:"modelPlan,omitempty"`
-	recordedUsage     *windowusage.WindowUsage
+	RecordedUsage     *windowusage.WindowUsage `json:"recordedUsage,omitempty"`
 }
 
 type windowPrice struct {
@@ -1466,9 +1466,7 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 		}
 		if grouped && (filter.details || filter.viewerQuotas) {
 			row.Valuation, row.Basis = window.Valuation, window.Basis
-			if filter.viewerQuotas {
-				row.recordedUsage = window.RecordedUsage
-			}
+			row.RecordedUsage = window.RecordedUsage
 			if planner != nil {
 				row.PlannerModels = planner.models(item, window)
 				pool := windowusage.AntigravityWindowPool(window.ID)

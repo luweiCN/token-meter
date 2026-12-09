@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+beforeEach(() => { vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN'); });
+afterEach(() => { vi.restoreAllMocks(); });
+
 
 import { MenubarPreviewBar, PREVIEW_PROVIDERS, type MenubarPreviewState } from './MenubarPreview.js';
 
@@ -30,9 +33,9 @@ describe('MenubarPreviewBar', () => {
   it('keeps the Claude prepaid pin inline or names it in a compact style', () => {
     const state = { ...base, pinnedBalance: { demoId: 'claude', name: '工作' } };
     const { rerender } = render(<MenubarPreviewBar mode="dark" state={state} />);
-    expect(screen.getByText('US$18.50')).toBeTruthy();
+    expect(screen.getByText('$18.50')).toBeTruthy();
     rerender(<MenubarPreviewBar mode="light" state={{ ...state, style: 'grid' }} />);
-    expect(screen.getByText('工作 US$18.50')).toBeTruthy();
+    expect(screen.getByText('工作 $18.50')).toBeTruthy();
     rerender(<MenubarPreviewBar mode="dark" state={base} />);
     expect(screen.queryByText(/US\$18\.50/)).toBeNull();
     rerender(<MenubarPreviewBar mode="dark" state={{ ...base, pinnedBalance: { demoId: 'codex', name: 'GPT' } }} />);

@@ -35,7 +35,7 @@ extension DeviceClient {
                 return sources
             }
             let reply = try JSONDecoder().decode(BridgeReply<String>.self, from: data)
-            throw BridgeError(reply.error ?? "无法读取已连接的设备。")
+            throw BridgeError(reply.error ?? tr("无法读取已连接的设备。"))
         }
     }
 

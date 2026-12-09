@@ -1,0 +1,6 @@
+"今日用量" = "Today";
+"剩余额度" = "Remaining Quota";
+"设备" = "Devices";
+"账户" = "Account";
+"选择一台设备，或查看全部设备。" = "Select one device or view all devices.";
+"选择账户，或自动显示额度较紧的账户。" = "Select an account or show the account with the least quota remaining.";

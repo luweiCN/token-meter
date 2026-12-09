@@ -1,5 +1,153 @@
 import Foundation
 
+enum QuotaHealth: Equatable {
+    case neutral, danger, warning, success
+
+    init(percent: Double?, expired: Bool) {
+        guard !expired, let percent, percent.isFinite else { self = .neutral; return }
+        if percent <= 20 { self = .danger }
+        else if percent < 45 { self = .warning }
+        else { self = .success }
+    }
+
+    init(_ window: UsageReport.Quota.Window, at date: Date) {
+        self.init(percent: window.remainingPercent, expired: window.hasReset(at: date))
+    }
+}
+
+struct QuotaComparison {
+    let currentMicros: Double
+    let referenceMicros: Double
+    let referenceRounds: Int
+
+    private static let step = 5.0
+    private static let epsilon = 0.000001
+
+    var deltaPercent: Double { (currentMicros / referenceMicros - 1) * 100 }
+    var isShrink: Bool { deltaPercent <= -10 + Self.epsilon }
+    var isStable: Bool { !isShrink && deltaPercent < 10 - Self.epsilon }
+
+    init?(_ basis: QuotaWindowBasis?) {
+        guard let basis else { return nil }
+        let current = Self.priced(basis.current.samples)
+        let history = ([basis.previous?.samples] + (basis.earlier ?? []).map(\.samples)).prefix(4)
+        let comparable = history.compactMap { round -> (current: Double, reference: Double)? in
+            var overlap = 0.0
+            var currentCost = 0.0
+            var referenceCost = 0.0
+            for reference in Self.priced(round) {
+                for sample in current {
+                    let length = min(sample.to, reference.to) - max(sample.from, reference.from)
+                    guard length > Self.epsilon else { continue }
+                    let fraction = length / Self.step
+                    overlap += length
+                    currentCost += sample.cost * fraction
+                    referenceCost += reference.cost * fraction
+                }
+            }
+            guard overlap >= 2 * Self.step - Self.epsilon, referenceCost > 0 else { return nil }
+            let scale = 100 / overlap
+            return (currentCost * scale, referenceCost * scale)
+        }
+        guard comparable.count >= 2 else { return nil }
+        let count = Double(comparable.count)
+        referenceMicros = comparable.reduce(0) { $0 + $1.reference } / count
+        currentMicros = comparable.reduce(0) { $0 + $1.current } / count
+        referenceRounds = comparable.count
+    }
+
+    private static func priced(_ samples: [QuotaValuation.Sample]?) -> [(from: Double, to: Double, cost: Double)] {
+        (samples ?? []).compactMap { sample in
+            guard sample.costExcluded != true, sample.from >= 0, sample.to <= 100 + epsilon,
+                  abs(sample.to - sample.from - step) < epsilon,
+                  let cost = sample.costMicros, cost >= 0 else { return nil }
+            return (sample.from, sample.to, Double(cost))
+        }
+    }
+}
+
+struct QuotaSampleInterval: Identifiable {
+    let id: String
+    let start: Date
+    let end: Date
+    let from: Double
+    private(set) var to: Double
+    private(set) var tokens: Int64?
+    private(set) var costMicros: Int64?
+    private(set) var cacheHitRate: Double?
+    private(set) var models: [QuotaWindowUsage.Model]?
+
+    private init?(_ sample: QuotaValuation.Sample) {
+        guard sample.from >= 0, sample.to > sample.from, sample.to <= 100.01,
+              let start = sample.fromAt.flatMap(UsageDay.timestamp),
+              let end = sample.toAt.flatMap(UsageDay.timestamp), start <= end else { return nil }
+        id = sample.id
+        self.start = start
+        self.end = end
+        from = sample.from
+        to = min(100, sample.to)
+        tokens = sample.tokenExcluded == true ? nil : sample.tokens
+        costMicros = sample.costExcluded == true ? nil : sample.costMicros
+        cacheHitRate = sample.cacheHitRate.flatMap { (0...1).contains($0) ? $0 : nil }
+    }
+
+    static func intervals(_ samples: [QuotaValuation.Sample]) -> [Self] {
+        var merged: [(interval: Self, modelPieces: [QuotaWindowUsage.Model]?)] = []
+        for sample in samples {
+            guard let item = Self(sample) else { continue }
+            guard let index = merged.indices.last, merged[index].interval.start == item.start,
+                  merged[index].interval.end == item.end, abs(merged[index].interval.to - item.from) < 0.001 else {
+                merged.append((item, sample.models))
+                continue
+            }
+            merged[index].interval.merge(item)
+            if let pieces = sample.models {
+                merged[index].modelPieces?.append(contentsOf: pieces)
+            } else {
+                merged[index].modelPieces = nil
+            }
+        }
+        return merged.reversed().map { entry in
+            var interval = entry.interval
+            interval.models = mergeModels(entry.modelPieces)
+            return interval
+        }
+    }
+
+    private mutating func merge(_ other: Self) {
+        to = other.to
+        tokens = Self.sum(tokens, other.tokens)
+        costMicros = Self.sum(costMicros, other.costMicros)
+        if cacheHitRate != other.cacheHitRate { cacheHitRate = nil }
+    }
+
+    private static func mergeModels(_ modelPieces: [QuotaWindowUsage.Model]?) -> [QuotaWindowUsage.Model]? {
+        guard let modelPieces else { return nil }
+        let grouped = Dictionary(grouping: modelPieces, by: \.model)
+        return grouped.compactMap { model, pieces -> QuotaWindowUsage.Model? in
+            let tokens = pieces.reduce(Optional<Int64>(0)) { sum($0, $1.tokens) }
+            let cost = pieces.reduce(Optional<Int64>(0)) { sum($0, $1.costMicros) }
+            let unknown = pieces.reduce(Optional<Int64>(0)) { sum($0, $1.unknownCost ?? 0) }
+            guard let tokens, let cost, let unknown else { return nil }
+            return .init(model: model, tokens: tokens, costMicros: cost,
+                         unknownCost: unknown, cacheHitRate: agreedCacheHitRate(pieces))
+        }.sorted { $0.tokens == $1.tokens ? $0.model < $1.model : $0.tokens > $1.tokens }
+    }
+
+    private static func agreedCacheHitRate(_ pieces: [QuotaWindowUsage.Model]) -> Double? {
+        let rates = pieces.compactMap(\.cacheHitRate).filter { (0...1).contains($0) }
+        guard rates.count == pieces.count, let lowest = rates.min(), let highest = rates.max(),
+              highest - lowest < 0.000001 else { return nil }
+        return rates.first
+    }
+
+    private static func sum(_ lhs: Int64?, _ rhs: Int64?) -> Int64? {
+        guard let lhs, let rhs else { return nil }
+        let (result, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? nil : result
+    }
+}
+
 enum AntigravityQuotaPool: String, CaseIterable, Hashable {
     case gemini
     case thirdParty = "3p"
@@ -37,14 +185,14 @@ extension UsageReport.Quota {
         }
 
         guard let period = Self.period(in: label) ?? Self.period(in: window.id) else {
-            return label.isEmpty ? window.label : label
+            return Self.localizedWindowLabel(label.isEmpty ? window.label : label)
         }
         if let match = Self.periodExpression(in: label) {
             label.removeSubrange(match)
             label = label.trimmingCharacters(in: separators)
         }
         if label.isEmpty || ["额度", "窗口", "套餐"].contains(label) { return period }
-        return label + " · " + period
+        return Self.localizedWindowLabel(label) + " · " + period
     }
 
     func preferredWindow(in windows: [Window]) -> Window? {
@@ -59,7 +207,20 @@ extension UsageReport.Quota {
     }
 
     func shortWindow(_ window: Window) -> String {
-        Self.period(in: window.label) ?? Self.period(in: window.id) ?? window.label
+        Self.period(in: window.label) ?? Self.period(in: window.id) ?? Self.localizedWindowLabel(window.label)
+    }
+
+    private static func localizedWindowLabel(_ label: String) -> String {
+        switch label {
+        case "额度", "窗口": tr("余量")
+        case "用量": tr("用量")
+        case "套餐": tr("套餐")
+        case "套餐预算": tr("套餐预算")
+        case "按量花费": tr("按量花费")
+        case "预付余额": tr("预付余额")
+        case "余额": tr("余额")
+        default: label
+        }
     }
 
     private static let numericPeriod = #/(?i)([0-9]+)\s*(小时|天|h\b|d\b)(?:\s*(?:额度|窗口))?/#
@@ -130,7 +291,7 @@ extension UsageReport {
     func quotaLabel(_ quota: Quota, among accounts: [Quota]) -> String? {
         let peers = accounts.filter { $0.provider == quota.provider }
         let devices = Set(devices.flatMap { [$0.id, $0.name] })
-        if let label = quota.accountLabel, !devices.contains(label), UUID(uuidString: label) == nil,
+        if let label = quota.accountLabel, !label.contains("@"), !devices.contains(label), UUID(uuidString: label) == nil,
            peers.filter({ $0.accountLabel == label }).count <= 1 {
             return label
         }
@@ -140,7 +301,7 @@ extension UsageReport {
     static func quotaOrdinal(_ quota: Quota, among accounts: [Quota]) -> String? {
         let peers = accounts.filter { $0.provider == quota.provider }.sorted { $0.id < $1.id }
         guard peers.count > 1, let index = peers.firstIndex(where: { $0.id == quota.id }) else { return nil }
-        return "账号 \(index + 1)"
+        return tr("账号 \(String(describing: index + 1))")
     }
 
     func quotaDeviceName(_ quota: Quota, window: Quota.Window) -> String? {

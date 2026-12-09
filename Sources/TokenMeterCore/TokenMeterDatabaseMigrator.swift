@@ -10,7 +10,7 @@ public enum TokenMeterDatabaseMigrator {
     }
 
     /// 配置与不可重建的消费记录必须保留，不能卷入统计数据重建。
-    static let configTableNames: Set<String> = ["settings", "provider_config_overrides", "scan_roots", "codex_reset_redemptions"]
+    static let configTableNames: Set<String> = ["app_settings", "settings", "provider_config_overrides", "scan_roots", "codex_reset_redemptions"]
 
     /// 数据库是纯派生物，所以没有版本化迁移链，只有「重建」：
     /// 1. 幂等地建好配置表（CREATE TABLE IF NOT EXISTS，每次启动跑都安全）。
@@ -26,7 +26,14 @@ public enum TokenMeterDatabaseMigrator {
         try recoverInterruptedScanRootsSwap(database)
         try database.execute(TokenMeterDatabaseSchema.configTables)
         // 配置表不参与版本重建，新增列走幂等 additive 迁移（必须每次跑，不受版本短路影响）。
-        try ensureConfigColumns(database)
+        try database.execute("BEGIN IMMEDIATE")
+        do {
+            try ensureConfigColumns(database)
+            try database.execute("COMMIT")
+        } catch {
+            try? database.execute("ROLLBACK")
+            throw error
+        }
         try ensureScanRootsKind(database)
         try ensureNewAgentDefaults(database)
 
@@ -35,9 +42,48 @@ public enum TokenMeterDatabaseMigrator {
             try rebuildDerivedTables(database)
         }
 
-        // 运行时表必须在派生表重建之后建：rebuildDerivedTables 的「非配置表全删」
-        // 网兜会把它一并 DROP，先建后删就丢表了。
         try database.execute(TokenMeterDatabaseSchema.runtimeTables)
+        try migrateLiveSessions(database)
+        if try database.query("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'rollup_scan_root_delete'").isEmpty {
+            try database.execute("BEGIN IMMEDIATE")
+            do {
+                try database.execute(TokenMeterDatabaseSchema.rollupTrackingTables)
+                try database.execute("COMMIT")
+            } catch {
+                try? database.execute("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    private static func migrateLiveSessions(_ database: SQLiteDatabase) throws {
+        func needsMigration() throws -> Bool {
+            let sql = try database.query("SELECT sql FROM sqlite_master WHERE name = 'live_sessions'").first?.string("sql")
+            return sql?.contains("'idle'") != true
+        }
+        guard try needsMigration() else { return }
+        try database.execute("BEGIN IMMEDIATE")
+        do {
+            if try needsMigration() {
+                let columns = try database.query("PRAGMA table_info(live_sessions)").compactMap { $0.string("name") }
+                let ownerPID = columns.contains("owner_pid") ? "owner_pid" : "NULL"
+                let blocked = columns.contains("blocked") ? "blocked" : "0"
+                try database.execute("ALTER TABLE live_sessions RENAME TO live_sessions_legacy")
+                try database.execute(TokenMeterDatabaseSchema.runtimeTables)
+                try database.execute(
+                    """
+                    INSERT INTO live_sessions (agent_kind, session_id, cwd, owner_pid, state, blocked, started_at, last_seen_at)
+                    SELECT agent_kind, session_id, cwd, \(ownerPID), state, \(blocked), started_at, last_seen_at
+                    FROM live_sessions_legacy
+                    """
+                )
+                try database.execute("DROP TABLE live_sessions_legacy")
+            }
+            try database.execute("COMMIT")
+        } catch {
+            try? database.execute("ROLLBACK")
+            throw error
+        }
     }
 
     /// 旧实现的表交换不是事务性的：若进程恰好在 DROP 与 RENAME 之间退出，会只剩
@@ -56,6 +102,13 @@ public enum TokenMeterDatabaseMigrator {
     /// 配置表（settings / provider_config_overrides）里的新列：缺列才 ALTER，
     /// 老库数据原样保留；新库建表语句已含列，PRAGMA 检查天然幂等。
     private static func ensureConfigColumns(_ database: SQLiteDatabase) throws {
+        if try !database.query("PRAGMA table_info(app_settings)").contains(where: { $0.string("name") == "app_language" }) {
+            try database.execute("""
+                ALTER TABLE app_settings ADD COLUMN app_language TEXT NOT NULL DEFAULT 'system'
+                CHECK (app_language IN ('system', 'zh-CN', 'en'))
+                """)
+        }
+        try database.execute("INSERT INTO app_settings(id) VALUES (1) ON CONFLICT(id) DO NOTHING")
         let columns = try database.query("PRAGMA table_info(provider_config_overrides)")
             .compactMap { $0.string("name") }
         if !columns.contains("menubar_glyph_window") {
@@ -76,6 +129,11 @@ public enum TokenMeterDatabaseMigrator {
         if !columns.contains("menubar_number_windows") {
             try database.execute(
                 "ALTER TABLE provider_config_overrides ADD COLUMN menubar_number_windows TEXT"
+            )
+        }
+        if !columns.contains("show_plan_in_popover") {
+            try database.execute(
+                "ALTER TABLE provider_config_overrides ADD COLUMN show_plan_in_popover INTEGER CHECK (show_plan_in_popover IN (0,1))"
             )
         }
         let scanRootColumns = try database.query("PRAGMA table_info(scan_roots)")
@@ -243,6 +301,7 @@ public enum TokenMeterDatabaseMigrator {
         // usage_events 有数十万行，那会很慢。派生数据整体作废、不需要级联语义，故重建期间关外键，
         // 让 DROP TABLE 直接回收 b-tree。migrate() 结束前会重新打开。
         try database.execute("PRAGMA foreign_keys = OFF")
+        try database.execute("DROP TRIGGER IF EXISTS rollup_scan_root_delete")
         for name in try derivedTableNames(in: database) {
             try database.execute("DROP TABLE IF EXISTS \"\(name)\"")
         }
@@ -259,6 +318,6 @@ public enum TokenMeterDatabaseMigrator {
     private static func derivedTableNames(in database: SQLiteDatabase) throws -> [String] {
         try database.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
             .compactMap { $0.string("name") }
-            .filter { !configTableNames.contains($0) }
+            .filter { !configTableNames.contains($0) && $0 != "live_sessions" }
     }
 }

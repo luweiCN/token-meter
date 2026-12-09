@@ -57,8 +57,11 @@ export const QUOTA_PROVIDERS: readonly QuotaProvider[] = [
   { id: 'qoder', name: 'Qoder', how: '通过本机 Qoder CLI 读取 Credits 额度' }
 ];
 
-export function quotaWindowLabel(label: string): string {
-  return label.replace(/^(\d+)h$/, '$1 小时').replace(/^(\d+)d$/, '$1 天');
+export function quotaWindowLabel(label: string, locale = 'zh-CN'): string {
+  const match = /^(\d+)([hd])$/.exec(label);
+  if (!match) return label;
+  const unit = new Intl.NumberFormat(locale, { style: 'unit', unit: match[2] === 'h' ? 'hour' : 'day', unitDisplay: 'long' });
+  return unit.formatToParts(Number(match[1])).map((part) => part.type === 'unit' && locale === 'zh-CN' ? ' ' + part.value : part.value).join('');
 }
 
 export function quotaProviderLabel(id: string, displayName?: string): string {

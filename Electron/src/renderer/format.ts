@@ -17,15 +17,21 @@ export function formatCount(value: number): string {
 
 /// dailyScale：单日范围的数字永远不升到 B——十亿级写成「2398.5M」，每涨一百万
 /// 都看得见（1 位小数的 B 会把百万级变化吞掉）。多天聚合（周/月/总计）才用 B。
-export function formatTokens(value: number, dailyScale = false): string {
-  if (!dailyScale && value >= 1_000_000_000_000) return `${(value / 1_000_000_000_000).toFixed(2)}T`;
-  if (value >= 1_000_000_000) {
-    if (!dailyScale) return `${(value / 1_000_000_000).toFixed(2)}B`;
-    return `${(value / 1_000_000).toFixed(1)}M`;
-  }
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(2)}K`;
-  return formatCount(value);
+export function formatTokens(value: number, singleDay = false): string {
+  const magnitude = Math.abs(value);
+  if (magnitude < 1_000) return formatCount(Math.round(value));
+  if (!singleDay && magnitude >= 1_000_000_000_000) return compactUnit(value, 1_000_000_000_000, 'T');
+  if (!singleDay && magnitude >= 1_000_000_000) return compactUnit(value, 1_000_000_000, 'B');
+  if (magnitude >= 1_000_000) return compactUnit(value, 1_000_000, 'M');
+  return compactUnit(value, 1_000, 'K');
+}
+
+function compactUnit(value: number, unit: number, label: string): string {
+  const precision = Math.abs(value) >= unit * 1000 ? 1 : 2;
+  const maximum = (10 ** precision * 1000 - 1) / 10 ** precision;
+  const scaled = Math.abs(value / unit);
+  const displayed = scaled < 1000 ? Math.min(scaled, maximum) : scaled;
+  return (value < 0 ? '−' : '') + Number(displayed.toFixed(precision)) + label;
 }
 
 /// Token 为 0 且有未上报事件时显示破折号，避免把“没有字段”伪装成真实零值。
@@ -81,10 +87,13 @@ function formatMoney(micros: number, currency: 'usd' | 'cny', approximate = fals
   const cny = currency === 'cny';
   const amount = micros / 1_000_000 * (cny ? moneyDisplay.usdToCny : 1);
   const digits = approximate && Math.abs(amount) >= 10 ? 0 : 2;
-  return (cny ? '¥' : '$') + amount.toLocaleString('en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits
-  });
+  return formatMoneyValue(amount, cny ? 'CNY' : 'USD', 'en', digits, digits);
+}
+
+export function formatMoneyValue(value: number, currency: 'USD' | 'CNY', locale: string, min = 2, max = 2): string {
+  const digits = new Intl.NumberFormat(locale, { minimumFractionDigits: min, maximumFractionDigits: max });
+  const symbol = currency === 'CNY' ? '¥' : '$';
+  return (value < 0 ? '-' : '') + symbol + digits.format(Math.abs(value));
 }
 
 /// 每一处展示成本的地方都要能表达「其中若干条事件价格未知」（前置事实）。

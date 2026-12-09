@@ -1,122 +1,100 @@
-import { useEffect, type ReactNode } from 'react';
-
-import { formatRelative } from '../format.js';
+import { Activity, Gauge, LayoutGrid, MonitorSmartphone, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings, TrendingUp } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useI18n } from '../i18n/index.js';
 import { applyThemePref, storedThemePref, watchSystemTheme } from '../theme.js';
+import { Button } from './ui/button.js';
+import { ControlTooltip, TooltipProvider } from './ui/tooltip.js';
 import { ToastHost } from './toast.js';
-import { TrafficLightHover } from './TrafficLightHover.js';
 
-export type RouteName = 'dashboard' | 'projects' | 'sessions' | 'models' | 'providers' | 'devices' | 'settings';
+export type RouteName = 'dashboard' | 'analysis' | 'projects' | 'sessions' | 'models' | 'providers' | 'devices' | 'settings';
 
-/// 主窗口的侧栏导航。
-const NAV: Array<{ route: RouteName; label: string; icon: ReactNode }> = [
-  {
-    route: 'dashboard',
-    label: '总览',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <path d="M1.5 12.5V8M5.5 12.5V4M9.5 12.5V6.5M13 12.5V1.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    )
-  },
-  {
-    route: 'providers',
-    label: '额度',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <rect x="2.5" y="1.5" width="9" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.3" />
-        <path d="M5 5h4m-4 3h4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    )
-  },
-  {
-    route: 'models',
-    label: '模型',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <path d="M7 1.5 12.5 4.5v5L7 12.5 1.5 9.5v-5L7 1.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-        <path d="M1.5 4.5 7 7.5l5.5-3M7 7.5v5" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-      </svg>
-    )
-  },
-  {
-    route: 'devices', label: '设备',
-    icon: <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="1" y="2" width="12" height="8" rx="1.5" stroke="currentColor"/><path d="M7 10v2m-3 0h6" stroke="currentColor"/></svg>
-  },
-  {
-    route: 'sessions',
-    label: '会话和项目',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-        <rect x="1.5" y="2" width="11" height="3" rx="1" stroke="currentColor" strokeWidth="1.4" />
-        <rect x="1.5" y="9" width="11" height="3" rx="1" stroke="currentColor" strokeWidth="1.4" />
-      </svg>
-    )
-  },
-  {
-    route: 'settings',
-    label: '设置',
-    icon: (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <circle cx="7" cy="7" r="2" stroke="currentColor" strokeWidth="1.4" />
-        <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M11.2 2.8 9.8 4.2M4.2 9.8l-1.4 1.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      </svg>
-    )
-  }
-];
+const nav = [
+  { route: 'dashboard', label: 'overview', icon: LayoutGrid },
+  { route: 'providers', label: 'quotas', icon: Gauge },
+  { route: 'analysis', label: 'analytics', icon: TrendingUp },
+  { route: 'devices', label: 'devices', icon: MonitorSmartphone },
+  { route: 'settings', label: 'settings', icon: Settings },
+] as const;
+const sidebarPreference = 'tm-sidebar';
+const narrowSidebar = '(width < 960px)';
 
-export function Layout({
-  route,
-  onRoute,
-  lastScanEpochMs,
-  isScanning,
-  children
-}: {
-  route: RouteName;
-  onRoute: (route: RouteName) => void;
-  lastScanEpochMs: number | null;
-  isScanning: boolean;
-  children: ReactNode;
+export function Layout({ route, onRoute, lastScanEpochMs, isScanning, refresh, refreshing, deviceCount, quotaAlert, children }: {
+  route: RouteName; onRoute: (route: RouteName) => void; lastScanEpochMs: number | null;
+  isScanning: boolean; refresh: () => void; refreshing: boolean; deviceCount: number; quotaAlert: boolean; children: ReactNode;
 }) {
-  // 主题切换已收进设置页「外观」；这里启动时应用持久化的选择，
-  // 偏好为「跟随系统」时订阅 macOS 外观变化即时跟随。
+  const i18n = useI18n();
+  const [preferences, setPreferences] = useState<{ wide?: boolean; narrow?: boolean }>(() => {
+    return {
+      wide: localStorage.getItem(sidebarPreference) === 'collapsed',
+      narrow: localStorage.getItem(sidebarPreference + '-narrow') !== 'expanded',
+    };
+  });
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(narrowSidebar).matches ?? false);
+  const collapsed = narrow ? preferences.narrow ?? true : preferences.wide ?? false;
+  const sidebarAction = i18n.t(collapsed ? 'expandSidebar' : 'collapseSidebar');
+  const section = route === 'models' || route === 'projects' || route === 'sessions' ? 'analysis' : route;
+  const age = lastScanEpochMs === null ? null : Date.now() - lastScanEpochMs;
+
   useEffect(() => {
     applyThemePref(storedThemePref());
     return watchSystemTheme();
   }, []);
+  useEffect(() => { document.documentElement.lang = i18n.locale; }, [i18n.locale]);
+  useEffect(() => {
+    const media = window.matchMedia?.(narrowSidebar);
+    const onChange = (event: MediaQueryListEvent) => setNarrow(event.matches);
+    media?.addEventListener?.('change', onChange);
+    return () => media?.removeEventListener?.('change', onChange);
+  }, []);
 
-  return (
-    <div className="app">
-      <TrafficLightHover />
+  function toggleSidebar() {
+    localStorage.setItem(sidebarPreference + (narrow ? '-narrow' : ''), collapsed ? 'expanded' : 'collapsed');
+    setPreferences({ ...preferences, [narrow ? 'narrow' : 'wide']: !collapsed });
+  }
+
+  return <TooltipProvider delayDuration={250}>
+    <div className="tm-app">
       <ToastHost />
-      <aside className="sidebar">
-        <div className="sidebar-drag" aria-hidden="true" />
-        <div className="brand">
-          <svg width="22" height="22" viewBox="0 0 22 22" fill="none" aria-hidden="true">
-            <rect x="1" y="1" width="20" height="20" rx="5" stroke="var(--accent)" strokeWidth="1.6" />
-            <path d="M6 13.5 9 8.5l2.6 3.6L14 6.5l2 7" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <b>TokenMeter</b>
+      <aside className="tm-sidebar" data-collapsed={collapsed}>
+        <div className="tm-brand">
+          <span className="tm-logo"><Activity size={16} aria-hidden="true" /></span><b>TokenMeter</b>
         </div>
-        <nav className="nav" aria-label="主导航">
-          {NAV.map((item) => {
-            const current = route === item.route || (route === 'projects' && item.route === 'sessions');
-            return (
-              <button key={item.route} type="button" className={current ? 'on' : ''}
-                aria-current={current ? 'page' : undefined} onClick={() => { if (!current) onRoute(item.route); }}>
-                {item.icon}
-                {item.label}
-              </button>
-            );
+        <nav id="tm-main-navigation" aria-label={i18n.t('navigation')}>
+          {nav.map(({ route: target, label, icon: Icon }) => {
+            const active = target === section;
+            const badge = target === 'providers' && quotaAlert ? i18n.t('alert')
+              : target === 'devices' && deviceCount > 1 ? i18n.n(deviceCount) : undefined;
+            const button = <Button key={target} variant="ghost" type="button" className="tm-nav-item" aria-label={i18n.t(label)}
+                aria-current={active ? 'page' : undefined}
+                aria-description={badge} onClick={() => onRoute(target)}>
+                <Icon size={16} aria-hidden="true" /><span className="tm-nav-label">{i18n.t(label)}</span>
+                {badge && <span data-tone={target === 'providers' ? 'warn' : 'muted'} className="tm-badge">{badge}</span>}
+              </Button>;
+            return collapsed ? <ControlTooltip key={target} label={i18n.t(label)}>{button}</ControlTooltip> : button;
           })}
         </nav>
-        <div className="side-foot">
-          <span className="scan">
-            <span>{lastScanEpochMs !== null ? `上次扫描 ${formatRelative(Date.now() - lastScanEpochMs)}` : '尚未扫描'}</span>
-            {isScanning ? <span className="scan-spin" role="status" aria-label="正在扫描" /> : null}
-          </span>
+        <div className="tm-sidebar-footer">
+          <ControlTooltip label={sidebarAction}>
+            <Button type="button" variant="ghost" size="icon-xs" className="tm-sidebar-toggle" aria-label={sidebarAction}
+              aria-controls="tm-main-navigation" aria-expanded={!collapsed} onClick={toggleSidebar}>
+              {collapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+            </Button>
+          </ControlTooltip>
+          <div className="tm-side-status">
+            <div className="tm-side-reading min-w-0">
+              <strong><i className="tm-status-dot" data-state={isScanning ? 'working' : age === null ? 'ended' : 'working'} />
+                <span role={isScanning ? "status" : undefined} aria-label={isScanning ? i18n.t("scanning") : undefined}>{i18n.t(isScanning ? 'scanning' : 'live')}</span></strong>
+              <small>{age === null ? i18n.t('waitingSync') : age < 60_000 ? i18n.t('synced')
+                : i18n.t('lastSync', { time: i18n.relative(-age) })}</small>
+            </div>
+            <ControlTooltip label={i18n.t('refresh')}>
+              <Button variant="ghost" size="icon-xs" type="button" aria-label={i18n.t('refresh')}
+                disabled={refreshing} onClick={refresh}><RefreshCw className={refreshing ? 'tm-spin' : ''} /></Button>
+            </ControlTooltip>
+          </div>
         </div>
       </aside>
-      <main className="main">{children}</main>
+      <main className="tm-main"><div key={section} className="tm-route tm-enter">{children}</div></main>
     </div>
-  );
+  </TooltipProvider>;
 }

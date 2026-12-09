@@ -109,7 +109,7 @@ final class MobileModel {
             return
         } catch {
             isLoaded = true
-            issue = "无法读取本机的连接。请稍后重试。"
+            issue = tr("无法读取本机的连接。请稍后重试。")
             return
         }
 
@@ -141,7 +141,7 @@ final class MobileModel {
                 do {
                     if try await persistSnapshot(fresh) { reloadWidgets() }
                 } catch {
-                    if generation == revision { issue = "已读取用量。无法更新离线缓存或小组件。" }
+                    if generation == revision { issue = tr("已读取用量。无法更新离线缓存或小组件。") }
                 }
                 return
             } catch is CancellationError {
@@ -152,10 +152,10 @@ final class MobileModel {
         }
         guard !candidates.isEmpty || preferred != nil else { return }
         if let snapshot, let preferred, preferred != snapshot.sourceID {
-            issue = "无法读取该来源，仍显示「\(snapshot.sourceName)」的用量。"
+            issue = tr("无法读取该来源，仍显示「\(String(describing: snapshot.sourceName))」的用量。")
             return
         }
-        issue = "请让来源设备上线，再重试读取。"
+        issue = tr("请让来源设备上线，再重试读取。")
         if var saved = snapshot, saved.offlineSince == nil {
             saved.offlineSince = .now
             snapshot = saved
@@ -191,7 +191,7 @@ final class MobileModel {
             storeLastReads()
             issue = nil
         } catch {
-            issue = "无法移除这条连接。请稍后重试。"
+            issue = tr("无法移除这条连接。请稍后重试。")
             return
         }
         isRemoving = false
@@ -209,7 +209,7 @@ final class MobileModel {
         paths.accept(batch, for: source, revision: ticket.revision, startedAt: ticket.startedAt)
         guard let reports = batch.reports, reports.count == ranges.count else {
             if ranges.contains(where: \.hasTime), batch.error == "HTTP 400" { throw DeviceReadingError.unsupportedTime }
-            throw ReadingError(message: batch.error ?? "来源设备返回的日期范围不完整。")
+            throw ReadingError(message: batch.error ?? tr("来源设备返回的日期范围不完整。"))
         }
         if zip(ranges, reports).contains(where: { $0.0.hasTime && $0.1.timePrecision == nil }) {
             throw DeviceReadingError.unsupportedTime
@@ -224,7 +224,7 @@ final class MobileModel {
 
     func previewQuotaPlan(source id: String, request: QuotaPlanRequest) async throws -> QuotaPlanResponse {
         guard let source = sources.first(where: { $0.id == id }), snapshot?.sourceID == id,
-              snapshot?.offlineSince == nil else { throw ReadingError(message: "连接此方案的来源后读取估算。") }
+              snapshot?.offlineSince == nil else { throw ReadingError(message: tr("连接此方案的来源后读取估算。")) }
         let ticket = paths.readPlan(for: source)
         let result = try await client.previewQuotaPlan(source: id, request: request, paths: ticket.plan)
         try Task.checkCancellation()
@@ -232,8 +232,8 @@ final class MobileModel {
         paths.accept(result, for: source, revision: ticket.revision, startedAt: ticket.startedAt)
         if let response = result.reports?.first { return response }
         let message = result.error == "HTTP 405" || result.error == "HTTP 403"
-            ? "请更新 Mac 的 TokenMeter 并检查配对授权。"
-            : result.error == "HTTP 404" ? "来源的账号或参考额度已更新。请刷新后重试。" : "暂时无法读取 Mac 的额度估算。"
+            ? tr("请更新 Mac 的 TokenMeter 并检查配对授权。")
+            : result.error == "HTTP 404" ? tr("来源的账号或参考额度已更新。请刷新后重试。") : tr("暂时无法读取 Mac 的额度估算。")
         throw ReadingError(message: message)
     }
 
@@ -339,7 +339,7 @@ final class MobileModel {
             }
             guard days.count == dates.days.count, let weekly = byRange[dates.week],
                   let previous = byRange[dates.previous] else {
-                insightIssue = "日期范围不完整。"
+                insightIssue = tr("日期范围不完整。")
                 return
             }
             let yearDays = Set(UsageYear(through: snapshot.day)?.days ?? [])
@@ -356,7 +356,7 @@ final class MobileModel {
             try await saveInsights(fresh)
         } catch {
             guard !Task.isCancelled, insightRequest == request else { return }
-            insightIssue = "暂时无法更新趋势和周报。"
+            insightIssue = tr("暂时无法更新趋势和周报。")
         }
     }
 
@@ -403,7 +403,7 @@ final class MobileModel {
         } catch {
             if !Task.isCancelled, activityRequest == request,
                self.snapshot?.receivedAt == snapshot.receivedAt {
-                activityIssue = "部分日期暂时无法读取。"
+                activityIssue = tr("部分日期暂时无法读取。")
             }
         }
     }

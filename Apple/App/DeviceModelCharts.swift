@@ -27,7 +27,7 @@ struct DeviceModelCharts: View {
             Slice(id: item.0.id, label: item.0.name, value: item.1, color: color)
         }
         let others = total - visible.reduce(0) { $0 + $1.1 }
-        if others > 0 { result.append(Slice(id: "\u{0}others", label: "其他模型", value: others, color: MeterColors.muted)) }
+        if others > 0 { result.append(Slice(id: "\u{0}others", label: tr("其他模型"), value: others, color: MeterColors.muted)) }
         return result
     }
 
@@ -46,7 +46,7 @@ struct DeviceModelCharts: View {
     private func distribution(_ rows: [Slice]) -> some View {
         let total = Double(rows.reduce(0) { $0 + $1.value })
         return VStack(alignment: .leading, spacing: 8) {
-            MeterSection(metric == .tokens ? "模型 Token 分布" : "模型费用分布")
+            MeterSection(metric == .tokens ? tr("模型 Token 分布") : tr("模型费用分布"))
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { pie(rows); legend(rows, total: total) }
                 VStack(alignment: .leading, spacing: 10) { pie(rows); legend(rows, total: total) }
@@ -97,7 +97,7 @@ struct DeviceModelCharts: View {
     private func bars(_ rows: [Slice]) -> some View {
         let maximum = Double(rows.map(\.value).max() ?? 1)
         return VStack(alignment: .leading, spacing: 8) {
-            MeterSection("各模型用量")
+            MeterSection(tr("各模型用量"))
             ForEach(rows) { row in
                 let amount = metric == .tokens ? UsageText.tokens(row.value) : UsageText.dollars(row.value, unknown: 0)
                 VStack(alignment: .leading, spacing: 5) {

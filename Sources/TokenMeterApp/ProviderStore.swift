@@ -28,7 +28,13 @@ final class ProviderStore: ObservableObject {
     @Published private(set) var providerSnapshots: [ProviderUsageSnapshot] = []
     @Published private(set) var notificationAuthorizationState: UsageNotificationAuthorizationState = .unknown
     @Published private(set) var settingsSnapshot: SettingsSnapshot?
-    @Published private(set) var localIndexStatusText: String = "本地会话索引未启动"
+    @Published private var quotaReport: PopoverQuotaReport?
+    private var quotaReportTask: Task<Void, Never>?
+    private var quotaReportNeedsRefresh = false
+    private var lastQuotaReportAttempt: Date?
+    private var lastQuotaReportLoadedAt: Date?
+    @Published private var localIndexMessage: LocalIndexMessage = .waiting
+
     @Published private(set) var dailyNodeSummary: NodeDailySummary?
     @Published private(set) var dailyAgents: [DailyAgentRow] = []
     @Published private(set) var dailyModels: DailyModelSummary?
@@ -69,6 +75,26 @@ final class ProviderStore: ObservableObject {
     }
     @Published private var pendingRefresh: PendingRefresh?
     @Published private var refreshErrors: [String: String] = [:]
+
+    private enum LocalIndexMessage {
+        case waiting, unavailable, noSources
+        case updated(Int), failedCount(Int), failedNames([String])
+    }
+
+    var menuBarStrings: MenuBarStrings { MenuBarStrings(language: settingsSnapshot?.appLanguage ?? .system) }
+
+    var localIndexStatusText: String {
+        let strings = menuBarStrings
+        switch localIndexMessage {
+        case .waiting: return strings("等待首次扫描", "Waiting for first scan")
+        case .unavailable: return strings("本地会话暂不可用", "Local sessions unavailable")
+        case .noSources: return strings("没有已启用的本地来源", "No local sources enabled")
+        case .updated(let count): return strings("已更新 \(count) 个本地来源", "Updated \(count) local \(count == 1 ? "source" : "sources")")
+        case .failedCount(let count): return strings("\(count) 个来源更新失败", "\(count) \(count == 1 ? "source" : "sources") failed to update")
+        case .failedNames(let names):
+            return strings("\(names.joined(separator: "、")) 更新失败", "Could not update \(names.joined(separator: ", "))")
+        }
+    }
 
     var isRefreshing: Bool { pendingRefresh != nil }
 
@@ -150,10 +176,8 @@ final class ProviderStore: ObservableObject {
                 try TokenMeterDatabaseMigrator.migrate(openedDatabase)
                 try settingsStore.importConfigIfNeeded(config)
                 self.settingsSnapshot = try settingsStore.snapshot()
-                // 瞬态表：上个进程留下的 live 会话状态全部作废。
-                try liveSessions?.clearAll()
             } catch {
-                self.localIndexStatusText = "本地会话索引不可用"
+                self.localIndexMessage = .unavailable
             }
         }
         if databaseURL == TokenMeterPaths.databaseURL() { isScanPaused = FileManager.default.fileExists(atPath: DesktopNode.directory.appendingPathComponent("index-paused").path) }
@@ -237,13 +261,15 @@ final class ProviderStore: ObservableObject {
         }
     }
 
-    func reloadAccountSnapshots() async {
+    func reloadAccountSnapshots(fromFileChange: Bool = false) async {
         readGeneration += 1
         let generation = readGeneration
         let file = accountFeed.snapshotURL
-        guard let current = await Task.detached(priority: .utility, operation: {
+        let current = await Task.detached(priority: .utility, operation: {
             try? ProviderSnapshotDiskCache.read(from: file)
-        }).value, generation == readGeneration, current != providerSnapshots else { return }
+        }).value
+        if fromFileChange { refreshQuotaReport(force: true) }
+        guard let current, generation == readGeneration, current != providerSnapshots else { return }
 
         let events = UsageNotificationEventDetector.events(previous: providerSnapshots,
             current: current.filter { isProviderEnabled($0.providerId) },
@@ -253,7 +279,41 @@ final class ProviderStore: ObservableObject {
             refreshErrors[snapshot.providerId] = nil
         }
         providerSnapshots = current
-        if !events.isEmpty { notificationCenter?.deliver(events) }
+        if !events.isEmpty { notificationCenter?.deliver(events, strings: menuBarStrings) }
+        if !fromFileChange { refreshQuotaReport(force: true) }
+    }
+
+    func quotaEstimate(for snapshot: ProviderUsageSnapshot) -> PopoverQuotaEstimate? {
+        quotaReport?.estimate(for: snapshot, settings: settingsSnapshot)
+    }
+
+    func refreshQuotaReport(force: Bool = false) {
+        guard accountFeed.executable != nil else { return }
+        if quotaReportTask != nil {
+            if force { quotaReportNeedsRefresh = true }
+            return
+        }
+        let now = Date()
+        if !force {
+            // After a failure keep the last report and limit consecutive retries.
+            if let loaded = lastQuotaReportLoadedAt, now.timeIntervalSince(loaded) < 60 { return }
+            if let attempted = lastQuotaReportAttempt, now.timeIntervalSince(attempted) < 15 { return }
+        }
+        lastQuotaReportAttempt = now
+        let feed = accountFeed
+        quotaReportTask = Task(priority: .utility) { [weak self] in
+            let report = try? await feed.readQuotaReport()
+            guard let self else { return }
+            if let report {
+                self.quotaReport = report
+                self.lastQuotaReportLoadedAt = Date()
+            }
+            self.quotaReportTask = nil
+            if self.quotaReportNeedsRefresh {
+                self.quotaReportNeedsRefresh = false
+                self.refreshQuotaReport(force: true)
+            }
+        }
     }
 
     func retryQuota(for providerID: String) async {
@@ -312,6 +372,7 @@ final class ProviderStore: ObservableObject {
         if let providerID = pendingRefresh?.providerID, !isProviderEnabled(providerID) {
             pendingRefresh?.task.cancel()
         }
+        refreshQuotaReport(force: true)
     }
 
     func codexResetAutomationMessage() async -> String {
@@ -323,23 +384,45 @@ final class ProviderStore: ObservableObject {
 
     /// hooks 上报入口（IPC agent.sessionEvent）：写 live_sessions 表，
     /// Electron 的 isLive 判定直读该表。
-    func applyAgentSessionEvent(_ event: AgentSessionEvent) throws {
+    func applyAgentSessionEvent(_ event: AgentSessionEvent) throws -> [(agentKind: String, sessionId: String)] {
         guard let liveSessions else {
             throw ProviderStoreError.liveSessionsUnavailable
         }
-        try liveSessions.apply(event)
+        return try liveSessions.apply(event)
+    }
+
+    func reapAgentSessions() throws -> [(agentKind: String, sessionId: String)] {
+        try liveSessions?.reapDeadProcesses() ?? []
+    }
+
+    var hasActiveAgentSessions: Bool {
+        (try? liveSessions?.hasActiveSessions()) == true
+    }
+
+    func watchedLogRoots(settings: SettingsSnapshot?) throws -> [(rootId: Int64, paths: [String])] {
+        guard let database else { return [] }
+        return try LocalAgentScanner.enabledRoots(in: database, settings: settings).compactMap { row in
+            guard let id = row.int("id"), let primary = row.string("root_path") else { return nil }
+            var paths = [primary, row.string("auxiliary_path")].compactMap { $0 }
+            let sourceDatabase = row.string("source_db_path") ??
+                (row.string("kind") == SourceKind.opencodeSQLite.rawValue ? primary : nil)
+            if let sourceDatabase {
+                paths += [sourceDatabase, sourceDatabase + "-wal", sourceDatabase + "-journal"]
+            }
+            return (id, paths)
+        }
     }
 
     func seedDefaultScanRoots() {
         guard let database else {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
             return
         }
 
         do {
             try LocalAgentScanner.seedDefaultScanRoots(database: database)
         } catch {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
         }
     }
 
@@ -351,7 +434,7 @@ final class ProviderStore: ObservableObject {
         guard !isScanPaused else { return }
         if let status = await Task.detached(priority: .utility, operation: { DesktopNode.indexStatus() }).value {
             localIndexUpdatedAt = Date(timeIntervalSince1970: Double(status.at))
-            localIndexStatusText = status.failures == 0 ? "已更新 \(status.scanned) 个本地数据源" : "\(status.failures) 个来源索引失败"
+            localIndexMessage = status.failures == 0 ? .updated(status.scanned) : .failedCount(status.failures)
             await reloadTodaySummary()
         } else {
             await refreshLocalAgentIndex()
@@ -459,7 +542,7 @@ final class ProviderStore: ObservableObject {
            let day = localUsage.month.first(where: { $0.date == date }) {
             let usage = DailyUsage(activity: day)
             if usage.hasUsage(hasCredits: day.hasCredits) {
-                rows.append(DayDeviceUsage(id: "local", name: "本机", usage: usage))
+                rows.append(DayDeviceUsage(id: "local", name: menuBarStrings("本机", "This Mac"), usage: usage))
             }
         }
         return rows.sorted {
@@ -470,7 +553,7 @@ final class ProviderStore: ObservableObject {
     }
 
     @discardableResult
-    func refreshLocalAgentIndex() async -> LocalIndexRefreshResult {
+    func refreshLocalAgentIndex(rootIDs: Set<Int64>? = nil) async -> LocalIndexRefreshResult {
         guard !isScanPaused else {
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已暂停")
         }
@@ -478,61 +561,63 @@ final class ProviderStore: ObservableObject {
         // 单飞：await scanner 时会让出 MainActor，定时器 / IPC 双入口能重入本函数。
         // 不挡的话增量扫描会并发堆叠（实测 16 路把 CPU 顶到 150%+），必须显式互斥。
         guard !isRefreshingLocalIndex else {
-            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行")
+            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行", busy: true)
         }
         isRefreshingLocalIndex = true
         defer { isRefreshingLocalIndex = false }
 
         guard let database, let scanner else {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .unavailable, message: localIndexStatusText)
         }
 
         let enabledRoots: [SQLiteRow]
         do {
-            enabledRoots = try LocalAgentScanner.enabledRoots(in: database, settings: settingsSnapshot)
+            let roots = try LocalAgentScanner.enabledRoots(in: database, settings: settingsSnapshot)
+            enabledRoots = rootIDs.map { ids in roots.filter { $0.int("id").map(ids.contains) == true } } ?? roots
         } catch {
-            localIndexStatusText = "本地会话索引不可用"
+            localIndexMessage = .unavailable
             return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .unavailable, message: localIndexStatusText)
         }
         let ids = enabledRoots.compactMap { $0.int("id") }
         let failedIDs: Set<Int64>
+        let changed: Bool
         do {
-            failedIDs = Set(try await scanner.scanRoots(ids: ids).keys)
+            let result = try await scanner.scanRootsWithChanges(ids: ids)
+            failedIDs = Set(result.failures.keys)
+            changed = result.changed
         } catch LocalAgentScannerError.scanAlreadyInProgress {
-            await reloadTodaySummary()
-            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行")
+            if rootIDs == nil { await reloadTodaySummary() }
+            return LocalIndexRefreshResult(scanned: 0, failures: 0, status: .ok, message: "扫描已在进行", busy: true)
         } catch {
             failedIDs = Set(ids)
+            changed = false
         }
         let failures = failedIDs.count
         let scanned = ids.count - failures
         let failedNames = enabledRoots.compactMap { row -> String? in
             guard let id = row.int("id"), failedIDs.contains(id) else { return nil }
             return row.string("display_name")
-        }.joined(separator: "、")
+        }
 
         let status: LocalIndexRefreshStatus
-        if failures > 0, scanned > 0 {
-            localIndexStatusText = "\(failedNames) 索引失败"
-            status = .partial
-        } else if failures > 0 {
-            localIndexStatusText = "\(failedNames) 索引失败"
-            status = .failed
+        if failures > 0 {
+            localIndexMessage = failedNames.isEmpty ? .failedCount(failures) : .failedNames(failedNames)
+            status = scanned > 0 ? .partial : .failed
         } else if scanned > 0 {
-            localIndexStatusText = "已更新 \(scanned) 个本地数据源"
+            localIndexMessage = .updated(scanned)
             status = .ok
         } else {
-            localIndexStatusText = "没有已启用的本地会话来源"
+            localIndexMessage = .noSources
             status = .ok
         }
 
         if scanned > 0 {
             localIndexUpdatedAt = Date()
         }
-        await reloadTodaySummary()
+        if changed || rootIDs == nil { await reloadTodaySummary() }
 
-        return LocalIndexRefreshResult(scanned: scanned, failures: failures, status: status, message: localIndexStatusText)
+        return LocalIndexRefreshResult(scanned: scanned, failures: failures, status: status, message: localIndexStatusText, changed: changed)
     }
 
 
@@ -556,4 +641,15 @@ struct LocalIndexRefreshResult {
     let failures: Int
     let status: LocalIndexRefreshStatus
     let message: String
+    let changed: Bool
+    let busy: Bool
+
+    init(scanned: Int, failures: Int, status: LocalIndexRefreshStatus, message: String, changed: Bool = false, busy: Bool = false) {
+        self.scanned = scanned
+        self.failures = failures
+        self.status = status
+        self.message = message
+        self.changed = changed
+        self.busy = busy
+    }
 }

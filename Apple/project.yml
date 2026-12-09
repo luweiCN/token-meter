@@ -20,6 +20,7 @@ targets:
       - path: App/Assets.xcassets/AppIcon.appiconset/TokenMeter.png
         buildPhase: resources
       - path: Shared
+      - path: ../build/apple/MeterPalette.generated.swift
       - path: ../Sources/TokenMeterCore/UsageFormatter.swift
       - path: ../Sources/TokenMeterCore/ModelNameNormalizer.swift
       - path: ../Sources/TokenMeterApp/AgentBrandPaths.swift
@@ -73,6 +74,7 @@ targets:
     sources:
       - path: Widgets
       - path: Shared
+      - path: ../build/apple/MeterPalette.generated.swift
       - path: ../Sources/TokenMeterCore/UsageFormatter.swift
       - path: ../Sources/TokenMeterApp/AgentBrandPaths.swift
       - path: ../Sources/TokenMeterApp/AgentBrandMark.swift

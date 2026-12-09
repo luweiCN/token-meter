@@ -7,6 +7,27 @@ import XCTest
 
 @MainActor
 final class TokenMeterIPCServerTests: XCTestCase {
+    func testSessionEventsPersistIdleAndStop() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let server = try await startServer(store: fixture.store)
+        defer { server.stop() }
+        let port = try XCTUnwrap(server.boundPort)
+        let database = try SQLiteDatabase(path: fixture.databaseURL.path)
+
+        for (event, state) in [("blocked", "running"), ("idle", "idle"), ("stop", "ended")] {
+            let response = try await sendJSONLine(
+                #"{"id":"session","method":"agent.sessionEvent","params":{"agent":"codex","sessionId":"s1","event":"\#(event)","ownerPid":"\#(getpid())"}}"#,
+                to: port
+            )
+            XCTAssertTrue(response.ok)
+            let row = try XCTUnwrap(database.query("SELECT state, blocked, owner_pid FROM live_sessions WHERE session_id = 's1'").first)
+            XCTAssertEqual(row.string("state"), state)
+            XCTAssertEqual(row.int("blocked"), event == "blocked" ? 1 : 0)
+            XCTAssertEqual(row.int("owner_pid"), Int64(getpid()))
+        }
+    }
+
     func testPingRespondsWithOkStatusOverOneJsonLine() async throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
@@ -84,8 +105,9 @@ final class TokenMeterIPCServerTests: XCTestCase {
         let current = try XCTUnwrap(fixture.store.settingsSnapshot)
         XCTAssertNotEqual(current.autoRefreshSeconds, 60)
         let settingsStore = SettingsStore(database: try SQLiteDatabase(path: fixture.databaseURL.path))
+        let controller = StatusBarController(store: fixture.store)
         _ = try settingsStore.apply(
-            SettingsPatch(autoRefreshSeconds: 60),
+            SettingsPatch(autoRefreshSeconds: 60, appLanguage: .zhCN),
             expectedVersion: current.version,
             updatedBy: .electron
         )
@@ -99,11 +121,25 @@ final class TokenMeterIPCServerTests: XCTestCase {
         XCTAssertTrue(response.ok)
         XCTAssertEqual(response.result?["status"], "settingsApplied")
         XCTAssertNil(response.error)
+        XCTAssertEqual(fixture.store.settingsSnapshot?.appLanguage, .zhCN)
         XCTAssertEqual(
             fixture.store.settingsSnapshot?.autoRefreshSeconds,
             60,
             "settingsChanged must reload the same ProviderStore instance from the shared SQLite database"
         )
+        XCTAssertEqual(fixture.store.menuBarStrings(.cost), "花费")
+        XCTAssertEqual(controller.makeContextMenuForTesting().items.first?.title, "打开应用")
+
+        let update = try settingsStore.apply(
+            SettingsPatch(appLanguage: .en), expectedVersion: current.version + 1, updatedBy: .electron
+        )
+        let english = try await sendJSONLine(
+            #"{"id":"settings-2","method":"settingsChanged","params":{"version":"\#(update.requestedVersion)"}}"#,
+            to: try XCTUnwrap(server.boundPort)
+        )
+        XCTAssertTrue(english.ok)
+        XCTAssertEqual(fixture.store.menuBarStrings(.cost), "Cost")
+        XCTAssertEqual(controller.makeContextMenuForTesting().items.first?.title, "Open App")
     }
 
     func testSettingsChangedRejectsRequestedVersionNewerThanReloadedSQLiteSnapshot() async throws {

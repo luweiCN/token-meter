@@ -1,108 +1,81 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceReport } from '../api.js';
-import type { TrustedDevice } from '../../shared/pairing.js';
 import { Devices } from './Devices.js';
 
-afterEach(() => { vi.unstubAllGlobals(); });
-it('queries all devices and keeps the device selector available after filtering', async () => {
-  const devices = [
-    { id: 'a'.repeat(64), name: 'Mac', local: true, os: 'darwin', tokens: 10, unknownTokens: 0, observed: 1780000000 },
-    { id: 'b'.repeat(64), name: 'Claw', local: false, os: 'linux', tokens: 2, unknownTokens: 0, observed: 1780000000 }
-  ];
-  const query = vi.fn(async (host: string): Promise<DeviceReport> => {
-    const visible = devices.filter(d => !host || host === d.id);
-    return { devices: visible, agents: [], quotas: [], tokens: visible.reduce((n, d) => n + d.tokens, 0), costMicros: 0, unknownCost: 0, unknownTokens: 0 };
-  });
-  vi.stubGlobal('tokenMeter', { devices: { query }, pairing: { list: async () => [], onUpdate: () => () => {} } });
-  render(<Devices />);
-  const user = userEvent.setup();
-  await screen.findByRole('table', { name: '设备明细' });
-  const filter = screen.getByRole('button', { name: '按设备筛选' });
-  await user.click(filter);
-  await user.keyboard('{End}{Enter}');
-  await waitFor(() => expect(query).toHaveBeenCalledWith(devices[1].id, ''));
-  expect(await screen.findByText('Linux')).toBeTruthy();
-  await user.click(filter);
-  expect(screen.getByRole('option', { name: 'Mac（本机）' })).toBeTruthy();
-  await user.click(screen.getByRole('option', { name: '全部设备' }));
+beforeEach(() => { vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('en-US'); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  const period = within(screen.getByRole('group', { name: '时间范围' }));
-  const date = new Date();
-  const month = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0')].join('-');
-  await user.click(period.getByRole('button', { name: '本月' }));
-  await waitFor(() => expect(query).toHaveBeenLastCalledWith('', month + '-01'));
-  await user.click(period.getByRole('button', { name: '今天' }));
-  await waitFor(() => expect(query).toHaveBeenLastCalledWith('', month + '-' + String(date.getDate()).padStart(2, '0')));
-  expect(period.getByRole('button', { name: '今天' }).getAttribute('aria-pressed')).toBe('true');
-  await user.click(period.getByRole('button', { name: '累计' }));
+it('shows period totals, direct contact, stale sources and contribution without duplicate tables', async () => {
+  const now = Math.floor(Date.now() / 1_000);
+  const report: DeviceReport = {
+    tokens: 3_000_000, unknownTokens: 0, costMicros: 10_000_000, unknownCost: 3,
+    devices: [
+      { id: 'a', name: 'Mac', local: true, os: 'darwin', tokens: 2_000_000, unknownTokens: 0, observed: now },
+      { id: 'b', name: 'Lab', local: false, os: 'freebsd', tokens: 1_000_000, unknownTokens: 0, observed: now - 850, partialSources: 2 },
+    ],
+    agents: [{ agent: 'codex', model: 'gpt-5', input: 1, output: 1, cacheRead: 0, cacheWrite: 0, costMicros: 0, unknownCost: 0, unknownTokens: 0 }],
+    quotas: [{ provider: 'codex', account: 'Lab', observedAt: '2026-01-01T00:00:00Z' }],
+  };
+  const query = vi.fn(async () => report);
+  const list = vi.fn(async () => [{ id: 'b', name: 'Lab', role: 'peer', lastSync: now - 70 }]);
+  vi.stubGlobal('tokenMeter', { devices: { query }, pairing: { list, onUpdate: () => () => {} } });
+  render(<Devices />);
+  expect(await screen.findByText('$10.00')).toBeTruthy();
+  expect(screen.getByText('† 3 unpriced events')).toBeTruthy();
+  expect(screen.getByText('macOS · Collected locally')).toBeTruthy();
+  const row = screen.getByRole('heading', { name: 'Lab' }).closest('li');
+  if (!row) throw new Error('Missing device row');
+  expect(within(row).getByText('Stale data')).toBeTruthy();
+  expect(within(row).getByText('freebsd · Two-way sync')).toBeTruthy();
+  expect(within(row).getByText('2 sources have not updated')).toBeTruthy();
+  const iso = (sec: number) => new Date(sec * 1_000).toISOString();
+  expect(within(row).getAllByRole('time').map((time) => time.getAttribute('datetime'))).toEqual([iso(now - 70), iso(now - 850)]);
+  expect(screen.queryByRole('table')).toBeNull();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'All time' }), { button: 0 });
   await waitFor(() => expect(query).toHaveBeenLastCalledWith('', ''));
 });
 
-
-it('shows amount-only quotas at the supplied precision and preserves the wallet currency', async () => {
+it('separates viewers from usage devices while keeping contributors and two-way peers in the usage tab', async () => {
+  const now = Math.floor(Date.now() / 1_000);
   const report: DeviceReport = {
-    devices: [], agents: [], tokens: 0, costMicros: 0, unknownCost: 0, unknownTokens: 0,
-    quotas: [{ provider: 'manual', account: 'home', observedAt: '2026-01-01T00:00:00Z',
-      windows: [{ label: '本月', remainingAmount: '9007199254740993.125', unit: 'Token' }],
-      balance: '0.12', balanceUnit: 'USD' }]
+    tokens: 35_000, unknownTokens: 0, costMicros: 1_000, unknownCost: 0, agents: [], quotas: [],
+    devices: [
+      { id: 'mac', name: 'Mac', local: true, os: 'darwin', tokens: 30_000, unknownTokens: 0, observed: now },
+      { id: 'phone', name: 'iPhone', local: false, os: 'ios', tokens: 0, unknownTokens: 0, observed: now },
+      { id: 'viewer-with-usage', name: 'Workstation', local: false, os: 'linux', tokens: 5_000, unknownTokens: 0, observed: now },
+      { id: 'viewer-with-events', name: 'Laptop', local: false, os: 'linux', tokens: 0, unknownTokens: 0, events: 2, observed: now },
+    ],
   };
-  vi.stubGlobal('tokenMeter', { devices: { query: async () => report }, pairing: { list: async () => [], onUpdate: () => () => {} } });
+  const peers = [
+    { id: 'phone', name: 'iPhone', role: 'viewer', lastSync: now - 70 },
+    { id: 'tablet', name: 'iPad', role: 'viewer' },
+    { id: 'lab', name: 'Lab', role: 'peer' },
+    { id: 'viewer-with-usage', name: 'Workstation', role: 'viewer' },
+    { id: 'viewer-with-events', name: 'Laptop', role: 'viewer' },
+  ];
+  vi.stubGlobal('tokenMeter', {
+    devices: { query: async () => report },
+    pairing: { list: async () => peers, onUpdate: () => () => {} },
+  });
   render(<Devices />);
-  expect(await screen.findByText('本月 剩余 9007199254740993.125 Token · 0.12 USD')).toBeTruthy();
-});
-
-
-it('uses product platform and quota names and preserves unknown operating systems', async () => {
-  const report: DeviceReport = {
-    tokens: 0, unknownTokens: 0, costMicros: 0, unknownCost: 0, agents: [],
-    devices: ['darwin', 'windows', 'freebsd'].map((os, index) => ({
-      id: String(index).repeat(64), name: 'Device ' + index, local: index === 0, os, tokens: 0, unknownTokens: 0, observed: 1780000000
-    })),
-    quotas: [{ provider: 'antigravity', account: 'demo', observedAt: '2026-01-01T00:00:00Z', balance: '15' }]
-  };
-  vi.stubGlobal('tokenMeter', { devices: { query: async () => report }, pairing: { list: async () => [], onUpdate: () => () => {} } });
-  render(<Devices />);
-  const deviceTable = within(await screen.findByRole('table', { name: '设备明细' }));
-  for (const label of ['macOS', 'Windows', 'freebsd']) expect(deviceTable.getByText(label)).toBeTruthy();
-  expect(screen.getByText('AGY · demo')).toBeTruthy();
-});
-
-it('keeps direct contact independent of the source snapshot, including on refresh and lookup failure', async () => {
-  const now = Math.floor(Date.now() / 1000);
-  const report: DeviceReport = {
-    devices: ['Mac', 'OpenClaw', '未联系的设备', '经其他主机转发'].map((name, i) => ({
-      id: i.toString().repeat(64), name, local: i === 0, os: 'linux', tokens: 8, unknownTokens: 0, observed: now - 600
-    })), agents: [], quotas: [], tokens: 32, unknownTokens: 0, costMicros: 0, unknownCost: 0
-  };
-  const direct = { id: report.devices[1].id, name: report.devices[1].name, role: 'peer' as const };
-  const newPeer = { id: report.devices[2].id, name: report.devices[2].name, role: 'peer' as const };
-  const list = vi.fn<() => Promise<TrustedDevice[]>>()
-    .mockResolvedValueOnce([{ ...direct, lastSync: now - 70 }, newPeer])
-    .mockResolvedValueOnce([{ ...direct, lastSync: now - 10 }, newPeer])
-    .mockRejectedValueOnce(new Error('timeout'));
-  vi.stubGlobal('tokenMeter', { devices: { query: async () => report }, pairing: { list, onUpdate: () => () => {} } });
-  render(<Devices />);
-
-  const table = within(await screen.findByRole('table', { name: '设备明细' }));
-  expect(table.getByRole('columnheader', { name: '最近联系' })).toBeTruthy();
-  expect(table.getByRole('columnheader', { name: '数据更新' })).toBeTruthy();
-  const record = (name: string) => within(table.getByRole('row', { name: new RegExp(name) }));
-  expect(await record('Mac').findByText('本机采集')).toBeTruthy();
-  expect(await record('未联系的设备').findByText('暂无记录')).toBeTruthy();
-  expect(record('经其他主机转发').getByText('未直接配对')).toBeTruthy();
-  const timestamps = () => record('OpenClaw').getAllByRole('time').map(t => t.getAttribute('datetime'));
-  const iso = (sec: number) => new Date(sec * 1000).toISOString();
-  expect(timestamps()).toEqual([iso(now - 70), iso(now - 600)]);
-  expect(record('OpenClaw').getByTitle(new Date((now - 70) * 1000).toLocaleString())).toBeTruthy();
-
-  fireEvent.focus(window);
-  await waitFor(() => expect(timestamps()).toEqual([iso(now - 10), iso(now - 600)]));
-  fireEvent.focus(window);
-  expect(await record('OpenClaw').findByText('暂不可用')).toBeTruthy();
-  expect(timestamps()).toEqual([iso(now - 600)]);
-  expect(record('OpenClaw').getByRole('cell', { name: '8' })).toBeTruthy();
+  expect(await screen.findByText('3 usage devices · 2 read-only devices')).toBeTruthy();
+  const usageTab = screen.getByRole('tab', { name: 'Usage devices (4)' });
+  expect(usageTab.getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('heading', { name: 'Lab' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Workstation' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Laptop' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'iPhone' })).toBeNull();
+  fireEvent.mouseDown(screen.getByRole('tab', { name: 'Read-only devices (2)' }), { button: 0 });
+  const panel = within(screen.getByRole('tabpanel', { name: 'Read-only devices (2)' }));
+  expect(panel.getByRole('heading', { name: 'iPad' })).toBeTruthy();
+  expect(panel.getByText('iOS')).toBeTruthy();
+  expect(panel.queryByText('Usage contribution')).toBeNull();
+  expect(panel.queryByText('Spend')).toBeNull();
+  const phone = within(panel.getByRole('heading', { name: 'iPhone' }).closest('li')!);
+  expect(phone.getByRole('time').getAttribute('datetime')).toBe(new Date((now - 70) * 1_000).toISOString());
+  fireEvent.click(phone.getByRole('button', { name: 'Manage pairing' }));
+  expect(await within(screen.getByRole('dialog')).findByText('iPhone')).toBeTruthy();
 });

@@ -200,10 +200,10 @@ describe('sessionRail sub-agent merging', () => {
     seedSession(3, 'claude', 'gamma', 10_000, 100);
 
     const rail = new OverviewRepository(db, () => NOW).sessionRail(10);
-    const byProject = new Map(rail.map((r) => [r.projectName, r.isLive]));
-    expect(byProject.get('alpha')).toBe(false);
-    expect(byProject.get('beta')).toBe(true);
-    expect(byProject.get('gamma')).toBe(true);
+    const byProject = new Map(rail.map((r) => [r.projectName, r.state]));
+    expect(byProject.get('alpha')).toBe('ended');
+    expect(byProject.get('beta')).toBe('working');
+    expect(byProject.get('gamma')).toBe('working');
   });
 
   it('creates a placeholder card for a hooks-started session not yet indexed, replaced once indexed', () => {
@@ -219,8 +219,7 @@ describe('sessionRail sub-agent merging', () => {
       sourceSessionKey: 'fresh-1',
       projectName: 'my-proj',        // cwd 尾目录名
       tokensTotal: 0,
-      isLive: true,
-      isBlocked: false
+      state: 'working'
     });
 
     // 扫描落库后（agent_sessions 有对应行）：占位卡消失，只剩真实卡。
@@ -248,10 +247,8 @@ describe('sessionRail sub-agent merging', () => {
     seedSession(3, 'claude', 'gamma', 10_000, 100);
 
     const rail = new OverviewRepository(db, () => NOW).sessionRail(10);
-    const byProject = new Map(rail.map((r) => [r.projectName, r.isBlocked]));
-    expect(byProject.get('alpha')).toBe(true);
-    expect(byProject.get('beta')).toBe(false);
-    expect(byProject.get('gamma')).toBe(false);
+    const byProject = new Map(rail.map((row) => [row.projectName, row.state]));
+    expect([...byProject.values()].sort()).toEqual(['blocked', 'ended', 'working']);
   });
 
   it('lists only main sessions, sums sub-agent tokens/cost, and folds their activity into isLive', () => {
@@ -268,7 +265,7 @@ describe('sessionRail sub-agent merging', () => {
     expect(rail[0].tokensTotal).toBe(1800);    // 1000 + 500 + 300
     expect(rail[0].costUsdMicros).toBe(3000);  // 1000 + 1000 + 1000
     expect(rail[0].subagentCount).toBe(2);
-    expect(rail[0].isLive).toBe(true);         // 父自己 10min 前不 live，但子 1min 前 → 归并后 live
+    expect(rail[0].state).toBe('working');         // 父自己 10min 前不 live，但子 1min 前 → 归并后 live
   });
 
   it('a main session with no sub-agents keeps its own totals and subagentCount 0', () => {
@@ -342,15 +339,27 @@ describe('recentActivity', () => {
     const rows = new OverviewRepository(db, () => NOW).recentActivity(5);
 
     expect(rows.map(r => r.projectName)).toEqual(['token-meter', 'health', 'vainglory']);
-    expect(rows.map(r => r.isLive)).toEqual([true, false, false]);
+    expect(rows.map(r => r.state)).toEqual(['working', 'ended', 'ended']);
     expect(rows[0].providerId).toBe('claude-code');
     expect(rows[0].msSinceLastEvent).toBe(12_000);
   });
 
-  it('treats exactly 2 minutes as not live', () => {
-    // 边界必须钉死，否则「2 分钟内」会在实现里漂成 <= 或 <
-    seedSession(1, 'claude-code', 'p', 2 * 60_000, 1);
-    expect(new OverviewRepository(db, () => NOW).recentActivity(5)[0].isLive).toBe(false);
+  it('uses inclusive 90 second and 10 minute activity boundaries', () => {
+    seedSession(1, 'codex', 'a', 90_000, 1);
+    seedSession(2, 'codex', 'b', 90_001, 1);
+    seedSession(3, 'codex', 'c', 600_000, 1);
+    seedSession(4, 'codex', 'd', 600_001, 1);
+    expect(new OverviewRepository(db, () => NOW).recentActivity(5).map(({ state }) => state))
+      .toEqual(['working', 'idle', 'idle', 'ended']);
+  });
+
+  it('pins a resumed DeepSeek Harness session above recent disk activity before applying the limit', () => {
+    seedSession(1, 'codex', 'recent', 500, 1);
+    seedSession(2, 'codex', 'resumed', 60 * 60_000, 1);
+    db.exec("UPDATE agent_sessions SET source_kind = 'dsh_jsonl', provider_id = 'dsh' WHERE id = 2");
+    db.exec("INSERT INTO live_sessions(agent_kind, session_id, state) VALUES ('dsh', 's2', 'idle')");
+    expect(new OverviewRepository(db, () => NOW).sessionRail(1)[0])
+      .toMatchObject({ sessionId: 2, sourceKind: 'dsh_jsonl', state: 'idle' });
   });
 
   it('returns an empty list rather than throwing when nothing was ever indexed', () => {
@@ -446,8 +455,8 @@ describe('heatmap', () => {
     const rows = new OverviewRepository(db, () => NOW).heatmap('2026-07-09', '2026-07-10');
 
     expect(rows).toEqual([
-      { date: '2026-07-09', tokens: 165, costUsdMicros: 800, sessions: 2, events: 5, tokenUnreportedEvents: 0 },
-      { date: '2026-07-10', tokens: 22, costUsdMicros: 100, sessions: 1, events: 1, tokenUnreportedEvents: 0 }
+      { date: '2026-07-09', tokens: 165, costUsdMicros: 800, sessions: 2, events: 5, tokenUnreportedEvents: 0, costUnknownEvents: 0, cacheHit: 0 },
+      { date: '2026-07-10', tokens: 22, costUsdMicros: 100, sessions: 1, events: 1, tokenUnreportedEvents: 0, costUnknownEvents: 0, cacheHit: 0 }
     ]);
   });
 
@@ -598,7 +607,7 @@ describe('sessionRail', () => {
 
     // live 组置顶，两组各自按最近事件倒序
     expect(rows.map(r => r.sessionId)).toEqual([1, 2, 3, 4]);
-    expect(rows.map(r => r.isLive)).toEqual([true, true, false, false]);
+    expect(rows.map(r => r.state)).toEqual(['working', 'working', 'ended', 'ended']);
     // 时长（firstEventEpochMs）与成本随行返回，供右栏展示
     expect(rows[0].firstEventEpochMs).toBe(NOW - 30_000 - 60_000);
     expect(rows[0].costUsdMicros).toBe(1000);
@@ -729,8 +738,8 @@ describe('dayProjectBreakdown', () => {
 
     // 同项目跨 provider/model 的行合并；其他日期不掺入；无项目行归入「未归属项目」
     expect(rows).toEqual([
-      { project: 'token-meter', tokens: 160, costUsdMicros: 8000, sessions: 3, events: 60, tokenUnreportedEvents: 0 },
-      { project: '未归属项目', tokens: 10, costUsdMicros: 500, sessions: 1, events: 5, tokenUnreportedEvents: 0 }
+      { project: 'token-meter', tokens: 160, costUsdMicros: 8000, sessions: 3, events: 60, tokenUnreportedEvents: 0, costUnknownEvents: 0 },
+      { project: '未归属项目', tokens: 10, costUsdMicros: 500, sessions: 1, events: 5, tokenUnreportedEvents: 0, costUnknownEvents: 0 }
     ]);
   });
 });

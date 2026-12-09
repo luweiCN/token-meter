@@ -1,6 +1,7 @@
 package windowusage
 
 import (
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -27,6 +28,132 @@ func TestQuotaAmountsInEachFivePointSegmentUseTheirOwnUsage(t *testing.T) {
 	first, second := value.Samples[0], value.Samples[1]
 	if first.From != 0 || first.To != 5 || *first.CostMicros != 9_000_000 || *second.CostMicros != 5_000_000 {
 		t.Fatalf("usage was reassigned across segments: %+v", value.Samples)
+	}
+}
+
+func TestQuotaSamplesWeightCacheAndModelsAcrossFivePointBoundaries(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	var readings []Reading
+	for i, used := range []float64{0, 4, 8, 10} {
+		readings = append(readings, percentReading("codex", "mac", "login", "7d", "7d",
+			start.Add(time.Duration(i)*10*time.Minute), used, 100-used, start.Add(time.Hour), time.Hour))
+	}
+	first, middle, last := start.Add(5*time.Minute), start.Add(15*time.Minute), start.Add(25*time.Minute)
+	usage := []Usage{
+		{Start: first, Model: "zeta", Tokens: 200, CostMicros: 120, Input: 20, CacheRead: 100, CacheWrite: 30, Output: 50},
+		{Start: first, Model: "alpha", Tokens: 40, CostMicros: 30, Input: 15, Output: 25},
+		{Start: middle, Model: "beta", Tokens: 102, CostMicros: 50, Input: 40, CacheRead: 30, CacheWrite: 10, Output: 22},
+		{Start: middle, Model: "alpha", Tokens: 102, CostMicros: 70, Input: 60, CacheRead: 10, CacheWrite: 30, Output: 2},
+		{Start: last, Model: "omega", Tokens: 40, CostMicros: 30, Input: 15, Output: 25},
+	}
+	samples := percentageSamples(readings, usage)
+	want := []struct {
+		cacheHitRate float64
+		models       []WindowModelUsage
+	}{
+		{110.0 / 210, []WindowModelUsage{
+			{Model: "zeta", Tokens: 200, CostMicros: 120, CacheHitRate: new(float64(100.0 / 150))},
+			{Model: "alpha", Tokens: 66, CostMicros: 48, CacheHitRate: new(float64(2.5 / 40))},
+			{Model: "beta", Tokens: 26, CostMicros: 13, CacheHitRate: new(float64(30.0 / 80))},
+		}},
+		{30.0 / 150, []WindowModelUsage{
+			{Model: "alpha", Tokens: 77, CostMicros: 53, CacheHitRate: new(float64(10.0 / 100))},
+			{Model: "beta", Tokens: 77, CostMicros: 38, CacheHitRate: new(float64(30.0 / 80))},
+			{Model: "omega", Tokens: 40, CostMicros: 30, CacheHitRate: new(float64(0))},
+		}},
+	}
+	if len(samples) != len(want) {
+		t.Fatalf("got %d samples, want %d", len(samples), len(want))
+	}
+	for i, expected := range want {
+		got := samples[i]
+		if got.CacheHitRate == nil || *got.CacheHitRate != expected.cacheHitRate {
+			t.Errorf("sample %d cache hit rate = %+v, want %v", i, got, expected.cacheHitRate)
+		}
+		if !reflect.DeepEqual(got.Models, expected.models) {
+			t.Errorf("sample %d models = %+v, want %+v", i, got.Models, expected.models)
+		}
+	}
+}
+
+func TestQuotaSamplesPreserveFractionalUnknownCostsWithoutPromptTokens(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	readings := []Reading{
+		percentReading("codex", "mac", "login", "5h", "5h", start, 0, 100, start.Add(time.Hour), time.Hour),
+		percentReading("codex", "mac", "login", "5h", "5h", start.Add(10*time.Minute), 20, 80, start.Add(time.Hour), time.Hour),
+	}
+	at := start.Add(5 * time.Minute)
+	samples := percentageSamples(readings, []Usage{
+		{Start: at, Model: "  ", Tokens: 1, Output: 1, UnknownCost: 1},
+		{Start: at, Model: "trace", Tokens: 1, Output: 1, CostMicros: 1},
+		{Start: at, Model: "output-only", Tokens: 80, Output: 80, CostMicros: 800, UnknownCost: 7},
+	})
+	want := []WindowModelUsage{
+		{Model: "output-only", Tokens: 20, CostMicros: 200, UnknownCost: 2},
+		{Model: "unknown", UnknownCost: 1},
+	}
+	if len(samples) != 4 {
+		t.Fatalf("got %d samples, want 4", len(samples))
+	}
+	for i, sample := range samples {
+		if sample.CacheHitRate != nil || sample.CostMicros != nil || !reflect.DeepEqual(sample.Models, want) {
+			t.Errorf("sample %d with output-only usage = %+v, want models %+v and no cache rate or total cost", i, sample, want)
+		}
+	}
+}
+
+func TestQuotaSamplesDiscardPartialUsageOnReset(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	reset := start.Add(time.Hour)
+	readings := []Reading{
+		percentReading("codex", "mac", "login", "5h", "5h", start, 10, 90, reset, time.Hour),
+		percentReading("codex", "mac", "login", "5h", "5h", start.Add(10*time.Minute), 17, 83, reset, time.Hour),
+		percentReading("codex", "mac", "login", "5h", "5h", reset, 0, 100, reset.Add(time.Hour), time.Hour),
+		percentReading("codex", "mac", "login", "5h", "5h", reset.Add(10*time.Minute), 5, 95, reset.Add(time.Hour), time.Hour),
+	}
+	samples := percentageSamples(readings, []Usage{
+		{Start: start.Add(5 * time.Minute), Model: "previous", Tokens: 140, CostMicros: 1400, Input: 40, CacheRead: 100},
+		{Start: reset, Model: "current", Tokens: 100, CostMicros: 800, Input: 60, CacheRead: 20, Output: 20},
+	})
+	if len(samples) != 2 || samples[0].From != 10 || samples[0].To != 15 {
+		t.Fatalf("expected a completed segment on either side of the reset, got %+v", samples)
+	}
+	got := samples[1]
+	want := []WindowModelUsage{{Model: "current", Tokens: 100, CostMicros: 800, CacheHitRate: new(float64(0.25))}}
+	if got.From != 0 || got.To != 5 || got.CacheHitRate == nil || *got.CacheHitRate != 0.25 || !reflect.DeepEqual(got.Models, want) {
+		t.Fatalf("previous cycle leaked into current sample: %+v", got)
+	}
+}
+
+func TestCreditSamplesNormalizeModelsUsingTheReadingProvider(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	for _, test := range []struct {
+		name, readingProvider, usageProvider string
+	}{
+		{"reading provider takes precedence", "antigravity", "codex"},
+		{"missing reading provider falls back to usage", "", "antigravity"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			readings := []Reading{
+				{Provider: test.readingProvider, Device: "mac", At: start, Balance: "1000", BalanceUnit: "credits"},
+				{Provider: test.readingProvider, Device: "mac", At: start.Add(10 * time.Minute), Balance: "990", BalanceUnit: "credits"},
+			}
+			at := start.Add(5 * time.Minute)
+			usage := []Usage{
+				{Provider: test.usageProvider, Start: at, Model: "agy/gemini-4-neon-low", Tokens: 100, CostMicros: 300, Input: 75, CacheRead: 25},
+				{Provider: test.usageProvider, Start: at, Model: "gemini-4-neon-tiered-high", Tokens: 300, CostMicros: 900, Input: 30, CacheRead: 150, CacheWrite: 20, Output: 100},
+			}
+			value := creditValuation(readings[1], readings, readings, usage)
+			if value == nil || len(value.Samples) != 1 {
+				t.Fatalf("expected one credit sample, got %+v", value)
+			}
+			sample := value.Samples[0]
+			const hit = 175.0 / 300
+			want := []WindowModelUsage{{Model: "gemini-4-neon", Tokens: 400, CostMicros: 1200, CacheHitRate: new(float64(hit))}}
+			if sample.From != 1000 || sample.To != 990 || sample.CacheHitRate == nil || *sample.CacheHitRate != hit || !reflect.DeepEqual(sample.Models, want) {
+				t.Fatalf("incorrect credit sample: %+v", sample)
+			}
+		})
 	}
 }
 

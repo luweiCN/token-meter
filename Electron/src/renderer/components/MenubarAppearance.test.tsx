@@ -13,13 +13,14 @@ function snapshotWith(partial?: Partial<SettingsSnapshot['menubarAppearance']>):
     autoRefreshSeconds: 300,
     enabledAgentKinds: [],
     providerOverrides: [
-      { providerId: 'codex', enabled: true },
-      { providerId: 'claude-code', enabled: true },
-      { providerId: 'zhipu', enabled: true }
+      { providerId: 'codex', enabled: true, showPlanInPopover: null },
+      { providerId: 'claude-code', enabled: true, showPlanInPopover: null },
+      { providerId: 'zhipu', enabled: true, showPlanInPopover: null }
     ],
     quotaUsedThresholdPercent: 0,
     codexResetAutoRedeemEnabled: false,
-    displayCurrency: 'cny',
+    appLanguage: 'zh-CN',
+  displayCurrency: 'cny',
     exchangeRateUsdToCny: 6.76,
     menubarAppearance: {
       style: 'rings',
@@ -75,27 +76,27 @@ describe('MenubarAppearance', () => {
   it('locks element switches per style', async () => {
     await mount({ style: 'tagnum' });
     // 数字支：图形与数字锁死
-    expect((screen.getByRole('button', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '剩余百分比数字' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '品牌短名' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('switch', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '剩余百分比数字' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '品牌短名' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('can enable the peak-hours panel while the menu bar badge is hidden', async () => {
     await mount({ showPeakBadge: false, showPeakSection: false });
     const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
 
-    const section = screen.getByRole('button', { name: '在菜单栏弹窗中显示峰谷时段' });
-    expect(section.getAttribute('aria-pressed')).toBe('false');
+    const section = screen.getByRole('switch', { name: '在菜单栏弹窗中显示峰谷时段' });
+    expect(section.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(section);
     await waitFor(() => expect(update).toHaveBeenCalledWith({ menubarShowPeakSection: true }, 3));
-    expect(screen.getByRole('button', { name: '在顶部菜单栏显示峰/谷标识' }).getAttribute('aria-pressed'))
+    expect(screen.getByRole('switch', { name: '在顶部菜单栏显示峰/谷标识' }).getAttribute('aria-checked'))
       .toBe('false');
   });
 
   it('disables the last remaining element switch', async () => {
     await mount({ showName: false, showGlyph: true, showNumber: false });
     // 只剩图形开着 → 图形开关禁用（至少保一）
-    expect((screen.getByRole('button', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '图形' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('至少保留一个元素')).toBeTruthy();
   });
 
@@ -113,7 +114,7 @@ describe('MenubarAppearance', () => {
     await mount();
     const update = window.tokenMeter.settings.update as ReturnType<typeof vi.fn>;
 
-    fireEvent.click(screen.getByRole('button', { name: 'Codex 菜单栏显示' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Codex 菜单栏显示' }));
     await waitFor(() => expect(update).toHaveBeenCalledWith({ providerMenubarVisible: { codex: false } }, 3));
 
     await waitFor(() => expect(document.querySelector('fieldset')?.disabled).toBe(false));
@@ -126,6 +127,7 @@ describe('MenubarAppearance', () => {
     const snap = snapshotWith();
     snap.providerOverrides.push({
       providerId: 'antigravity',
+      showPlanInPopover: null,
       enabled: true,
       showInMenuBar: false,
       menubarGlyphWindows: ['5h'],
@@ -139,6 +141,29 @@ describe('MenubarAppearance', () => {
       glyphWindows: ['5h'],
       numberWindows: ['7d']
     }));
+  });
+
+  it('shows the default popover plan toggle and reloads the separate per-provider preference after saving', async () => {
+    let snapshot = snapshotWith();
+    const get = vi.mocked(window.tokenMeter.settings.get).mockImplementation(async () => snapshot);
+    const update = vi.mocked(window.tokenMeter.settings.update).mockImplementation(async (patch) => {
+      snapshot = {
+        ...snapshot, version: 4,
+        providerOverrides: snapshot.providerOverrides.map((provider) => ({
+          ...provider, showPlanInPopover: patch.providerShowPlanInPopover?.[provider.providerId] ?? provider.showPlanInPopover,
+        })),
+      };
+      return { requestedVersion: 4, status: 'applied' };
+    });
+    await settingsStore.load();
+    render(<MenubarAppearance />);
+    const codex = screen.getByRole('switch', { name: 'Codex 弹窗方案' });
+    expect(codex.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(codex);
+    await waitFor(() => expect(codex.getAttribute('aria-checked')).toBe('false'));
+    expect(update).toHaveBeenCalledWith({ providerShowPlanInPopover: { codex: false } }, 3);
+    expect(screen.getByRole('switch', { name: 'Claude Code 弹窗方案' }).getAttribute('aria-checked')).toBe('true');
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });
 

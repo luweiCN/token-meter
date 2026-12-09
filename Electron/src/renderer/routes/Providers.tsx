@@ -1,167 +1,189 @@
-import { RefreshCw, Settings2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-
-import type { WindowAccount, WindowPreferencePatch, WindowReport } from '../api.js';
-import { QuotaProviders } from '../components/QuotaProviders.js';
-import { Button } from '../components/ui.js';
-import { useAutoRefresh } from '../hooks/useAutoRefresh.js';
-import { QUOTA_PROVIDERS, quotaProviderLabel } from '../providers.js';
-import { useSettings } from '../stores/settingsStore.js';
-import { hasReportableQuota, ProviderQuotaCard, quotaProviderCard } from './ProviderQuotaCard.js';
-import { AddTokenPlan } from './TokenEstimator.js';
+import { Plus, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { useState } from 'react';
+import type { MenubarWindowOrder, TokenPlanEstimate, WindowAccount, WindowView } from '../api.js';
+import { Button } from '../components/ui/button.js';
+import { Choice } from '../components/ui/choice.js';
+import { TabList, Tabs } from '../components/ui/tabs.js';
+import { usePlanPreview } from '../hooks/usePlanPreview.js';
+import { useI18n } from '../i18n/index.js';
+import { parseUtcTimestamp } from '../format.js';
+import { ProviderDot, ProviderQuotaCard, QuotaBalance } from './ProviderQuotaCard.js';
+import { creditSpending, displayedBalances, orderedQuotaWindows, primaryQuotaWindow, quotaSelection, quotaTitle, remainingPercent, windowName, type ProviderQuota } from './quotaData.js';
+import { quotaProjection } from './quotaForecast.js';
+import { QuotaWindowSheet } from './QuotaWindowSheet.js';
+import { TokenEstimator, type PlanSelection } from './TokenEstimator.js';
 import { readSavedTokenPlans, updateTokenPlans, type ProviderTokenPlans, type TokenPlanChange } from './tokenPlanStore.js';
-import './providers.css';
 
-const emptyPlans: ProviderTokenPlans = { plans: [], activeId: null };
 
-export function Providers({ onManageProviders }: { onManageProviders?: (providerId?: string) => void } = {}) {
-  const settings = useSettings();
-  const [report, setReport] = useState<WindowReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
+export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', loading, failed, onReload, onManageProviders }: {
+  quotas: ProviderQuota[]; initialWindow?: string; windowOrder?: MenubarWindowOrder; loading: boolean; failed: boolean;
+  onReload: () => Promise<void>; onManageProviders: () => void;
+}) {
+  const i18n = useI18n();
+  const [tab, setTab] = useState('monitor');
+  const [selectedWindow, setSelectedWindow] = useState(initialWindow);
+  const [detailOpen, setDetailOpen] = useState(Boolean(initialWindow));
+  const [selection, setSelection] = useState<PlanSelection | null>(null);
+  const [saved, setSaved] = useState(readSavedTokenPlans);
+  const [saving, setSaving] = useState(false);
+  const [temp, setTemp] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [manageOpen, setManageOpen] = useState(false);
-  const [savedPlans, setSavedPlans] = useState(readSavedTokenPlans);
-  const requestIdRef = useRef(0);
+  const [actionError, setActionError] = useState(false);
+  const now = Date.now();
 
-  const load = useCallback(async () => {
-    const requestId = ++requestIdRef.current;
-    try {
-      const next = await window.tokenMeter.windows.report({});
-      if (requestId !== requestIdRef.current) return;
-      setReport(next);
-      setError(null);
-    } catch (failure: unknown) {
-      if (requestId !== requestIdRef.current) return;
-      setError(failure instanceof Error ? failure.message : '读取失败');
-    }
-  }, []);
-  const refresh = useAutoRefresh(load, { intervalMs: 60_000 });
-  useEffect(() => {
-    window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
-  }, [refresh]);
-
-  const { accounts, providers } = useMemo(() => groupAccounts(report), [report]);
-  const quotas = [...providers].map(([id, entries]) => quotaProviderCard(id,
-    quotaProviderLabel(id, settings.providerOverrides.find((item) => item.providerId === id)?.displayName),
-    entries, report?.providerPlans?.find((plan) => plan.provider === id)));
-  const eligible = quotas.filter((quota) => quota.scopes.some((scope) => scope.models.length > 0));
-  const hasVisibleQuotas = quotas.some((quota) => quota.primary.length > 0 || savedPlans.get(quota.id)?.plans.length);
-
-  function changePlans(provider: string, change: TokenPlanChange): boolean {
-    try {
-      const next = updateTokenPlans(provider, change);
-      setSavedPlans((previous) => new Map(previous).set(provider, next));
-      return true;
-    } catch {
-      return false;
-    }
+  function openWindow(key: string) {
+    setSelectedWindow(key);
+    setDetailOpen(true);
   }
 
-  async function handleRefresh(providerId?: string) {
-    if (refreshing) return;
+  async function refresh() {
     setRefreshing(true);
-    let refreshFailure: string | null = null;
+    setActionError(false);
     try {
-      const triggerRefresh = window.tokenMeter?.windows?.refresh;
-      if (triggerRefresh) {
-        try {
-          await triggerRefresh(providerId);
-        } catch (failure: unknown) {
-          refreshFailure = failure instanceof Error ? failure.message : '额度刷新失败';
-        }
-      }
-      await load();
-      if (refreshFailure) setError(refreshFailure);
+      await window.tokenMeter.windows.refresh?.();
+    } catch {
+      setActionError(true);
     } finally {
+      await onReload();
       setRefreshing(false);
     }
   }
 
-  async function savePreferences(patch: WindowPreferencePatch) {
-    await window.tokenMeter.windows.savePreferences(patch);
-    await load();
+  async function changePlan(provider: string, change: TokenPlanChange) {
+    setSaving(true);
+    try {
+      const updated = await updateTokenPlans(provider, change);
+      setSaved((previous) => new Map(previous).set(provider, updated));
+      setTemp((previous) => {
+        const next = { ...previous };
+        for (const quota of quotas) {
+          if (quota.id !== provider) continue;
+          for (const account of [...quota.primary, ...quota.other]) delete next[quotaSelection(account, '')];
+        }
+        return next;
+      });
+      await onReload();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setSaving(false);
+    }
   }
 
-  return (
-    <section className="view quota-report" aria-labelledby="quota-report-title">
-      <header className="vhead quota-head">
-        <h1 id="quota-report-title">额度</h1>
-        <div className="quota-head-actions">
-          <AddTokenPlan providers={eligible} saved={savedPlans} onChange={changePlans} />
-          <Button className="quota-action-btn" loading={refreshing} title="刷新额度" onClick={() => void handleRefresh()}>
-            <RefreshCw size={14} aria-hidden="true" />刷新
-          </Button>
-          {onManageProviders ? (
-            <button className="btn quota-manage" type="button" onClick={() => onManageProviders()}>
-              <Settings2 size={15} aria-hidden="true" />管理供应商
-            </button>
-          ) : (
-            <QuotaProviders
-              accounts={accounts}
-              open={manageOpen}
-              onOpenChange={setManageOpen}
-              refreshing={refreshing}
-              refreshError={error}
-              onRefresh={handleRefresh}
-              onSaveAccount={savePreferences}
-            />
-          )}
-        </div>
-      </header>
+  const accountRows = quotas.flatMap((quota) =>
+    [...quota.primary, ...quota.other].map((account) => ({ quota, account })));
+  const windows = accountRows.flatMap(({ quota, account }) =>
+    account.windows.map((item) => ({ item, quota, account, key: quotaSelection(account, item.id) })));
+  const chosen = windows.find((row) => row.key === selectedWindow);
+  const upcoming = windows.flatMap((row) => {
+    const time = row.item.resetAt ? parseUtcTimestamp(row.item.resetAt) : NaN;
+    return time > now ? [{ ...row, time }] : [];
+  }).sort((a, b) => a.time - b.time).slice(0, 3);
+  const eligible = quotas.some((quota) => quota.scopes.some((scope) => scope.models.length > 0));
 
-      <div>
-        {error ? (
-          <div className="quota-state" role="status">
-            <span className="status-error">额度加载失败（{error}）</span>
-            <Button onClick={() => void handleRefresh()}>重试</Button>
+  return <section className="tm-view tm-quota-report">
+    <Tabs.Root value={tab} onValueChange={setTab}>
+      <header className="tm-topbar">
+        <h1>{i18n.t('quotas')}</h1>
+        <TabList label={i18n.t('quotas')} options={[
+          { value: 'monitor', label: i18n.t('valuation') }, { value: 'plans', label: i18n.t('plans') },
+        ]} />
+        <div className="grow" />
+        {tab === 'plans' ? <Button size="sm" disabled={!eligible}
+          onClick={() => setSelection({ provider: quotas.filter((quota) => quota.scopes.some((scope) => scope.models.length)).length === 1
+            ? quotas.find((quota) => quota.scopes.some((scope) => scope.models.length))?.id ?? '' : '' })}>
+          <Plus />{i18n.t('newPlan')}
+        </Button> : <>
+          <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void refresh()}>
+            <RefreshCw className={refreshing ? 'tm-spin' : ''} />{i18n.t('refresh')}
+          </Button>
+          <Button size="sm" variant="outline" onClick={onManageProviders}><SlidersHorizontal />{i18n.t('manageProviders')}</Button>
+        </>}
+      </header>
+      {failed || actionError ? <p className="tm-inline tm-state tm-warn" role="status">{i18n.t('loadFailed')}</p> : null}
+      <Tabs.Content value="monitor" className="tm-content tm-monitor tm-enter">
+        {loading && <div className="tm-skeleton" role="status" aria-label={i18n.t('loading')} />}
+        {!loading && !accountRows.length && <p className="tm-panel tm-muted">{i18n.t('noQuotas')}</p>}
+        {upcoming.length > 0 && <section className="tm-upcoming">
+          <h2>{i18n.t('resetSoon')}</h2>
+          <div className="tm-card-grid">
+            {upcoming.map(({ key, item, quota, account, time }) => {
+              const remaining = remainingPercent(item);
+              return <Button key={key} variant="outline" className="tm-reset-card"
+                data-selected={detailOpen && key === selectedWindow} onClick={() => openWindow(key)}>
+                <span className="tm-inline min-w-0">
+                  <strong className="truncate" title={quotaTitle(quota, account)}>{quotaTitle(quota, account)}</strong>
+                  <span className="tm-muted truncate" title={windowName(account, item)}>{windowName(account, item)}</span>
+                </span>
+                <span className="tm-inline tm-muted">
+                  <strong className="tm-reset-time tm-mono">{i18n.duration(time - now)}</strong>
+                  {remaining !== undefined && i18n.t('remaining', { value: i18n.percent(remaining / 100) })}
+                </span>
+              </Button>;
+            })}
           </div>
-        ) : null}
-        {report?.note ? <p className="quota-notice" role="note">{report.note}</p> : null}
-        {report === null ? (
-          !error ? <p className="quota-state" role="status">正在读取额度窗口…</p> : null
-        ) : !hasVisibleQuotas ? (
-          <div className="quota-state">
-            <div>
-              <strong>暂无额度记录</strong>
-              <p>接入供应商后会读取其套餐和积分。</p>
-            </div>
-            <Button onClick={() => (onManageProviders ? onManageProviders() : setManageOpen(true))}>配置供应商</Button>
-          </div>
-        ) : null}
-        {quotas.length > 0 ? (
-          <div className="quota-providers">
-            {quotas.map((quota) => (
-              <ProviderQuotaCard
-                key={quota.id}
-                quota={quota}
-                saved={savedPlans.get(quota.id) ?? emptyPlans}
-                onChange={(change) => changePlans(quota.id, change)}
-                reload={load}
-              />
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </section>
-  );
+        </section>}
+        {accountRows.map(({ quota, account }) => {
+          const key = quotaSelection(account, '');
+          return <QuotaAccount key={key} account={account} quota={quota} windowOrder={windowOrder} saved={saved.get(quota.id)}
+            selectedWindow={selectedWindow} selectedPlan={temp[key]}
+            onPlan={(id) => setTemp((previous) => ({ ...previous, [key]: id }))}
+            onOpen={openWindow} onClose={() => setDetailOpen(false)} now={now} detailOpen={detailOpen}
+            showDetail={chosen?.account === account} />;
+        })}
+      </Tabs.Content>
+      <Tabs.Content value="plans" className="tm-enter">
+        <TokenEstimator quotas={quotas} saved={saved} selection={selection} onSelect={setSelection}
+          onChange={changePlan} saving={saving} />
+      </Tabs.Content>
+    </Tabs.Root>
+  </section>;
 }
 
-function groupAccounts(report: WindowReport | null) {
-  const source = Array.isArray(report?.groups) ? report.groups : report?.accounts ?? [];
-  const rank = new Map(QUOTA_PROVIDERS.map((item, index) => [item.id, index]));
-  const accounts = [...source].sort((a, b) =>
-    (rank.get(a.provider) ?? rank.size) - (rank.get(b.provider) ?? rank.size) || a.provider.localeCompare(b.provider)
-  );
-  const providers = new Map<string, WindowAccount[]>();
-  for (const account of accounts) {
-    if (!hasReportableQuota(account)) continue;
-    const group = providers.get(account.provider);
-    if (group) group.push(account);
-    else providers.set(account.provider, [account]);
-  }
-  for (const plan of report?.providerPlans ?? []) {
-    if (!providers.has(plan.provider)) providers.set(plan.provider, []);
-  }
-  return { accounts, providers };
+function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, selectedPlan, showDetail, detailOpen, now, onPlan, onOpen, onClose }: {
+  account: WindowAccount; quota: ProviderQuota; windowOrder: MenubarWindowOrder; saved?: ProviderTokenPlans;
+  selectedWindow?: string; selectedPlan?: string; showDetail: boolean; detailOpen: boolean; now: number;
+  onPlan: (id: string) => void; onOpen: (key: string) => void; onClose: () => void;
+}) {
+  const i18n = useI18n();
+  const title = quotaTitle(quota, account);
+  const primary = primaryQuotaWindow(account, now);
+  const spending = primary && creditSpending(account, primary, now);
+  const plan = saved?.plans.find((entry) => entry.id === (selectedPlan ?? saved.activeId));
+  const ordered = orderedQuotaWindows(account, windowOrder);
+  const requests = ordered.map((item) => quotaProjection(item, account.provider, plan));
+  const needsPreview = Boolean(plan && ordered.some((item, index) =>
+    requests[index].entries.length && item.modelPlan?.id !== plan.id));
+  const preview = usePlanPreview(needsPreview ? requests : []);
+  const current = showDetail ? ordered.find((item) => quotaSelection(account, item.id) === selectedWindow) : undefined;
+  const estimateFor = (item: WindowView, index: number): TokenPlanEstimate | undefined => {
+    if (!plan) return selectedPlan ? undefined : item.modelPlan;
+    if (requests[index].entries.length === 0) return undefined;
+    if (item.modelPlan?.id === plan.id) return item.modelPlan;
+    return preview?.items?.[index] ?? { allocations: [] };
+  };
+
+  return <article className="tm-panel tm-quota-account">
+    <header className="tm-inline tm-account-head">
+      <ProviderDot provider={quota.id} />
+      <h2 className="truncate" title={title}>{title}</h2>
+      <div className="grow" />
+      {(saved?.plans.length ?? 0) > 0 && <Choice label={i18n.t('defaultPlan')} className="tm-default-choice"
+        value={selectedPlan ?? saved?.activeId ?? 'history'} onChange={onPlan}
+        options={[{ value: 'history', label: i18n.t('noDefault') }, ...(saved?.plans ?? []).map((entry) => ({
+          value: entry.id, label: (entry.id === saved?.activeId ? i18n.t('defaultBadge') + ' · ' : '') + entry.name,
+        }))]} />}
+    </header>
+    {ordered.map((item, index) => {
+      const key = quotaSelection(account, item.id);
+      return <ProviderQuotaCard key={key} account={account} window={item} plan={estimateFor(item, index)}
+        selected={detailOpen && key === selectedWindow} now={now} onOpen={() => onOpen(key)} />;
+    })}
+    {displayedBalances(account).filter((balance) => balance !== spending).map((balance, index) =>
+      <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
+    {current && <QuotaWindowSheet account={account} title={title} selected={current} open={detailOpen}
+      windowOrder={windowOrder} estimate={estimateFor(current, ordered.indexOf(current))}
+      onSelect={(id) => onOpen(quotaSelection(account, id))} onClose={onClose} />}
+  </article>;
 }

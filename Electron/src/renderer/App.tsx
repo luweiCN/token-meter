@@ -1,21 +1,26 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import type { IndexStatusResult } from './api.js';
+import type { IndexStatusResult, WindowReport } from './api.js';
 import { Layout, type RouteName } from './components/Layout.js';
 import { parseUtcTimestamp } from './format.js';
+import type { AnalyticsView } from './routes/Analytics.js';
 import { Devices } from './routes/Devices.js';
-import { Models } from './routes/Models.js';
 import { Overview } from './routes/Overview.js';
-import { Projects } from './routes/Projects.js';
 import { Providers } from './routes/Providers.js';
-import { Sessions } from './routes/Sessions.js';
-import { Settings, type SettingsSection } from './routes/Settings.js';
-import { settingsStore } from './stores/settingsStore.js';
-import './styles.css';
-// tailwind.css 在 styles.css 之后:utilities 未分层,与 styles.css 平级按
-// specificity 竞争(shadcn 组件类稳赢元素级全局样式,详见 tailwind.css 头注)。
+import type { SettingsSection } from './routes/Settings.js';
+import { useAutoRefresh } from './hooks/useAutoRefresh.js';
+import { useI18n } from './i18n/index.js';
+import { groupQuotas, quotaAlert } from './routes/quotaData.js';
+import { useDeviceInventory } from './routes/overviewScopes.js';
+import { settingsStore, useSettings } from './stores/settingsStore.js';
+import './design-tokens.css';
+import './components/desktop-surfaces.css';
 import './tailwind.css';
+import './desktop.css';
+
+const Analytics = lazy(async () => ({ default: (await import('./routes/Analytics.js')).Analytics }));
+const Settings = lazy(async () => ({ default: (await import('./routes/Settings.js')).Settings }));
 
 export type IndexStatusState =
   | { kind: 'loading' }
@@ -31,11 +36,32 @@ function indexStatusErrorMessage(unknownError: unknown) {
 }
 
 export function AppShell() {
+  const i18n = useI18n();
+  const settings = useSettings();
   const [route, setRoute] = useState<RouteName>('dashboard');
   const [settingsNav, setSettingsNav] = useState<{ section: SettingsSection; providerId?: string; key: number }>({
-    section: 'providers',
+    section: 'window',
     key: 0
   });
+  const [quotaReport, setQuotaReport] = useState<WindowReport | null>(null);
+  const [quotaFailed, setQuotaFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [scanError, setScanError] = useState(false);
+  const { inventory, pending: inventoryPending } = useDeviceInventory();
+  const loadQuota = useCallback(async () => {
+    try {
+      setQuotaReport(await window.tokenMeter.windows.report({}));
+      setQuotaFailed(false);
+    } catch {
+      setQuotaFailed(true);
+    }
+  }, []);
+  const reloadQuota = useAutoRefresh(loadQuota, { intervalMs: 60_000 });
+  const providerNames = Object.fromEntries(settings.providerOverrides.flatMap((item) =>
+    item.displayName ? [[item.providerId, item.displayName]] : []));
+  const quotas = groupQuotas(quotaReport, providerNames);
+  const hasQuotaAlert = quotas.some((quota) =>
+    [...quota.primary, ...quota.other].some((account) => account.windows.some(quotaAlert)));
   const [indexStatusState, setIndexStatusState] = useState<IndexStatusState>({ kind: 'loading' });
   const [isScanning, setIsScanning] = useState(false);
   const [pairInvitation, setPairInvitation] = useState<string | null>(null);
@@ -64,7 +90,10 @@ export function AppShell() {
     const settings = window.tokenMeter.settings;
     async function take() {
       const requested = await settings.takeOpenRequest().catch(() => false);
-      if (mounted && requested) setRoute('settings');
+      if (mounted && requested) {
+        setSettingsNav((prev) => ({ section: 'window', key: prev.key + 1 }));
+        setRoute('settings');
+      }
     }
     const unsubscribe = settings.onOpenRequested(() => void take());
     void take();
@@ -73,7 +102,14 @@ export function AppShell() {
 
   // 启动即加载设置：金额显示币种/汇率要在首屏前就位，不能等用户逛到设置页。
   useEffect(() => {
-    void settingsStore.load().catch(() => {});
+    const refresh = () => { void settingsStore.load().catch(() => {}); };
+    const unsubscribe = window.tokenMeter.settings.onChanged?.(refresh);
+    window.addEventListener('focus', refresh);
+    refresh();
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener('focus', refresh);
+    };
   }, []);
 
   // 概览页（Overview）自持数据与自动刷新；App 只维护索引状态摘要，
@@ -155,33 +191,51 @@ export function AppShell() {
         }, null)
       : null;
 
-  const libraryViews = (
-    <div className="seg" role="group" aria-label="会话和项目视图">
-      <button type="button" className={route === 'sessions' ? 'on' : ''} aria-pressed={route === 'sessions'} onClick={() => setRoute('sessions')}>会话</button>
-      <button type="button" className={route === 'projects' ? 'on' : ''} aria-pressed={route === 'projects'} onClick={() => setRoute('projects')}>项目</button>
-    </div>
-  );
+  async function refresh() {
+    setRefreshing(true);
+    setScanError(false);
+    try {
+      await window.tokenMeter.index.scanNow?.();
+      await Promise.all([refreshIndexStatus(), reloadQuota()]);
+    } catch {
+      setScanError(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function navigate(next: RouteName) {
+    if (next === 'settings' && route !== 'settings') setSettingsNav({ section: 'window', key: 0 });
+    setRoute(next);
+  }
+
+  const analytics = route === 'analysis' || route === 'models' || route === 'projects' || route === 'sessions';
 
   return (
-    <Layout route={route} onRoute={setRoute} lastScanEpochMs={lastScanEpochMs} isScanning={isScanning}>
-      {route === 'dashboard' && <Overview />}
-      {route === 'projects' && <Projects headerActions={libraryViews} />}
-      {route === 'sessions' && <Sessions headerActions={libraryViews} />}
+    <Layout route={route} onRoute={navigate} lastScanEpochMs={lastScanEpochMs} isScanning={isScanning}
+      refresh={() => void refresh()} refreshing={refreshing} deviceCount={inventory?.report.devices.length ?? 0}
+      quotaAlert={hasQuotaAlert}>
+      {scanError && <p className="tm-state tm-warn" role="status">{i18n.t('loadFailed')}</p>}
+      {route === 'dashboard' && <Overview quotas={quotas} inventory={inventory} inventoryPending={inventoryPending}
+        windowOrder={settings.menubarAppearance.windowOrder}
+        onOpenQuota={() => navigate('providers')}
+        onOpenSessions={() => navigate('sessions')} onOpenAnalytics={() => navigate('analysis')} />}
+      {analytics && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
+        <Analytics route={route as AnalyticsView} onRoute={navigate} inventory={inventory} />
+      </Suspense>}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
-      {route === 'models' && <Models />}
-      {route === 'providers' && <Providers onManageProviders={openProviderSettings} />}
-      {route === 'settings' && (
-        <Settings
-          initialSection={settingsNav.section}
-          initialProviderId={settingsNav.providerId}
-          sectionRequestKey={settingsNav.key}
-        />
-      )}
+      {route === 'providers' && <Providers quotas={quotas}
+        windowOrder={settings.menubarAppearance.windowOrder}
+        loading={!quotaReport && !quotaFailed} failed={quotaFailed}
+        onReload={reloadQuota} onManageProviders={openProviderSettings} />}
+      {route === 'settings' && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
+        <Settings initialSection={settingsNav.section} initialProviderId={settingsNav.providerId} sectionRequestKey={settingsNav.key} />
+      </Suspense>}
     </Layout>
   );
 }
 
 const root = document.getElementById('root');
-if (root !== null) {
+if (root !== null && window.tokenMeter) {
   createRoot(root).render(<AppShell />);
 }

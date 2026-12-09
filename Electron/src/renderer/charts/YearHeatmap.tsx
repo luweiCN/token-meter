@@ -1,214 +1,186 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import type { HeatmapDay } from '../../main/overviewRepository.js';
+import type { DeviceReport, HeatmapDay } from '../api.js';
+import { useI18n } from '../i18n/index.js';
 import { buildCalendarGrid } from './calendar.js';
+import { placeHeatmapPopover } from './heatmapPlacement.js';
 import { logBucket } from './scale.js';
 import { tokenHeatmapBand } from './tokenHeatmap.js';
-import { formatCount, formatReportedTokens, formatUsdMicros } from '../format.js';
 
 export type HeatmapMetric = 'tokens' | 'costUsdMicros' | 'sessions' | 'events';
+const labels = { tokens: 'tokens', costUsdMicros: 'spend', sessions: 'sessions', events: 'events' } as const;
+type DayReading = Pick<HeatmapDay, HeatmapMetric | 'costUnknownEvents' | 'tokenUnreportedEvents'>;
+type DetailRow = DayReading & { label: string; cacheHit?: number | null };
+const emptyDay: DayReading = { tokens: 0, costUsdMicros: 0, sessions: 0, events: 0, tokenUnreportedEvents: 0 };
 
-/// 非 Token 指标使用相对色阶；Token 视图与菜单栏共用固定档位。
-const HEAT_FALLBACK = ['#ebedf0', '#9be9a8', '#40c463', '#30a14e', '#216e39'];
-
-export interface YearHeatmapProps {
-  days: HeatmapDay[];
-  lastDay: string;
-  count?: number;
-  metric?: HeatmapMetric;
-}
-
-/// 弹层定位用的格子视口坐标（浮层是 fixed，直接吃 getBoundingClientRect）。
-function cellViewportPos(cell: Element): { x: number; top: number; bottom: number } {
-  const box = cell.getBoundingClientRect();
-  return { x: box.left, top: box.top, bottom: box.bottom };
-}
-
-/// 明细行（模型或项目一行）：label + 四个指标，渲染端只关心当前指标那一列。
-interface DetailRow {
-  label: string;
-  tokens: number;
-  costUsdMicros: number;
-  sessions: number;
-  events: number;
-  tokenUnreportedEvents: number;
-}
-
-/// 明细行的数值跟随当前切换的指标（Token/成本/会话/事件切什么显示什么）。
-function formatMetricValue(row: DetailRow, metric: HeatmapMetric): string {
-  if (metric === 'costUsdMicros') return formatUsdMicros(row.costUsdMicros);
-  if (metric === 'tokens') return formatReportedTokens(row.tokens, row.tokenUnreportedEvents, true);
-  return formatCount(row[metric]);
-}
-
-/// 371 格年度活动热力图。一格一天，空日由日历网格补成 level 0（repository 不造零行）。
-///
-/// hover 走【事件委托】：整张网格挂一个监听，从 event.target.dataset.date
-/// 取日期，而不是给 371 个格子各挂处理器。
-///
-/// 交互只有悬浮一种：悬浮弹出日详情（汇总 + 按模型明细）。曾经的「点击钉住」
-/// 已移除——悬浮小卡与钉住大卡并存看起来像两个弹窗（用户裁定只留一个）。
-/// 明细改为悬浮即取、按日缓存，扫过整年也不会对同一天重复打 IPC。
-export function YearHeatmap({ days, lastDay, count = 371, metric = 'tokens' }: YearHeatmapProps) {
-  const [hovered, setHovered] = useState<string | null>(null);
-  const [pos, setPos] = useState<{ x: number; top: number; bottom: number }>({ x: 0, top: 0, bottom: 0 });
-  const [detailRows, setDetailRows] = useState<DetailRow[]>([]);
-  const breakdownCache = useRef(new Map<string, DetailRow[]>());
-
-  // 明细维度跟随指标：Token/成本按模型（计价的自然维度）；会话/事件按项目——
-  // 「按模型数会话」没有意义（一个会话可以用多个模型，加总会重复计）。
+export function YearHeatmap({ days, lastDay, count = 365, metric = 'tokens', multi = false }: {
+  days: HeatmapDay[]; lastDay: string; count?: number; metric?: HeatmapMetric; multi?: boolean;
+}) {
+  const i18n = useI18n();
+  const { t, tokens, n, money, locale } = i18n;
+  const [hover, setHover] = useState<{ date: string; cell: HTMLElement }>();
+  const [detail, setDetail] = useState<{ key: string; rows: DetailRow[]; devices?: DeviceReport['devices'] }>();
+  const cache = useRef(new Map<string, typeof detail>());
   const byProject = metric === 'sessions' || metric === 'events';
-
-  // 悬浮即取当日明细：结果按「维度+日期」缓存；异步返回只应用仍悬浮的那一天，
-  // 晚到的旧结果丢弃。
+  const key = hover ? [hover.date, byProject, multi].join('/') : '';
+  const pop = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (rail.current) rail.current.scrollLeft = rail.current.scrollWidth - rail.current.clientWidth;
+  }, [lastDay]);
+  const [placement, setPlacement] = useState<ReturnType<typeof placeHeatmapPopover>>();
   useEffect(() => {
-    if (!hovered) {
-      setDetailRows([]);
-      return;
+    if (!hover) return;
+    const overview = window.tokenMeter?.overview;
+    const cached = cache.current.get(key);
+    const date = hover.date;
+    let active = true;
+    if (cached) setDetail(cached);
+    else {
+      const timer = window.setTimeout(() => {
+        const load = byProject
+          ? overview?.dayProjectBreakdown(date).then((rows) => rows.map((row) => ({ ...row, label: row.project })))
+          : overview?.dayModelBreakdown(date).then((rows) => rows.map((row) => ({ ...row, label: row.model })));
+        void Promise.all([
+          load?.catch(() => []) ?? [],
+          multi ? window.tokenMeter?.devices.query('', date, date).then((report) => report.devices).catch(() => undefined) : undefined,
+        ]).then(([rows, devices]) => {
+          if (!active) return;
+          const found = { key, rows, devices };
+          cache.current.set(key, found);
+          setDetail(found);
+        });
+      }, 110);
+      return () => { active = false; clearTimeout(timer); };
     }
-    const cacheKey = `${byProject ? 'project' : 'model'}:${hovered}`;
-    const cached = breakdownCache.current.get(cacheKey);
-    if (cached) {
-      setDetailRows(cached);
-      return;
-    }
-    setDetailRows([]);
-    let cancelled = false;
-    // 可选链：无 preload 的环境（组件单测）没有 window.tokenMeter，静默无明细。
-    const fetched: Promise<DetailRow[]> | undefined = byProject
-      ? window.tokenMeter?.overview.dayProjectBreakdown(hovered)
-          .then(rows => rows.map(r => ({ ...r, label: r.project })))
-      : window.tokenMeter?.overview.dayModelBreakdown(hovered)
-          .then(rows => rows.map(r => ({ ...r, label: r.model })));
-    fetched
-      ?.then(rows => {
-        breakdownCache.current.set(cacheKey, rows);
-        if (!cancelled) setDetailRows(rows);
-      })
-      .catch((error: unknown) => {
-        // UI 上静默为无明细，但要留下日志——主进程与 renderer 版本不同步
-        // （旧主进程没有新 IPC handler）时，这里是唯一的线索。
-        console.error('day breakdown 拉取失败', error);
-        if (!cancelled) setDetailRows([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [hovered, byProject]);
-
-  // 浮层是 fixed（挂在 body 下），页面/热力图一滚动，格子的视口坐标就过期，
-  // 而滚动中鼠标不动、mouseover 不会再触发——干脆滚动即收起，等鼠标再动。
-  // capture 监听一切滚动（主区 .main 与热力图自身的横向滚动都不冒泡到 window）。
+  }, [hover, key, byProject, multi]);
+  useEffect(() => { cache.current.clear(); }, [days]);
   useEffect(() => {
-    if (!hovered) return;
-    const clear = () => setHovered(null);
+    if (!hover) return;
+    const clear = () => setHover(undefined);
     window.addEventListener('scroll', clear, true);
-    return () => window.removeEventListener('scroll', clear, true);
-  }, [hovered]);
+    window.addEventListener('resize', clear);
+    return () => { window.removeEventListener('scroll', clear, true); window.removeEventListener('resize', clear); };
+  }, [hover]);
+  useLayoutEffect(() => {
+    const card = pop.current;
+    if (!hover || !card) return;
+    const measure = () => {
+      setPlacement(placeHeatmapPopover(hover.cell.getBoundingClientRect(), card.offsetWidth, card.offsetHeight,
+        window.innerWidth, window.innerHeight));
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(card);
+    return () => observer?.disconnect();
+  }, [hover, detail]);
 
-  const dayByDate = new Map(days.map(d => [d.date, d]));
-  const max = metric === 'tokens' ? 0 : Math.max(0, ...days.map(d => d[metric]));
+  const all = new Map(days.map((day) => [day.date, day]));
   const columns = buildCalendarGrid(lastDay, count);
-  const shownDay = hovered ? dayByDate.get(hovered) : undefined;
-  const shownTokenBand = metric === 'tokens' && shownDay && shownDay.tokens > 0
-    ? tokenHeatmapBand(shownDay.tokens) : null;
-
-  const handleOver = (e: MouseEvent) => {
-    const d = (e.target as HTMLElement).dataset?.date;
-    if (!d) { setHovered(null); return; }
-    setPos(cellViewportPos(e.target as HTMLElement));
-    setHovered(d);
+  const max = Math.max(0, ...days.map((day) => day[metric]));
+  const month = new Intl.DateTimeFormat(locale, { month: 'short' });
+  const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: 'long' });
+  const monthColumns = columns.flatMap((column, index) => column.some(({ date }) => date?.endsWith('-01')) ? [index] : []).slice(-12);
+  const day = hover ? all.get(hover.date) : undefined;
+  const bandFor = (value: number) => {
+    if (metric === 'tokens') return tokenHeatmapBand(value);
+    const level = logBucket(value, max);
+    return { level, cssColor: 'var(--heat-' + level + ')' };
   };
+  const read = (row: DayReading, name: HeatmapMetric) => {
+    if (name === 'tokens') return (!row.tokens && row.tokenUnreportedEvents ? t('dash') : tokens(row.tokens, true)) + (row.tokenUnreportedEvents ? ' †' : '');
+    if (name === 'costUsdMicros') return (!row.costUsdMicros && row.costUnknownEvents ? t('dash') : money(row.costUsdMicros)) + (row.costUnknownEvents ? ' †' : '');
+    return n(row[name]);
+  };
+  const dateOf = (value: string) => new Date(value + 'T12:00:00');
+  const changeCell = (date: string, cell: HTMLElement) => setHover((old) => old?.cell === cell ? old : { date, cell });
 
-  return (
-    <div className="year-heatmap">
-      <div
-        className="year-heatmap__grid chart-surface-in"
-        style={{ display: 'flex', gap: 3 }}
-        onMouseOver={handleOver}
-        onMouseLeave={() => setHovered(null)}
-      >
-        {columns.map((column, colIndex) => (
-          <div key={colIndex} className="year-heatmap__col"
-            style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-            {column.map((cell, rowIndex) => {
-              // 占位格：首列里早于起始日的星期行，只为对齐、没有真实日期，
-              // 不可 hover，也不参与配色。
-              if (cell.date === null) {
-                return <div key={rowIndex} style={{ width: 11, height: 11 }} aria-hidden="true" />;
-              }
-              const value = dayByDate.get(cell.date)?.[metric] ?? 0;
-              const tokenBand = metric === 'tokens' ? tokenHeatmapBand(value) : null;
-              const level = tokenBand?.level ?? logBucket(value, max);
-              return (
-                <div key={cell.date} className="year-heatmap__cell"
-                  data-date={cell.date} data-level={level}
-                  style={{
-                    width: 11, height: 11, borderRadius: 2,
-                    backgroundColor: tokenBand?.cssColor ?? `var(--heat-${level}, ${HEAT_FALLBACK[level]})`
-                  }} />
-              );
+  return <>
+    <div className="tm-heat-scroll" ref={rail}>
+      <div className="tm-heat-grid" style={{ '--weeks': columns.length } as CSSProperties}
+        onMouseLeave={() => setHover(undefined)}>
+        {columns.map((column, index) => {
+          const monthStart = column.find(({ date }) => date?.endsWith('-01'))?.date;
+          return <div key={index} className="tm-heat-week">
+            <span className="tm-heat-month">{monthStart && monthColumns.includes(index) ? month.format(dateOf(monthStart)) : null}</span>
+            {column.map(({ date }, row) => {
+              const value = date ? all.get(date)?.[metric] ?? 0 : 0;
+              const band = bandFor(value);
+              return date ? <button key={date} type="button" className="tm-heat-cell"
+                tabIndex={date === lastDay ? 0 : -1}
+                aria-label={t('dateActivity', { date: fullDate.format(dateOf(date)) })}
+                aria-describedby={hover?.date === date ? 'activity-reading' : undefined}
+                style={{ backgroundColor: band.cssColor }}
+                data-date={date} data-level={band.level}
+                onMouseEnter={(event) => changeCell(date, event.currentTarget)}
+                onFocus={(event) => changeCell(date, event.currentTarget)}
+                onBlur={() => setHover(undefined)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') return setHover(undefined);
+                  const offsets: Record<string, number> = { ArrowRight: 7, ArrowLeft: -7, ArrowDown: 1, ArrowUp: -1 };
+                  const delta = offsets[event.key];
+                  if (delta === undefined) return;
+                  event.preventDefault();
+                  const next = dateOf(date);
+                  next.setDate(next.getDate() + delta);
+                  const key = String(next.getFullYear()) + '-' + String(next.getMonth() + 1).padStart(2, '0') + '-' + String(next.getDate()).padStart(2, '0');
+                  event.currentTarget.closest('.tm-heat-grid')?.querySelector<HTMLElement>('[data-date="' + key + '"]')?.focus();
+                }} /> : <span key={row} className="tm-heat-cell" />;
             })}
-          </div>
-        ))}
+          </div>;
+        })}
       </div>
-
-      {hovered && shownDay && createPortal((() => {
-        // portal 到 body + fixed：卡片和热力图滚动区的 overflow 都管不到它，
-        // 不再被裁切、也不再把滚动条撑出来。左右夹在视口内；上方空间不足
-        // （容不下带 6 行明细约 300px 高的卡片）时翻到格子下方显示。
-        const POP_WIDTH = 300; // 与 styles.css 的 .day-pop width 同步
-        const left = Math.max(8, Math.min(pos.x, window.innerWidth - POP_WIDTH - 8));
-        const flipBelow = pos.top < 320;
-        return (
-          <div
-            role="tooltip"
-            className="day-pop on"
-            style={{
-              left,
-              top: flipBelow ? pos.bottom + 8 : pos.top - 8,
-              transform: flipBelow ? 'none' : 'translateY(-100%)'
-            }}
-          >
-            <h4>{hovered}</h4>
-            <div className="dp-stats">
-              <div>
-                <b>
-                  {formatReportedTokens(shownDay.tokens, shownDay.tokenUnreportedEvents, true)}
-                </b>
-                <span>Token</span>
-              </div>
-              <div>
-                <b>{formatUsdMicros(shownDay.costUsdMicros)}</b>
-                <span>花费</span>
-              </div>
-              <div>
-                <b>{formatCount(shownDay.sessions)}</b>
-                <span>会话</span>
-              </div>
-              <div>
-                <b>{formatCount(shownDay.events)}</b>
-                <span>事件</span>
-              </div>
-            </div>
-            {shownTokenBand && (
-              <div className="day-pop__token-band">
-                <i style={{ backgroundColor: shownTokenBand.cssColor }} aria-hidden="true" />
-                <span>已记录用量档位 · {shownTokenBand.rangeLabel}</span>
-              </div>
-            )}
-            {[...detailRows]
-              .sort((a, b) => b[metric] - a[metric])
-              .slice(0, 6)
-              .map(r => (
-                <div className="dp-mrow" key={r.label}>
-                  <span className="mono">{r.label}</span>
-                  <span className="num">{formatMetricValue(r, metric)}</span>
-                </div>
-              ))}
-          </div>
-        );
-      })(), document.body)}
     </div>
-  );
+    {hover && createPortal(
+      <div ref={pop} id="activity-reading" role="tooltip" className="tm-heat-tip"
+        data-below={placement?.below} style={{
+          left: placement?.left, top: placement?.top, visibility: placement ? 'visible' : 'hidden',
+          '--arrow': (placement?.arrow ?? 0) + 'px',
+        } as CSSProperties}>
+        <div className="tm-heat-tip-body">
+          <header className="tm-inline flex-wrap">
+            <strong>{fullDate.format(dateOf(hover.date))}</strong>
+            <i className="tm-heat-dot" style={{ backgroundColor: bandFor(day?.[metric] ?? 0).cssColor }} aria-hidden="true" />
+            {day?.cacheHit != null && <span className="tm-ok">{t('cacheHit')} {i18n.percent(day.cacheHit)}</span>}
+          </header>
+          <div className="tm-heat-readings">
+            {(Object.keys(labels) as HeatmapMetric[]).map((reading) => <div key={reading} data-reading={reading}>
+              <small>{t(labels[reading])}</small><b>{read(day ?? emptyDay, reading)}</b>
+            </div>)}
+          </div>
+          {!!day?.costUnknownEvents && <small className="tm-warn">{t('unknownPrice', { count: day.costUnknownEvents })}</small>}
+          {!!day?.tokenUnreportedEvents && <small className="tm-warn">{t('unknownTokens', { count: day.tokenUnreportedEvents })}</small>}
+          {detail?.key === key && detail.rows.length > 0 && <>
+            <h4>{t(byProject ? 'projects' : 'models')} {multi && <small className="tm-muted">· {t('localOnly')}</small>}</h4>
+            <table><thead><tr>
+              <th scope="col">{t(byProject ? 'projects' : 'model')}</th>
+              {byProject ? <><td>{t('sessions')}</td><td>{t('events')}</td></>
+                : <><td className="tm-token">{t('tokens')}</td><td className="tm-cost">{t('spend')}</td><td className="tm-ok">{t('cacheHit')}</td></>}
+            </tr></thead><tbody>
+              {[...detail.rows].sort((a, b) => b[metric] - a[metric]).slice(0, 6).map((row) => <tr key={row.label}>
+                <th scope="row" title={row.label}>{row.label === '未归属项目' ? t('unknownProject') : row.label}</th>
+                {byProject ? <><td>{read(row, 'sessions')}</td><td>{read(row, 'events')}</td></>
+                  : <><td className="tm-token">{read(row, 'tokens')}</td><td className="tm-cost">{read(row, 'costUsdMicros')}</td>
+                    <td className="tm-ok">{row.cacheHit != null ? i18n.percent(row.cacheHit) : t('dash')}</td></>}
+              </tr>)}
+            </tbody></table>
+          </>}
+          {detail?.key === key && detail.devices && detail.devices.length > 1 && <>
+            <h4>{t('deviceBreakdown')}</h4>
+            <table><thead><tr>
+              <th scope="col">{t('devices')}</th><td className="tm-token">{t('tokens')}</td><td className="tm-cost">{t('spend')}</td><td className="tm-ok">{t('cacheHit')}</td>
+            </tr></thead><tbody>{detail.devices.slice(0, 6).map((device) => {
+              const eligible = device.input != null && device.cacheRead != null && device.cacheWrite != null
+                ? device.input + device.cacheRead + device.cacheWrite : 0;
+              return <tr key={device.id}>
+                <th scope="row" title={device.name}>{device.name}</th>
+                <td className="tm-token">{!device.tokens && device.unknownTokens ? t('dash') : tokens(device.tokens, true)}{device.unknownTokens ? ' †' : ''}</td>
+                <td className="tm-cost">{device.costMicros == null || (!device.costMicros && device.unknownCost) ? t('dash') : money(device.costMicros)}{device.unknownCost ? ' †' : ''}</td>
+                <td className="tm-ok">{eligible > 0 && device.cacheRead != null ? i18n.percent(device.cacheRead / eligible) : t('dash')}</td>
+              </tr>;
+            })}</tbody></table>
+          </>}
+        </div>
+      </div>, document.body)}
+  </>;
 }

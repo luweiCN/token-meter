@@ -129,7 +129,10 @@ final class StatusBarControllerTests: XCTestCase {
 
         let menu = controller.makeContextMenuForTesting()
 
-        XCTAssertEqual(menu.items.map(\.title), ["打开主界面", "检查更新…", "", "退出 TokenMeter"])
+        let strings = MenuBarStrings(language: .system)
+        XCTAssertEqual(menu.items.map(\.title), [
+            strings(.openApp), strings("检查更新…", "Check for Updates…"), "", strings("退出 TokenMeter", "Quit TokenMeter")
+        ])
         XCTAssertTrue(menu.items[2].isSeparatorItem)
     }
 
@@ -157,9 +160,10 @@ final class StatusBarControllerTests: XCTestCase {
         try store.setPinnedBalanceProvider("codex")
         let controller = StatusBarController(store: store)
         let menu = controller.makeContextMenuForTesting()
-        try performMenuItem(try XCTUnwrap(menu.item(withTitle: "取消固定余额")))
+        let unpinTitle = store.menuBarStrings("取消固定余额", "Unpin Balance")
+        try performMenuItem(try XCTUnwrap(menu.item(withTitle: unpinTitle)))
         XCTAssertNil(store.settingsSnapshot?.menuBarAppearance.pinnedBalanceProviderId)
-        XCTAssertNil(controller.makeContextMenuForTesting().item(withTitle: "取消固定余额"))
+        XCTAssertNil(controller.makeContextMenuForTesting().item(withTitle: unpinTitle))
     }
 
     func testQuitMenuItemInvokesQuitHandler() throws {

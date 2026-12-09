@@ -11,7 +11,7 @@ extension UsageRange {
     }
 
     var title: String {
-        if from.isEmpty { return "全部时间" }
+        if from.isEmpty { return tr("全部时间") }
         if hasTime, let start = UsageDay.timestamp(from), let end = UsageDay.timestamp(to) {
             return "\(UsageTimeRange.display(start)) – \(UsageTimeRange.display(end))"
         }
@@ -44,13 +44,13 @@ enum DeviceUsagePeriod: Codable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .today: "今天"
-        case .yesterday: "昨天"
-        case .week: "近 7 天"
-        case .month: "近 30 天"
-        case .year: "近 1 年"
-        case .all: "全部时间"
-        case .custom: "自选范围"
+        case .today: tr("今天")
+        case .yesterday: tr("昨天")
+        case .week: tr("近 7 天")
+        case .month: tr("近 30 天")
+        case .year: tr("近 1 年")
+        case .all: tr("全部时间")
+        case .custom: tr("自选范围")
         }
     }
 
@@ -119,12 +119,12 @@ struct UsageInsights: Codable, Sendable {
     var recentModels: [UsageReport.Model]? = nil
 }
 
-enum UsageReportPeriod: Sendable {
+enum UsageReportPeriod: Hashable, Sendable {
     case weekly, monthly
 
-    var title: String { self == .weekly ? "周报" : "月报" }
-    var currentTitle: String { self == .weekly ? "本周至今" : "本月至今" }
-    var previousTitle: String { self == .weekly ? "上周同期" : "上月同期" }
+    var title: String { self == .weekly ? tr("周报") : tr("月报") }
+    var currentTitle: String { self == .weekly ? tr("本周至今") : tr("本月至今") }
+    var previousTitle: String { self == .weekly ? tr("上周同期") : tr("上月同期") }
 
     func ranges(through day: String) -> (current: UsageRange, previous: UsageRange)? {
         if self == .weekly {
@@ -147,12 +147,13 @@ struct UsageComparison: Sendable {
     let current: UsageRange
     let report: UsageReport
     let previous: UsageRange
-    let previousTotals: UsageTotals
+    let previousTotals: UsageTotals?
     var dailyReadings: [UsageDayReading] = []
 
     var currentTotals: UsageTotals { UsageTotals(report) }
 
     func change(cost: Bool) -> String? {
+        guard let previousTotals else { return nil }
         let current = currentTotals
         guard cost ? current.unknownCost == 0 && previousTotals.unknownCost == 0
                    : current.unknownTokens == 0 && previousTotals.unknownTokens == 0 else { return nil }

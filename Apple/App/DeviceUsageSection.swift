@@ -20,13 +20,19 @@ struct RankEntry: Identifiable {
     let symbol: String?
     let totals: UsageTotals
     let mark: Mark?
+    let cacheHit: String?
+    let deviceStatus: String?
+    let isCurrentDevice: Bool
 
-    init(id: String, name: String, subtitle: String? = nil, symbol: String? = nil, mark: Mark? = nil, totals: UsageTotals) {
+    init(id: String, name: String, subtitle: String? = nil, symbol: String? = nil, mark: Mark? = nil, totals: UsageTotals, cacheHit: String? = nil, deviceStatus: String? = nil, isCurrentDevice: Bool = false) {
         self.id = id
         self.name = name
         self.subtitle = subtitle
         self.symbol = symbol
         self.mark = mark
+        self.cacheHit = cacheHit
+        self.deviceStatus = deviceStatus
+        self.isCurrentDevice = isCurrentDevice
         self.totals = totals
     }
 
@@ -41,7 +47,8 @@ struct RankEntry: Identifiable {
     init(_ model: UsageReport.Model) {
         self.init(id: model.id, name: model.model, subtitle: ProviderNames.label(model.agent), mark: .agent(model.agent),
                   totals: UsageTotals(tokens: model.tokens, costMicros: model.costMicros,
-                                      unknownTokens: model.unknownTokens, unknownCost: model.unknownCost))
+                                      unknownTokens: model.unknownTokens, unknownCost: model.unknownCost),
+                  cacheHit: UsageText.cacheHit([model]))
     }
 }
 
@@ -73,7 +80,7 @@ struct UsageRanking: View {
         }
         VStack(alignment: .leading, spacing: 0) {
             if ranked.isEmpty {
-                MeterMeta("这个日期范围暂无用量记录").padding(14)
+                MeterMeta(tr("这个日期范围暂无用量记录")).padding(14)
             }
             ForEach(visible) { entry in
                 if entry.id != visible.first?.id {
@@ -111,10 +118,22 @@ struct UsageRanking: View {
                 modelRow(entry, subtitle: subtitle, percent: percent)
             } else {
                 HStack(spacing: 8) {
-                    if let symbol = entry.symbol { MeterIcon(symbol: symbol) }
+                    if let symbol = entry.symbol {
+                        Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(entry.isCurrentDevice ? MeterColors.token : MeterColors.secondary)
+                            .frame(width: 34, height: 34).modifier(MeterInset(radius: 9, outlined: true))
+                            .accessibilityHidden(true)
+                    }
                     VStack(alignment: .leading, spacing: 3) {
                         name(entry)
-                        if let percent { MeterMeta(percent) }
+                        if let status = entry.deviceStatus {
+                            HStack(spacing: 4) {
+                                if entry.isCurrentDevice { MeterDot(ink: MeterColors.success, size: 5) }
+                                Text(status).font(.system(size: 10))
+                                    .foregroundStyle(entry.isCurrentDevice ? MeterColors.success : MeterColors.muted)
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                            }
+                        }
                     }
                     Spacer(minLength: 5)
                     VStack(alignment: .trailing, spacing: 3) {
@@ -125,14 +144,28 @@ struct UsageRanking: View {
                     if showsDetailChevron { chevron }
                 }
             }
+            if entry.totals.unknownCost > 0 {
+                MeterBadge(title: UsageText.unpriced(entry.totals.unknownCost), tone: .warning)
+            }
             if let share {
                 HStack(spacing: 7) {
-                    UsageShareBar(share: share, ink: metric.ink)
+                    UsageShareBar(share: share, ink: metric.ink, height: entry.subtitle == nil ? 5 : 3.5)
                     if compactModelNames, let percent {
                         Text(percent).font(.caption.monospacedDigit()).foregroundStyle(MeterColors.muted)
-                            .accessibilityLabel("\(metric.label)占比 \(percent)")
+                            .accessibilityLabel(tr("\(String(describing: metric.label))占比 \(String(describing: percent))"))
                     }
                 }
+            }
+            if !compactModelNames, entry.subtitle == nil, let percent {
+                HStack {
+                    Text(mobileText("占总用量 " + percent, percent + " of total"))
+                        .foregroundStyle(MeterColors.muted)
+                    Spacer(minLength: 4)
+                    if let hit = entry.cacheHit {
+                        Text(mobileText("缓存命中 " + hit, "Cache hit " + hit)).foregroundStyle(MeterColors.success)
+                    }
+                }
+                .font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.75)
             }
         }
         .padding(.horizontal, 13)
@@ -144,37 +177,32 @@ struct UsageRanking: View {
     }
 
     private func modelRow(_ entry: RankEntry, subtitle: String, percent: String?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                name(entry)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                MeterDot(ink: ModelUsageRollup.vendor(ModelUsageRollup.key(entry.name))?.indicator ?? MeterColors.muted)
+                Text(entry.name).font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(MeterColors.title).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 5)
+                amount(entry, metric: .tokens)
                 if showsDetailChevron { chevron }
             }
             HStack(spacing: 6) {
-                if let percent { MeterMeta(percent) }
+                Text([subtitle, percent.map { mobileText("占比 " + $0, $0 + " share") }].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: 10)).foregroundStyle(MeterColors.muted).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 5)
-                HStack(spacing: 4) {
-                    entry.mark?.image(size: 12)
-                    Text(subtitle).font(.footnote).foregroundStyle(MeterColors.muted).lineLimit(1)
-                }
-            }
-            HStack {
-                amount(entry, metric: .tokens)
-                Spacer(minLength: 6)
                 amount(entry, metric: .cost)
             }
-            .padding(.top, 2)
         }
     }
 
     private func name(_ entry: RankEntry) -> some View {
         Text(entry.name).font(.subheadline.weight(.semibold))
             .foregroundStyle(selection == entry.id ? MeterColors.token : MeterColors.title)
-            .lineLimit(1)
+            .lineLimit(1).truncationMode(.middle)
     }
 
     private func amount(_ entry: RankEntry, metric: UsageMetric) -> some View {
-        let value = metric.display(entry.totals, singleDay: singleDay)
+        let value = metric.display(entry.totals, singleDay: singleDay, includesUnit: false)
         return Text(value)
             .font(.system(.footnote, design: .monospaced, weight: .medium))
             .foregroundStyle(metric.ink).lineLimit(1).minimumScaleFactor(0.8)
@@ -240,21 +268,21 @@ struct UsageReadingContent<Content: View>: View {
                         content(cached.report, cached.readAt, stale)
                     }
                     if partial {
-                        MeterMeta(cached.report.hasUsageReadings ? "部分历史只有 5 分钟或按日汇总" : "该时段暂无可确认的用量", icon: "clock")
+                        MeterMeta(cached.report.hasUsageReadings ? tr("部分历史只有 5 分钟或按日汇总") : tr("该时段暂无可确认的用量"), icon: "clock")
                     }
                 }
                 if let failure, failure.request == key {
-                    MeterNotice(title: "暂时无法读取这个时间范围",
-                                message: failure.needsUpdate ? "更新来源设备的 TokenMeter 后即可查询自选时间。" : "请检查来源设备是否在线。",
+                    MeterNotice(title: tr("暂时无法读取这个时间范围"),
+                                message: failure.needsUpdate ? tr("更新来源设备的 TokenMeter 后即可查询自选时间。") : tr("请检查来源设备是否在线。"),
                                 tone: .warning) {
-                        Button("重试", systemImage: "arrow.clockwise") { Task { await load(key, force: true) } }
+                        Button(tr("重试"), systemImage: "arrow.clockwise") { Task { await load(key, force: true) } }
                             .modifier(MeterAction(.secondary))
                     }
                 } else if model.deviceReading(source: key.source, device: device, range: range) == nil {
                     if key.offline {
-                        MeterNotice("暂无该日期范围的缓存", "来源上线后可重新读取。", tone: .warning, icon: "clock")
+                        MeterNotice(tr("暂无该日期范围的缓存"), tr("来源上线后可重新读取。"), tone: .warning, icon: "clock")
                     } else {
-                        MeterSkeleton(shape: .summary, label: "正在读取\(range.title)")
+                        MeterSkeleton(shape: .summary, label: tr("正在读取\(String(describing: range.title))"))
                         if showTrendPlaceholder { MeterSkeleton(shape: .chart(104)) }
                         MeterSkeleton(shape: .rows(4))
                     }
@@ -318,7 +346,7 @@ struct DevicesPage: View {
                 MeterSkeleton(shape: .summary)
                 MeterSkeleton(shape: .rows(4))
             } else if model.sources.isEmpty && model.isLoaded && model.issue == nil {
-                ConnectPrompt(title: "连接后查看设备用量", add: addDevice)
+                ConnectPrompt(title: tr("连接后查看设备用量"), add: addDevice)
             } else if !model.sources.isEmpty {
                 connections
             }
@@ -327,21 +355,52 @@ struct DevicesPage: View {
     }
 
     private func usage(_ snapshot: UsageSnapshot, range: UsageRange) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            MeterSection(title: "设备用量") {
-                UsagePeriodMenu(period: $period, day: snapshot.day).accessibilityIdentifier("devices-period")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                UsagePeriodMenu(period: $period, day: snapshot.day, identifier: "devices-period")
+                Spacer(minLength: 4)
+                MeterChoice(title: tr("设备排序"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : tr("费用") }, compact: true, styled: true)
             }
             UsageReadingContent(model: model, snapshot: snapshot, range: range) { report, _, stale in
-                VStack(alignment: .leading, spacing: 10) {
-                    MeterMeta("\(range.title) · \(report.devices.count) 台设备")
-                    UsageMetrics(UsageTotals(report), stacked: layout.stackMetrics, singleDay: range.isSingleDay)
-                    if stale { MeterMeta("缓存读数", icon: "clock") }
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text(period == .today ? mobileText("今日设备合计", "Device Totals Today") : range.title)
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                        Spacer(minLength: 3)
+                        let count = report.devices.filter { $0.tokens > 0 || $0.unknownTokens > 0 }.count
+                        Text(mobileText("\(count) 台活跃设备", "\(count) active devices"))
+                            .font(.system(size: 10)).foregroundStyle(MeterColors.muted)
+                    }
+                    if layout.stackMetrics {
+                        UsageMetrics(UsageTotals(report), stacked: true, singleDay: range.isSingleDay)
+                    } else {
+                        HStack(spacing: 5) {
+                            MeterFigure(value: UsageMetric.tokens.display(UsageTotals(report), singleDay: range.isSingleDay, includesUnit: false), ink: MeterColors.token, size: 26)
+                            Spacer(minLength: 4)
+                            MeterFigure(value: UsageMetric.cost.display(UsageTotals(report)), ink: MeterColors.cost, size: 16)
+                            MeterAPIBadge()
+                        }
+                    }
+                    if report.unknownCost > 0 { MeterBadge(title: UsageText.unpriced(report.unknownCost), tone: .warning) }
+                    if stale { MeterMeta(tr("缓存读数"), icon: "clock") }
                 }
-                .modifier(MeterCard(hero: true))
-                MeterSection(title: "设备排行") {
-                    MeterChoice(title: "设备排序", choices: UsageMetric.allCases, selection: $metric, label: \.label, compact: true)
+                .modifier(MeterCard(padding: 14))
+                Text(mobileText("设备用量排行", "Device Usage Ranking"))
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                let rows = report.devices.map { device -> RankEntry in
+                    let entry = RankEntry(device)
+                    let usage = model.deviceReading(source: snapshot.sourceID, device: device.id, range: range)?.report
+                    let hit = (usage ?? (report.devices.count == 1 ? report : nil)).flatMap { UsageText.cacheHit($0.agents) }
+                    let online = !stale && snapshot.offlineSince == nil && snapshot.receivedAt.timeIntervalSince(device.observedAt) < 5 * 60
+                    let timestamp = device.observed > 0
+                        ? device.observedAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(MobileStrings.locale)) : nil
+                    let os = device.os == "darwin" ? "macOS" : device.os
+                    let status = [os.isEmpty ? nil : os, online ? mobileText("在线", "Online") : timestamp].compactMap { $0 }.joined(separator: " · ")
+                    return RankEntry(id: entry.id, name: entry.name, symbol: entry.symbol, totals: entry.totals,
+                                     cacheHit: hit, deviceStatus: status.isEmpty ? nil : status, isCurrentDevice: online)
                 }
-                UsageRanking(entries: report.devices.map(RankEntry.init), metric: metric,
+                UsageRanking(entries: rows, metric: metric,
                              singleDay: range.isSingleDay, open: openDevice)
             }
         }
@@ -360,20 +419,24 @@ struct SourceConnections: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MeterSection(title: "我的连接") {
-                Button("添加设备", systemImage: "plus", action: add).modifier(MeterAction(.link))
+            Text(tr("我的连接")).font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                .accessibilityAddTraits(.isHeader)
+            if model.sources.isEmpty {
+                Button(tr("添加设备"), systemImage: "plus", action: add).modifier(MeterAction(.link))
             }
             VStack(alignment: .leading, spacing: 0) {
-                if model.sources.isEmpty { MeterMeta("暂无连接").padding(14) }
+                if model.sources.isEmpty { MeterMeta(tr("暂无连接")).padding(14) }
                 ForEach(model.sources) { source in
                     if source.id != model.sources.first?.id { MeterDivider().padding(.horizontal, 14) }
                     Button { open(source.id) } label: { row(source) }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("source-connection-" + source.id)
                         .accessibilityAddTraits(selection == source.id ? .isSelected : [])
                 }
             }
             .modifier(MeterCard(padding: 0))
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("source-connections")
     }
 
@@ -384,17 +447,31 @@ struct SourceConnections: View {
         let current = model.snapshot?.sourceID == source.id
         let offline = status.checkedAt != nil && used == nil
         let pending = model.pendingSourceID == source.id
-        return HStack(spacing: 9) {
-            MeterIcon(symbol: "laptopcomputer")
-            VStack(alignment: .leading, spacing: 3) {
-                Text(source.name).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.title)
-                    .fixedSize(horizontal: false, vertical: true)
-                MeterMeta([used?.title, "\(plan.paths.count) 条路径"].compactMap { $0 }.joined(separator: " · "))
-                MeterBadge(title: pending ? "正在切换" : offline ? "离线" : current ? "当前来源" : "备用",
-                           tone: offline ? .warning : current ? .success : .neutral)
+        let latency = used.flatMap { status.checks[$0.id]?.milliseconds }
+        let available = status.checks.values.filter { $0.status == .available }.count
+        let count = status.checkedAt == nil ? plan.paths.count : available
+        let routeCount = mobileText("\(count) 条可用路径", "\(count) available routes")
+        let currentSnapshot = current ? model.snapshot : nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "link").font(.system(size: 15)).foregroundStyle(MeterColors.token).accessibilityHidden(true)
+                Text(source.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(MeterColors.title)
+                    .lineLimit(1)
+                Spacer(minLength: 5)
+                MeterBadge(title: pending ? tr("正在切换") : offline ? tr("离线") : used != nil ? mobileText("已连接", "Connected") : tr("备用"),
+                           tone: offline ? .warning : used != nil ? .success : .neutral, radius: 10, dot: true)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(MeterColors.muted).accessibilityHidden(true)
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(MeterColors.muted).accessibilityHidden(true)
+            MeterDivider()
+            HStack(spacing: 5) {
+                Text([used?.title, latency.map { "\($0)ms" }, routeCount].compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(MeterColors.secondary)
+                Spacer(minLength: 2)
+                if let currentSnapshot {
+                    Text(currentSnapshot.receivedAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(MobileStrings.locale)))
+                        .foregroundStyle(MeterColors.muted)
+                }
+            }.font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.7)
         }
         .padding(13)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

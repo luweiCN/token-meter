@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { isAppLanguage, type AppLanguage } from '../shared/appLanguage.js';
 
 export const MENUBAR_STYLE_IDS = [
   'rings', 'vbars', 'hbar', 'digits', 'dots', 'caps', 'ticks', 'ring1',
@@ -32,6 +33,7 @@ export interface ProviderConfigOverride {
   menuRank?: number;
   showInMenuBar?: boolean;
   showInCharts?: boolean;
+  showPlanInPopover: boolean | null;
   menubarGlyphWindow?: MenubarWindowChoice;
   menubarNumberWindow?: MenubarWindowChoice;
   /// 多选窗口标签（新交互；优先于 menubarGlyphWindow）。
@@ -51,6 +53,7 @@ export interface SettingsSnapshot {
   menubarAppearance: MenubarAppearance;
   /// 金额显示币种（美元存储，人民币只在显示层换算）。
   displayCurrency: DisplayCurrency;
+  appLanguage: AppLanguage;
 }
 
 export interface SettingsPatch {
@@ -74,8 +77,10 @@ export interface SettingsPatch {
   menubarShowPeakSection?: boolean;
   menubarPeakBadgeStyle?: PeakBadgeStyle;
   displayCurrency?: DisplayCurrency;
+  appLanguage?: AppLanguage;
   /// providerId → 菜单栏显示（写 show_in_menu_bar；独立于 enabled 的数据启停）。
   providerMenubarVisible?: Record<string, boolean>;
+  providerShowPlanInPopover?: Record<string, boolean | null>;
   providerGlyphWindow?: Record<string, MenubarWindowChoice>;
   providerNumberWindow?: Record<string, MenubarWindowChoice>;
   /// 多选窗口标签（如 ['5h', '30d']）：写 menubar_glyph_windows 列，优先于单选框。
@@ -121,6 +126,7 @@ interface ProviderOverrideRow {
   menu_rank: number | null;
   show_in_menu_bar: 0 | 1 | null;
   show_in_charts: 0 | 1 | null;
+  show_plan_in_popover: 0 | 1 | null;
   menubar_glyph_window: string | null;
   menubar_number_window: string | null;
   menubar_glyph_windows: string | null;
@@ -129,7 +135,7 @@ interface ProviderOverrideRow {
 
 export class SettingsRepository {
   constructor(private readonly db: Database.Database) {
-    this.ensureMenubarColumns();
+    this.db.transaction(() => this.ensureMenubarColumns()).immediate();
   }
 
   /// 配置表新增列的幂等迁移（与 Swift TokenMeterDatabaseMigrator.ensureConfigColumns 同款）：
@@ -153,11 +159,19 @@ export class SettingsRepository {
     if (!cols.includes('menubar_number_windows')) {
       this.db.exec('ALTER TABLE provider_config_overrides ADD COLUMN menubar_number_windows TEXT');
     }
+    if (!cols.includes('show_plan_in_popover')) {
+      this.db.exec('ALTER TABLE provider_config_overrides ADD COLUMN show_plan_in_popover INTEGER CHECK (show_plan_in_popover IN (0,1))');
+    }
   }
 
   get(): SettingsSnapshot {
     const versionRow = this.db.prepare('SELECT coalesce(max(version), 0) AS version FROM settings').get() as VersionRow;
+    const columns = this.db.prepare('PRAGMA table_info(app_settings)').all() as { name: string }[];
+    const language = columns.some(({ name }) => name === 'app_language')
+      ? (this.db.prepare('SELECT app_language FROM app_settings WHERE id = 1').get() as { app_language: unknown } | undefined)?.app_language
+      : undefined;
     return {
+      appLanguage: isAppLanguage(language) ? language : 'system',
       version: versionRow.version,
       menuBarPrimaryProviderId: this.settingString('menuBar.primaryProviderId'),
       autoRefreshSeconds: this.settingInt('scan.autoRefreshSeconds') ?? 300,
@@ -216,6 +230,17 @@ export class SettingsRepository {
       }
 
       const nextVersion = expectedVersion + 1;
+      if (validatedPatch.appLanguage !== undefined) {
+        const column = "app_language TEXT NOT NULL DEFAULT 'system' CHECK (app_language IN ('system', 'zh-CN', 'en'))";
+        this.db.exec(`CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY CHECK (id = 1), ${column})`);
+        const columns = this.db.prepare('PRAGMA table_info(app_settings)').all() as { name: string }[];
+        if (!columns.some(({ name }) => name === 'app_language')) {
+          this.db.exec(`ALTER TABLE app_settings ADD COLUMN ${column}`);
+        }
+        this.db.prepare(`INSERT INTO app_settings (id, app_language) VALUES (1, ?)
+          ON CONFLICT(id) DO UPDATE SET app_language = excluded.app_language`).run(validatedPatch.appLanguage);
+        this.setSetting('appSettings.revision', 'null', 'json', nextVersion);
+      }
       if (validatedPatch.menuBarPrimaryProviderId !== undefined) {
         this.setSetting('menuBar.primaryProviderId', JSON.stringify(validatedPatch.menuBarPrimaryProviderId), 'string', nextVersion);
       }
@@ -292,6 +317,16 @@ export class SettingsRepository {
           upsert.run(providerId, visible ? 1 : 0);
         }
       }
+      if (validatedPatch.providerShowPlanInPopover !== undefined) {
+        const upsert = this.db.prepare(
+          `INSERT INTO provider_config_overrides (provider_id, show_plan_in_popover, updated_at)
+           VALUES (?, ?, datetime('now'))
+           ON CONFLICT(provider_id) DO UPDATE SET show_plan_in_popover = excluded.show_plan_in_popover, updated_at = excluded.updated_at`
+        );
+        for (const [providerId, show] of Object.entries(validatedPatch.providerShowPlanInPopover)) {
+          upsert.run(providerId, show === null ? null : Number(show));
+        }
+      }
       if (validatedPatch.providerGlyphWindow !== undefined) {
         const upsert = this.db.prepare(
           `INSERT INTO provider_config_overrides (provider_id, menubar_glyph_window, updated_at)
@@ -336,6 +371,7 @@ export class SettingsRepository {
         validatedPatch.providerDisplayNames !== undefined ||
         validatedPatch.providerEnabled !== undefined ||
         validatedPatch.providerMenubarVisible !== undefined ||
+        validatedPatch.providerShowPlanInPopover !== undefined ||
         validatedPatch.providerGlyphWindow !== undefined ||
         validatedPatch.providerNumberWindow !== undefined ||
         validatedPatch.providerGlyphWindows !== undefined ||
@@ -389,7 +425,7 @@ export class SettingsRepository {
   private providerOverrides(): ProviderConfigOverride[] {
     const rows = this.db
       .prepare(
-        `SELECT provider_id, enabled, display_name, menu_rank, show_in_menu_bar, show_in_charts,
+        `SELECT provider_id, enabled, display_name, menu_rank, show_in_menu_bar, show_in_charts, show_plan_in_popover,
                 menubar_glyph_window, menubar_number_window, menubar_glyph_windows, menubar_number_windows
          FROM provider_config_overrides
          ORDER BY menu_rank ASC, provider_id ASC`
@@ -416,6 +452,7 @@ export class SettingsRepository {
 
     return rows.map((row) => ({
       providerId: row.provider_id,
+      showPlanInPopover: row.show_plan_in_popover === null ? null : row.show_plan_in_popover === 1,
       ...(row.enabled === null ? {} : { enabled: row.enabled === 1 }),
       ...(row.display_name === null ? {} : { displayName: row.display_name }),
       ...(row.menu_rank === null ? {} : { menuRank: row.menu_rank }),
@@ -572,6 +609,10 @@ function validateSettingsPatch(patch: unknown): SettingsPatch {
     }
     validated.menubarPeakBadgeStyle = candidate.menubarPeakBadgeStyle as PeakBadgeStyle;
   }
+  if ('appLanguage' in candidate) {
+    if (!isAppLanguage(candidate.appLanguage)) throw new Error('Invalid app language');
+    validated.appLanguage = candidate.appLanguage;
+  }
   if ('displayCurrency' in candidate) {
     if (
       typeof candidate.displayCurrency !== 'string' ||
@@ -592,6 +633,18 @@ function validateSettingsPatch(patch: unknown): SettingsPatch {
       }
     }
     validated.providerMenubarVisible = entries as Record<string, boolean>;
+  }
+  if ('providerShowPlanInPopover' in candidate) {
+    const entries = candidate.providerShowPlanInPopover;
+    if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
+      throw new Error('providerShowPlanInPopover must be an object');
+    }
+    for (const [providerId, show] of Object.entries(entries)) {
+      if (show !== null && typeof show !== 'boolean') {
+        throw new Error(`providerShowPlanInPopover has invalid flag for provider: ${providerId}`);
+      }
+    }
+    validated.providerShowPlanInPopover = entries as Record<string, boolean | null>;
   }
   for (const key of ['providerGlyphWindow', 'providerNumberWindow'] as const) {
     if (key in candidate) {
@@ -655,7 +708,9 @@ function hasPatchChanges(patch: SettingsPatch) {
     patch.menubarShowPeakSection !== undefined ||
     patch.menubarPeakBadgeStyle !== undefined ||
     patch.displayCurrency !== undefined ||
+    patch.appLanguage !== undefined ||
     patch.providerMenubarVisible !== undefined ||
+    patch.providerShowPlanInPopover !== undefined ||
     patch.providerGlyphWindow !== undefined ||
     patch.providerNumberWindow !== undefined ||
     patch.providerGlyphWindows !== undefined ||

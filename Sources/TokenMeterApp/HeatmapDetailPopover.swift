@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TokenMeterCore
 
 /// 热力图悬浮详情用的独立浮窗窗口（AppKit 无边框透明窗口 + SwiftUI 内容）。
 ///
@@ -12,14 +13,17 @@ final class HeatmapDetailPopover {
 
     private var window: NSWindow?
     private var hosting: NSHostingView<AnyView>?
+    private var anchor: NSPoint?
 
     private init() {}
 
     func show<Content: View>(
         below screenPoint: NSPoint,
+        strings: MenuBarStrings,
         @ViewBuilder content: () -> Content
     ) {
-        let root = AnyView(content())
+        anchor = screenPoint
+        let root = AnyView(content().environment(\.menuBarStrings, strings).environment(\.locale, strings.locale))
         if let hosting, let window {
             hosting.rootView = root
             window.contentView = hosting
@@ -47,7 +51,13 @@ final class HeatmapDetailPopover {
         window.orderFront(nil)
     }
 
+    func update<Content: View>(strings: MenuBarStrings, @ViewBuilder content: () -> Content) {
+        guard window?.isVisible == true, let anchor else { return }
+        show(below: anchor, strings: strings, content: content)
+    }
+
     func hide() {
+        anchor = nil
         window?.orderOut(nil)
     }
 
@@ -73,5 +83,151 @@ final class HeatmapDetailPopover {
         }
 
         window.setFrame(NSRect(origin: origin, size: size), display: true)
+    }
+}
+
+struct HeatmapDayDetail: View {
+    let dateLabel: String
+    let activity: DayActivity?
+    let models: [DailyModelSummary.Row]
+    let devices: [DayDeviceUsage]
+    let displayCurrency: DisplayCurrency
+    let usdToCny: Double
+
+    @Environment(\.menuBarStrings) private var strings
+    @Environment(\.mbTheme) private var theme
+
+    private static let width: CGFloat = 300
+
+    var body: some View {
+        let usage = activity.map(DailyUsage.init(activity:)) ?? .zero
+
+        VStack(spacing: 0) {
+            arrow
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text(dateLabel)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.fg)
+
+                    Spacer(minLength: 0)
+                    cacheChip(usage.cacheUsage)
+                }
+
+                HStack(alignment: .top, spacing: 8) {
+                    stat("Token", usage.tokenAmount.dailyText, color: theme.accentText)
+                    stat(strings("API 等值", "API eq."), estimatedCost(usage), color: theme.cost)
+                    if activity?.includesAllSessionCounts != false {
+                        stat(strings(.sessions), "\(activity?.sessions ?? 0)", color: theme.fg)
+                    }
+                    stat(strings("事件", "Events"), "\(activity?.events ?? 0)", color: theme.fg)
+                }
+
+                Rectangle().fill(theme.border).frame(height: 1)
+
+                if models.isEmpty {
+                    Text(strings("当天无模型明细", "No model details for this day"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.muted)
+                        .padding(.vertical, 4)
+                } else {
+                    usageTable(strings(.models), rows: models, name: \.id, usage: \.usage)
+                }
+
+                if !devices.isEmpty {
+                    Rectangle().fill(theme.border).frame(height: 1)
+                    let table = usageTable(strings(.devices), rows: devices, name: \.name, usage: \.usage)
+                    if devices.count > 6 {
+                        ScrollView { table }
+                            .frame(height: 140)
+                    } else {
+                        table
+                    }
+                }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 8).fill(theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border, lineWidth: 1))
+        }
+        .frame(width: Self.width, alignment: .leading)
+    }
+
+    private func cacheChip(_ cache: PromptCacheUsage) -> some View {
+        Text(strings(.cacheHit) + " " + cache.percentText(strings: strings))
+            .font(.system(size: 10, weight: .semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundStyle(cache.hitRate == nil ? theme.fg2 : theme.okText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(cache.hitRate == nil ? theme.surface2 : theme.tintOk, in: Capsule())
+            .accessibilityLabel(cache.detail(strings: strings))
+    }
+
+    private func usageTable<Row: Identifiable>(
+        _ title: String, rows: [Row], name: KeyPath<Row, String>, usage: KeyPath<Row, DailyUsage>
+    ) -> some View {
+        Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 4) {
+            GridRow {
+                Text(title).frame(maxWidth: .infinity, alignment: .leading)
+                Text("Token")
+                Text(strings("API 等值", "API eq."))
+                Text(strings("命中率", "Hit rate"))
+            }
+            .font(.system(size: 9.5))
+            .foregroundStyle(theme.fg2)
+
+            ForEach(rows) { row in
+                let usage = row[keyPath: usage]
+                let cache = usage.cacheUsage
+                GridRow {
+                    Text(verbatim: row[keyPath: name])
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(verbatim: usage.tokenAmount.dailyText)
+                        .foregroundStyle(theme.accentText)
+                    Text(verbatim: estimatedCost(usage))
+                        .foregroundStyle(theme.cost)
+                    Text(verbatim: cache.percentText(strings: strings))
+                        .foregroundStyle(cache.hitRate == nil ? theme.fg2 : theme.okText)
+                        .accessibilityLabel(cache.detail(strings: strings))
+                }
+                .font(.system(size: 10.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(theme.fg2)
+            }
+        }
+    }
+
+    private func estimatedCost(_ usage: DailyUsage) -> String {
+        usage.estimatedCost(currency: displayCurrency, usdToCny: usdToCny, strings: strings)
+    }
+
+    private var arrow: some View {
+        let center = Self.width / 2
+        let path = Path { path in
+            path.move(to: CGPoint(x: center - 6, y: 6))
+            path.addLine(to: CGPoint(x: center, y: 0))
+            path.addLine(to: CGPoint(x: center + 6, y: 6))
+        }
+        return path.fill(theme.surface)
+            .overlay(path.stroke(theme.border, lineWidth: 1))
+            .frame(height: 6)
+    }
+
+    private func stat(_ label: String, _ value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(theme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

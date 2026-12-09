@@ -152,10 +152,21 @@ export class IndexStatusRepository {
       )
       .all() as FailedFileSummary[];
 
+    const hasLiveSessions = this.db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'live_sessions'"
+    ).get();
+    const liveReports = hasLiveSessions ? this.db.prepare(
+      `SELECT agent_kind AS agent, max(last_seen_at) AS lastSeenAt
+         FROM live_sessions
+        WHERE agent_kind IN ('claudeCode', 'codex')
+        GROUP BY agent_kind`
+    ).all() as { agent: 'claudeCode' | 'codex'; lastSeenAt: string }[] : undefined;
+
     return {
       roots: roots.map(({ rootPath, ...root }) => ({ ...root, rootPathLabel: redactedRootPath(rootPath), enabled: root.enabled === 1 })),
       runs,
-      failedFiles
+      failedFiles,
+      liveReports
     };
   }
 

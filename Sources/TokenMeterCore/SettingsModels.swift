@@ -20,6 +20,8 @@ public struct ProviderConfigOverride: Codable, Equatable {
     /// 独立列存储（menubar_glyph_windows），避免旧列 CHECK 约束限制。
     public let menuBarGlyphWindows: [String]?
     public let menuBarNumberWindows: [String]?
+    /// nil follows the default and shows estimates in the popover.
+    public let showPlanInPopover: Bool?
 
     public init(
         providerId: String,
@@ -31,7 +33,8 @@ public struct ProviderConfigOverride: Codable, Equatable {
         menuBarGlyphWindow: MenuBarWindowChoice? = nil,
         menuBarNumberWindow: MenuBarWindowChoice? = nil,
         menuBarGlyphWindows: [String]? = nil,
-        menuBarNumberWindows: [String]? = nil
+        menuBarNumberWindows: [String]? = nil,
+        showPlanInPopover: Bool? = nil
     ) {
         self.providerId = providerId
         self.enabled = enabled
@@ -43,6 +46,7 @@ public struct ProviderConfigOverride: Codable, Equatable {
         self.menuBarNumberWindow = menuBarNumberWindow
         self.menuBarGlyphWindows = menuBarGlyphWindows
         self.menuBarNumberWindows = menuBarNumberWindows
+        self.showPlanInPopover = showPlanInPopover
     }
 }
 
@@ -179,6 +183,12 @@ public struct MenuBarAppearanceSettings: Codable, Equatable {
     }
 }
 
+public enum AppLanguage: String, Codable, Equatable, CaseIterable {
+    case system
+    case zhCN = "zh-CN"
+    case en
+}
+
 public struct SettingsSnapshot: Codable, Equatable {
     public let version: Int
     public let menuBarPrimaryProviderId: String?
@@ -192,6 +202,7 @@ public struct SettingsSnapshot: Codable, Equatable {
     /// 金额显示币种。Electron 设置页写入，Swift 只读；默认人民币（用户裁定）。
     public let displayCurrency: DisplayCurrency
     public let codexResetAutoRedeemEnabled: Bool
+    public let appLanguage: AppLanguage
 
     public init(
         version: Int,
@@ -202,7 +213,8 @@ public struct SettingsSnapshot: Codable, Equatable {
         quotaUsedThresholdPercent: Int = 0,
         menuBarAppearance: MenuBarAppearanceSettings = .default,
         displayCurrency: DisplayCurrency = .cny,
-        codexResetAutoRedeemEnabled: Bool = false
+        codexResetAutoRedeemEnabled: Bool = false,
+        appLanguage: AppLanguage = .system
     ) {
         self.version = version
         self.menuBarPrimaryProviderId = menuBarPrimaryProviderId
@@ -213,6 +225,7 @@ public struct SettingsSnapshot: Codable, Equatable {
         self.menuBarAppearance = menuBarAppearance
         self.displayCurrency = displayCurrency
         self.codexResetAutoRedeemEnabled = codexResetAutoRedeemEnabled
+        self.appLanguage = appLanguage
     }
 
     // 旧数据没有 displayCurrency：解码补默认人民币，不炸老快照/测试载荷。
@@ -226,6 +239,7 @@ public struct SettingsSnapshot: Codable, Equatable {
         case menuBarAppearance
         case displayCurrency
         case codexResetAutoRedeemEnabled
+        case appLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -239,6 +253,7 @@ public struct SettingsSnapshot: Codable, Equatable {
         menuBarAppearance = try container.decodeIfPresent(MenuBarAppearanceSettings.self, forKey: .menuBarAppearance) ?? .default
         displayCurrency = try container.decodeIfPresent(DisplayCurrency.self, forKey: .displayCurrency) ?? .cny
         codexResetAutoRedeemEnabled = try container.decodeIfPresent(Bool.self, forKey: .codexResetAutoRedeemEnabled) ?? false
+        appLanguage = try container.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? .system
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -252,6 +267,7 @@ public struct SettingsSnapshot: Codable, Equatable {
         try container.encode(menuBarAppearance, forKey: .menuBarAppearance)
         try container.encode(displayCurrency, forKey: .displayCurrency)
         try container.encode(codexResetAutoRedeemEnabled, forKey: .codexResetAutoRedeemEnabled)
+        try container.encode(appLanguage, forKey: .appLanguage)
     }
 }
 
@@ -259,19 +275,22 @@ public struct SettingsPatch: Codable, Equatable {
     public let menuBarPrimaryProviderId: String?
     public let autoRefreshSeconds: Int?
     public let enabledAgentKinds: [String]?
+    public let appLanguage: AppLanguage?
 
     public init(
         menuBarPrimaryProviderId: String? = nil,
         autoRefreshSeconds: Int? = nil,
-        enabledAgentKinds: [String]? = nil
+        enabledAgentKinds: [String]? = nil,
+        appLanguage: AppLanguage? = nil
     ) {
         self.menuBarPrimaryProviderId = menuBarPrimaryProviderId
         self.autoRefreshSeconds = autoRefreshSeconds
         self.enabledAgentKinds = enabledAgentKinds
+        self.appLanguage = appLanguage
     }
 
     var hasChanges: Bool {
-        menuBarPrimaryProviderId != nil || autoRefreshSeconds != nil || enabledAgentKinds != nil
+        menuBarPrimaryProviderId != nil || autoRefreshSeconds != nil || enabledAgentKinds != nil || appLanguage != nil
     }
 }
 

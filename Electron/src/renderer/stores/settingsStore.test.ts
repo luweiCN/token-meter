@@ -41,6 +41,7 @@ const codexSnapshot: SettingsSnapshot = {
   autoRefreshSeconds: 300,
   quotaUsedThresholdPercent: 0,
   codexResetAutoRedeemEnabled: false,
+  appLanguage: 'zh-CN',
   displayCurrency: 'cny',
   exchangeRateUsdToCny: 6.76,
   menubarAppearance: {
@@ -62,7 +63,8 @@ const codexSnapshot: SettingsSnapshot = {
       enabled: true,
       menuRank: 1,
       showInMenuBar: true,
-      showInCharts: true
+      showInCharts: true,
+      showPlanInPopover: null
     },
     {
       providerId: 'claude-code',
@@ -70,7 +72,8 @@ const codexSnapshot: SettingsSnapshot = {
       enabled: true,
       menuRank: 2,
       showInMenuBar: true,
-      showInCharts: true
+      showInCharts: true,
+      showPlanInPopover: null
     }
   ]
 };

@@ -1,5 +1,14 @@
+import type { UsageFilter } from '../shared/usageFilter.js';
+import type { AppLanguage } from '../shared/appLanguage.js';
+import type { SessionAction } from '../shared/liveSession.js';
+export type { AppLanguage } from '../shared/appLanguage.js';
 import type { PairingAPI } from '../shared/pairing.js';
 import type { DayModelRow, DayProjectRow, OverviewPayload, SubagentRow } from '../main/overviewRepository.js';
+import type { ProviderConfigOverride } from '../main/settingsRepository.js';
+export type { ProviderConfigOverride } from '../main/settingsRepository.js';
+
+import type { ProjectCard, ProjectDetail } from '../main/projectsRepository.js';
+export type { ProjectCard, ProjectDetail } from '../main/projectsRepository.js';
 
 export type { OverviewPayload, OverviewReady, OverviewEmpty } from '../main/overviewRepository.js';
 export type {
@@ -24,19 +33,6 @@ export interface ScanProgress {
   bytesTotal: number;
   bytesDone: number;
   currentRoot: string;
-}
-
-export interface ProviderConfigOverride {
-  providerId: string;
-  enabled?: boolean;
-  displayName?: string;
-  menuRank?: number;
-  showInMenuBar?: boolean;
-  showInCharts?: boolean;
-  menubarGlyphWindow?: MenubarWindowChoice;
-  menubarNumberWindow?: MenubarWindowChoice;
-  menubarGlyphWindows?: string[];
-  menubarNumberWindows?: string[];
 }
 
 /// 菜单栏样式族（与主进程 settingsRepository / Swift MenuBarStyleId 同名单；
@@ -76,6 +72,7 @@ export interface SettingsSnapshot {
   codexResetAutoRedeemStatus?: string;
   menubarAppearance: MenubarAppearance;
   /// 金额显示币种（美元存储，人民币只在显示层换算）。
+  appLanguage: AppLanguage;
   displayCurrency: 'usd' | 'cny';
   /// 主进程注入的 USD→CNY 显示汇率（Swift 日更缓存；不可用时为兜底值）。
   exchangeRateUsdToCny: number;
@@ -101,9 +98,11 @@ export interface SettingsPatch {
   menubarShowPeakBadge?: boolean;
   menubarShowPeakSection?: boolean;
   menubarPeakBadgeStyle?: PeakBadgeStyle;
+  appLanguage?: AppLanguage;
   displayCurrency?: 'usd' | 'cny';
   /// providerId → 菜单栏显示（show_in_menu_bar；独立于 enabled 的数据启停）。
   providerMenubarVisible?: Record<string, boolean>;
+  providerShowPlanInPopover?: Record<string, boolean | null>;
   providerGlyphWindow?: Record<string, MenubarWindowChoice>;
   providerNumberWindow?: Record<string, MenubarWindowChoice>;
   providerGlyphWindows?: Record<string, string[]>;
@@ -137,7 +136,7 @@ export interface AgentBinaryStatus {
 export interface SessionStateEvent {
   sourceKind: string;
   sessionKey: string;
-  event: 'start' | 'heartbeat' | 'blocked' | 'stop';
+  event: SessionAction;
 }
 
 export interface SettingsApplyRequest {
@@ -180,27 +179,17 @@ export interface DashboardOverview {
 }
 
 
-export interface SessionsFilter {
+export interface SessionsFilter extends UsageFilter {
   limit?: number;
   offset?: number;
-  providerId?: string;
-  /// 多选项目筛选；空数组或缺省 = 不筛选。
   projectIds?: number[];
-  /// 本地日范围（闭区间）：范围内有活动的会话。
-  dateFrom?: string;
-  dateTo?: string;
-  /// 标题 / 主模型子串搜索。
-  search?: string;
   sortBy?: 'tokens' | 'cost' | 'start';
   sortDir?: 'asc' | 'desc';
 }
 
 /// 模型维度筛选(与主进程 modelsRepository.ModelsFilter 同形)。
 /// 时间点是毫秒精度的闭区间——「额度刷新时刻 → 周期结束」的统计场景。
-export interface ModelsFilter {
-  fromEpochMs?: number;
-  toEpochMs?: number;
-  search?: string;
+export interface ModelsFilter extends UsageFilter {
   sortBy?: 'tokens' | 'cost' | 'events' | 'lastUsed';
   sortDir?: 'asc' | 'desc';
 }
@@ -223,6 +212,8 @@ export interface ModelUsageItem {
   }>;
   firstUsedEpochMs: number;
   lastUsedEpochMs: number;
+  cacheRead?: number;
+  cacheHit?: number;
 }
 
 export interface ModelsQueryResult {
@@ -248,6 +239,8 @@ export interface WindowDeviceModel {
   deviceName: string;
   tokens: number;
   costMicros: number;
+  cacheHit?: number;
+  costUnknownEvents?: number;
   daily?: boolean;
   provider?: string;
 }
@@ -266,6 +259,21 @@ export interface WindowDevice {
   account?: string;
 }
 
+export interface WindowModelUsage {
+  model: string;
+  tokens: number;
+  costMicros: number;
+  unknownCost?: number;
+  cacheHitRate?: number;
+}
+
+export interface WindowUsage {
+  from: string;
+  through: string;
+  partial?: boolean;
+  models: WindowModelUsage[];
+}
+
 export interface MeterSample {
   from: number;
   to: number;
@@ -273,6 +281,8 @@ export interface MeterSample {
   toAt?: string;
   costMicros?: number;
   tokens?: number;
+  cacheHitRate?: number;
+  models?: WindowModelUsage[];
   costExcluded?: boolean;
   tokenExcluded?: boolean;
   historical?: boolean;
@@ -382,6 +392,7 @@ export interface WindowView {
   resetAt?: string;
   valuation?: QuotaValuation;
   basis?: QuotaWindowBasis;
+  recordedUsage?: WindowUsage;
   plannerModels?: QuotaPlannerModel[];
   modelPlan?: TokenPlanResult;
   worthMedianMicros?: number;
@@ -463,6 +474,7 @@ export interface WindowReportFilter {
 /// 会话活跃趋势（会话页直方图，与主进程 SessionTrendResult 同形）：
 /// 事件日口径（与菜单栏「今日」一致），sessions = 当天活跃主会话数。
 export interface SessionTrendRow {
+  costUnknownEvents?: number;
   bucket: string;
   providerId: string;
   tokens: number;
@@ -510,44 +522,6 @@ export interface SessionProjectOption {
   id: number;
   displayName: string;
   sessionsCount: number;
-}
-
-/// 项目卡片（view-projects）。成本/token 从 daily_rollup 按项目聚合。
-export interface ProjectCard {
-  id: number;
-  displayName: string;
-  pathLabel: string;
-  sessionsCount: number;
-  costUsdMicros: number;
-  costUnknownEvents: number;
-  tokensTotal: number;
-  tokenUnreportedEvents: number;
-  /// 近 14 天每日花费（USD micros），日对齐补零。
-  spark: number[];
-  lastActiveDate: string | null;
-}
-
-export interface ProjectDetail {
-  id: number;
-  displayName: string;
-  pathLabel: string;
-  sessionsCount: number;
-  activeDays: number;
-  lastActiveDate: string | null;
-  costUsdMicros: number;
-  costUnknownEvents: number;
-  tokensTotal: number;
-  tokenUnreportedEvents: number;
-  dailyCost: Array<{ date: string; costUsdMicros: number }>;
-  models: Array<{ model: string; tokens: number; tokenUnreportedEvents: number; costUsdMicros: number }>;
-  agents: Array<{
-    providerId: string;
-    tokens: number;
-    tokenUnreportedEvents: number;
-    costUsdMicros: number;
-    creditsPicos: string;
-    creditEvents: number;
-  }>;
 }
 
 export interface ScanRootSummary {
@@ -600,6 +574,7 @@ export interface IndexStatusResult {
   runs: ScanRunSummary[];
   roots: ScanRootSummary[];
   failedFiles: FailedFileSummary[];
+  liveReports?: { agent: 'claudeCode' | 'codex'; lastSeenAt: string }[];
 }
 
 export interface DeviceQuotaWindow {
@@ -612,7 +587,11 @@ export interface DeviceQuotaWindow {
 }
 
 export interface DeviceReport {
-  devices: Array<{ id: string; name: string; local: boolean; os: string; tokens: number; unknownTokens: number; observed: number; partialSources?: number }>;
+  devices: Array<{
+    id: string; name: string; local: boolean; os: string; tokens: number; unknownTokens: number;
+    unknownCost?: number; costMicros?: number; observed: number; partialSources?: number;
+    input?: number; cacheRead?: number; cacheWrite?: number; events?: number;
+  }>;
   agents: Array<{ agent: string; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costMicros: number; unknownCost: number; unknownTokens: number; creditsPicos?: string }>;
   quotas: Array<{ provider: string; account: string; observedAt: string; balance?: string; balanceUnit?: string; windows?: DeviceQuotaWindow[] }>;
   tokens: number;
@@ -624,10 +603,11 @@ export interface DeviceReport {
 declare global {
   interface Window {
     tokenMeter: {
-      devices: { query(host: string, from: string): Promise<DeviceReport> };
+      devices: { query(host: string, from: string, to?: string): Promise<DeviceReport> };
       pairing: PairingAPI;
       settings: {
         takeOpenRequest(): Promise<boolean>;
+        onChanged?(callback: () => void): () => void;
         onOpenRequested(callback: () => void): () => void;
         get(): Promise<SettingsSnapshot>;
         update(patch: SettingsPatch, expectedVersion: number): Promise<SettingsApplyRequest>;
@@ -662,10 +642,11 @@ declare global {
         saveActiveTokenPlan(provider: string, plan: ActiveTokenPlan | null): Promise<boolean>;
       };
       projects: {
-        list(): Promise<ProjectCard[]>;
-        detail(projectId: number): Promise<ProjectDetail | null>;
+        list(filter?: UsageFilter): Promise<ProjectCard[]>;
+        detail(projectId: number, filter?: UsageFilter, members?: number[]): Promise<ProjectDetail | null>;
       };
       index: {
+        scanNow?(): Promise<void>;
         status(): Promise<IndexStatusResult>;
         isScanning(): Promise<boolean>;
         setRootEnabled(id: number, enabled: boolean): Promise<void>;

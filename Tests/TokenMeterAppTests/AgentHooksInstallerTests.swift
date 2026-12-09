@@ -39,7 +39,7 @@ final class AgentHooksInstallerTests: XCTestCase {
         let hooks = try claudeHooks()
         XCTAssertEqual(
             Set(hooks.keys),
-            ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PermissionRequest", "Notification", "SessionEnd"]
+            ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PermissionRequest", "Notification", "SessionEnd"]
         )
         let command = try XCTUnwrap(
             ((hooks["SessionStart"]?.first?["hooks"]) as? [[String: Any]])?.first?["command"] as? String
@@ -50,6 +50,9 @@ final class AgentHooksInstallerTests: XCTestCase {
             ((hooks["PermissionRequest"]?.first?["hooks"]) as? [[String: Any]])?.first?["command"] as? String
         )
         XCTAssertTrue(blockedCommand.contains("claudeCode blocked"))
+        try assertAction("idle", for: "Stop", agent: "claudeCode", in: hooks)
+        try assertAction("heartbeat", for: "PreToolUse", agent: "claudeCode", in: hooks)
+        try assertAction("stop", for: "SessionEnd", agent: "claudeCode", in: hooks)
     }
 
     func testSyncPreservesForeignEntriesAndIsIdempotent() throws {
@@ -118,6 +121,17 @@ final class AgentHooksInstallerTests: XCTestCase {
         let data = try Data(contentsOf: installer.codexHooksURL)
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let hooks = try XCTUnwrap(root["hooks"] as? [String: [[String: Any]]])
-        XCTAssertEqual(Set(hooks.keys), ["SessionStart", "UserPromptSubmit", "Stop", "PostToolUse", "PermissionRequest"])
+        XCTAssertEqual(Set(hooks.keys), ["SessionStart", "UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse", "PermissionRequest"])
+        try assertAction("idle", for: "Stop", agent: "codex", in: hooks)
+        try assertAction("heartbeat", for: "PreToolUse", agent: "codex", in: hooks)
+
+        installer.sync(enabledKinds: ["codex"])
+        XCTAssertEqual(try Data(contentsOf: installer.codexHooksURL), data)
+    }
+
+    private func assertAction(_ action: String, for event: String, agent: String, in hooks: [String: [[String: Any]]]) throws {
+        let commands = try XCTUnwrap(hooks[event]?.first?["hooks"] as? [[String: Any]])
+        let command = try XCTUnwrap(commands.first?["command"] as? String)
+        XCTAssertTrue(command.hasSuffix(" \(agent) \(action) \(AgentHooksInstaller.marker)"), command)
     }
 }

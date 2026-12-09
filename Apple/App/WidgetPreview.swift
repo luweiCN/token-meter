@@ -2,13 +2,29 @@ import SwiftUI
 
 struct WidgetPreview: View {
     private enum Appearance: String, CaseIterable {
-        case color = "全彩"
-        case tinted = "系统着色"
-        case lock = "锁屏"
+        case color, tinted, lock
+
+        var title: String {
+            switch self {
+            case .color: tr("全彩")
+            case .tinted: tr("系统着色")
+            case .lock: tr("锁屏")
+            }
+        }
     }
 
     private enum Size: String {
-        case small = "小号", medium = "中号", large = "大号", circular = "圆形", rectangular = "矩形"
+        case small, medium, large, circular, rectangular
+
+        var title: String {
+            switch self {
+            case .small: tr("小号")
+            case .medium: tr("中号")
+            case .large: tr("大号")
+            case .circular: tr("圆形")
+            case .rectangular: tr("矩形")
+            }
+        }
 
         var bounds: CGSize {
             switch self {
@@ -41,50 +57,72 @@ struct WidgetPreview: View {
     private var showsExample: Bool { model.snapshot == nil && model.sources.isEmpty }
 
     var body: some View {
-        MeterScroll(layout: layout) {
-            MeterChoice(title: "预览外观", choices: Appearance.allCases, selection: $appearance, label: \.rawValue)
-            if let snapshot = model.snapshot {
-                options(snapshot)
-            } else if showsExample {
-                MeterBadge(title: "示例数据")
-            }
+        MeterScroll(layout: layout, spacing: 10) {
+            MeterChoice(title: tr("预览外观"), choices: Appearance.allCases, selection: $appearance, label: \.title, styled: true)
+            if showsExample { MeterBadge(title: tr("示例数据")) }
             switch appearance {
             case .color, .tinted:
-                MeterSection("主屏小组件")
-                let layout = layout.stackMetrics ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
-                layout {
-                    preview(.usage, size: .small, target: "今日摘要", item: device)
-                    preview(.reset, size: .small, target: "额度窗口")
-                }
-                preview(.quota, size: .small, target: "额度窗口", item: account)
-                preview(.usage, size: .medium, target: "今日摘要", item: device)
-                preview(.topDays, size: .medium, target: "近七日趋势")
-                preview(.quota, size: .medium, target: "额度", item: account)
-                preview(.todayCost, size: .medium, target: "今日摘要")
-                preview(.models, size: .medium, target: "模型排行")
-                preview(.devices, size: .medium, target: "设备用量")
-                preview(.topDays, size: .large, target: "近七日趋势")
-                preview(.heatmap, size: .large, target: "用量日历")
+                let pair = layout.stackMetrics ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+                pair {
+                    preview(.usage, size: .small, target: tr("今日摘要"), item: device, caption: false)
+                    preview(.reset, size: .small, target: tr("额度窗口"), caption: false)
+                }.frame(maxWidth: .infinity)
+                preview(.quota, size: .medium, target: tr("额度"), item: account, caption: false).frame(maxWidth: .infinity)
+                preview(.heatmap, size: .medium, target: tr("用量日历"), caption: false).frame(maxWidth: .infinity)
+                lockAccessories
+                if let snapshot = model.snapshot { options(snapshot) }
+                DisclosureGroup(mobileText("更多小组件尺寸", "More Widget Sizes")) {
+                    VStack(spacing: 9) {
+                        preview(.quota, size: .small, target: tr("额度窗口"), item: account)
+                        preview(.usage, size: .medium, target: tr("今日摘要"), item: device)
+                        preview(.topDays, size: .medium, target: tr("近七日趋势"))
+                        preview(.todayCost, size: .medium, target: tr("今日摘要"))
+                        preview(.models, size: .medium, target: tr("模型排行"))
+                        preview(.devices, size: .medium, target: tr("设备用量"))
+                        preview(.topDays, size: .large, target: tr("近七日趋势"))
+                        preview(.heatmap, size: .large, target: tr("用量日历"))
+                    }.padding(.top, 8)
+                }.font(.subheadline.weight(.semibold)).tint(MeterColors.secondary)
             case .lock:
-                MeterSection("锁屏小组件")
-                HStack(alignment: .top, spacing: 16) {
-                    preview(.circular, size: .circular, target: "额度窗口", item: account)
-                    preview(.rectangular, size: .rectangular, target: "额度窗口", item: account)
-                }
+                lockAccessories
+                if let snapshot = model.snapshot { options(snapshot) }
             }
         }
     }
 
+    private var lockAccessories: some View {
+        let snapshot = showsExample ? Self.example : model.widgetSnapshot
+        let accounts = snapshot?.report.quotaAccounts ?? []
+        let low = accounts.first { $0.provider == "antigravity" }?.id
+        let primary = account ?? accounts.filter { $0.provider == "claude-code" }.max {
+            ($0.summaryWindow(at: .now)?.remainingPercent ?? 0) < ($1.summaryWindow(at: .now)?.remainingPercent ?? 0)
+        }?.id
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(mobileText("锁屏小组件（圆形 · 矩形）", "Lock Screen Accessories"))
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+            let arrangement = layout.stackMetrics ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            arrangement {
+                HStack(spacing: 8) {
+                    preview(.circular, size: .circular, target: tr("额度窗口"), item: primary, caption: false)
+                    if let low, primary != low {
+                        preview(.circular, size: .circular, target: tr("额度窗口"), item: low, caption: false)
+                    }
+                }
+                preview(.rectangular, size: .rectangular, target: tr("额度窗口"), item: primary, caption: false)
+            }
+        }.frame(maxWidth: 338, alignment: .leading).frame(maxWidth: .infinity)
+    }
+
     private func options(_ snapshot: UsageSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Picker("设备", selection: $device) {
-                Text("全部设备").tag(nil as String?)
+            Picker(tr("设备"), selection: $device) {
+                Text(tr("全部设备")).tag(nil as String?)
                 ForEach(snapshot.report.devices) { Text($0.name).tag(Optional($0.id)) }
             }
             .pickerStyle(.menu)
-            Picker("账户", selection: $account) {
+            Picker(tr("账户"), selection: $account) {
                 let accounts = snapshot.report.quotaAccounts
-                Text("全部账户").tag(nil as String?)
+                Text(tr("全部账户")).tag(nil as String?)
                 ForEach(accounts) { quota in
                     let label = snapshot.report.quotaLabel(quota, among: accounts)
                     Text([quota.name, label].compactMap { $0 }.joined(separator: " · ")).tag(Optional(quota.id))
@@ -95,27 +133,36 @@ struct WidgetPreview: View {
         .modifier(MeterCard(padding: 6))
     }
 
-    private func preview(_ kind: MeterWidgetKind, size: Size, target: String, item: String? = nil) -> some View {
+    private func preview(_ kind: MeterWidgetKind, size: Size, target: String, item: String? = nil, caption: Bool = true) -> some View {
         let compact = size == .small
         let snapshot = showsExample ? Self.example : model.widgetSnapshot
         let date = showsExample ? Self.example.receivedAt : Date.now
         return Button {
-            if let url = kind.url(snapshot: model.snapshot, at: .now, item: item, compact: compact) { open(url) }
+            if kind.isLockScreen, appearance == .color, account == nil, let current = model.snapshot,
+               let item, let quota = current.report.quotaAccount(matching: item),
+               let window = quota.summaryWindow(at: date),
+               let url = MobileRoute.url(page: "quotas", item: quota.id, window: window.id) {
+                open(url)
+            } else if let url = kind.url(snapshot: model.snapshot, at: .now, item: item, compact: compact) { open(url) }
         } label: {
             VStack(alignment: kind.isLockScreen ? .center : .leading, spacing: 6) {
-                RoundedRectangle(cornerRadius: size == .circular ? 31 : size == .rectangular ? 14 : 22)
-                    .fill(MeterColors.surface)
+                let radius: CGFloat = size == .circular ? 31 : size == .rectangular ? 14 : 22
+                let shape = RoundedRectangle(cornerRadius: radius)
+                shape.fill(kind.isLockScreen ? MeterColors.raised : MeterColors.surface)
+                    .overlay(shape.strokeBorder(kind.isLockScreen ? MeterColors.edge : MeterColors.line))
                     .aspectRatio(size.bounds.width / size.bounds.height, contentMode: .fit)
                     .frame(maxWidth: size.bounds.width)
                     .overlay {
                         MeterWidgetFace(kind: kind, snapshot: snapshot, date: date, item: item, compact: compact,
-                                        large: size == .large, monochrome: appearance != .color)
+                                        large: size == .large, monochrome: appearance != .color,
+                                        preferPrimaryWindow: kind.isLockScreen && appearance == .color && account == nil)
                         .padding(size.padding)
                     }
-                MeterMeta(kind.isLockScreen ? size.rawValue : "\(kind.title) · \(size.rawValue) → \(model.snapshot == nil ? "前往连接" : target)")
+                if caption { MeterMeta(kind.isLockScreen ? size.title : "\(kind.title) · \(size.title) → \(model.snapshot == nil ? tr("前往连接") : target)") }
             }
         }
         .buttonStyle(.plain)
+        .accessibilityHint(model.snapshot == nil ? tr("前往连接") : target)
         .accessibilityIdentifier("widget-\(kind.rawValue)-\(size.rawValue)")
     }
 }

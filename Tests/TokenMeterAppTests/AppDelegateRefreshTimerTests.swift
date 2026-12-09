@@ -98,6 +98,6 @@ final class AppDelegateRefreshTimerTests: XCTestCase {
 private final class AppDelegateNotificationStub: UsageNotificationDelivering {
     func authorizationState() async -> UsageNotificationAuthorizationState { .denied }
     func requestAuthorization() async -> UsageNotificationAuthorizationState { .denied }
-    func deliver(_ events: [UsageNotificationEvent]) {}
+    func deliver(_ events: [UsageNotificationEvent], strings: MenuBarStrings) {}
     func openNotificationSettings() {}
 }

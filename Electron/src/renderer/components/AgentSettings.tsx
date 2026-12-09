@@ -1,8 +1,11 @@
+import { Switch } from './ui/switch.js';
+import { Button } from './ui/button.js';
+import { useI18n } from '../i18n/index.js';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import type { AgentBinaryStatus, FailedFileSummary, IndexStatusResult, ScanProgress, ScanRootSummary } from '../api.js';
-import { formatBytes, formatCount, formatRelative, parseUtcTimestamp } from '../format.js';
+import { formatBytes, parseUtcTimestamp } from '../format.js';
 import { useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 
@@ -22,7 +25,7 @@ const AGENTS: readonly Agent[] = [
   { id: 'reasonix', label: 'Reasonix', sourceKind: 'reasonix_stats' },
   { id: 'dsh', label: 'DeepSeek Harness', sourceKind: 'dsh_jsonl' },
   { id: 'grok', label: 'Grok Build', sourceKind: 'grok_jsonl' },
-  { id: 'qwenCode', label: '千问 Code', sourceKind: 'qwen_jsonl' },
+  { id: 'qwenCode', label: 'Qwen Code', sourceKind: 'qwen_jsonl' },
   { id: 'qoder', label: 'Qoder', sourceKind: 'qoder_jsonl' },
   { id: 'workbuddy', label: 'WorkBuddy', sourceKind: 'workbuddy_jsonl' },
   { id: 'antigravityCLI', label: 'Antigravity CLI', sourceKind: 'antigravity_sqlite' },
@@ -39,6 +42,7 @@ export function AgentSettings({ status, indexError, progress, refresh }: {
   progress: ScanProgress | null;
   refresh: () => Promise<void>;
 }) {
+  const { t } = useI18n();
   const settings = useSettings();
   const [detected, setDetected] = useState<Map<string, AgentBinaryStatus> | null>(null);
   const [detecting, setDetecting] = useState(true);
@@ -79,16 +83,16 @@ export function AgentSettings({ status, indexError, progress, refresh }: {
       {entries.map((agent) => {
         const enabled = settings.enabledAgentKinds.includes(agent.id);
         const missingCli = enabled && detected?.get(agent.id)?.found === false;
-        const detail = missingCli ? '未找到命令行' : enabled ? '已启用' : '未启用';
+        const detail = missingCli ? t('notFoundCli') : enabled ? t('enabled') : t('disabled');
         const tone = missingCli ? 'warn' : enabled ? 'ok' : 'muted';
         const selected = active?.id === agent.id;
         return (
           <li key={agent.id}>
-            <button
+            <Button variant="ghost" size="sm"
               type="button"
               className={selected ? 'qp-item agent-item active' : 'qp-item agent-item'}
               aria-current={selected ? 'true' : undefined}
-              aria-label={`选择 ${agent.label}`}
+              aria-label={t('chooseNamed', { name: agent.label })}
               onClick={() => setSelectedId(agent.id)}
             >
               <span className="qp-item-body">
@@ -96,7 +100,7 @@ export function AgentSettings({ status, indexError, progress, refresh }: {
                 <span className="qp-item-meta">{detail}</span>
               </span>
               <span className={`qp-dot ${tone}`} aria-hidden="true" />
-            </button>
+            </Button>
           </li>
         );
       })}
@@ -105,18 +109,18 @@ export function AgentSettings({ status, indexError, progress, refresh }: {
 
   return (
     <div className="qp-layout">
-      <aside className="qp-sidebar" aria-label="Coding Agent 列表">
+      <aside className="qp-sidebar" aria-label={t('agentList')}>
         {available.length > 0 ? (
           <div className="qp-group">
             <div className="qp-group-head">
-              <span>已检测到</span>
+              <span>{t('detected')}</span>
               <span className="num">{available.length}</span>
             </div>
-            {renderList(available, '已检测到的 Agent')}
+            {renderList(available, t('detectedAgents'))}
           </div>
         ) : (
           <p className="detail-note agent-empty-note">
-            {detecting ? '正在检测本机 Agent…' : detected ? '尚未检测到本机 Agent。' : '暂时无法检测本机命令行。'}
+            {detecting ? t('detectingAgents') : detected ? t('noDetectedAgents') : t('cliUnavailable')}
           </p>
         )}
         {others.length > 0 ? (
@@ -125,18 +129,18 @@ export function AgentSettings({ status, indexError, progress, refresh }: {
             open={showOthers}
             onToggle={(event) => setShowOthers(event.currentTarget.open)}
           >
-            <summary>其他 Agent <span className="entry-meta">{others.length}</span></summary>
-            {renderList(others, '其他 Agent')}
+            <summary>{t('otherAgents')}<span className="entry-meta">{others.length}</span></summary>
+            {renderList(others, t('otherAgents'))}
           </details>
         ) : null}
         <div className="agent-detect">
           {detected === null && !detecting && available.length > 0 ? (
-            <span className="detail-note">暂时无法检测本机命令行。</span>
+            <span className="detail-note">{t('cliUnavailable')}</span>
           ) : null}
-          <button className="btn qp-refresh-btn" type="button" disabled={detecting} onClick={() => void detect()}>
+          <Button variant="outline" size="sm" className="qp-refresh-btn" type="button" disabled={detecting} onClick={() => void detect()}>
             <RefreshCw size={13} className={detecting ? 'spin' : undefined} aria-hidden="true" />
-            {detecting ? '检测中…' : '重新检测'}
-          </button>
+            {detecting ? t('detecting') : t('detectAgain')}
+          </Button>
         </div>
       </aside>
 
@@ -167,6 +171,7 @@ function AgentDetail({ agent, binary, roots, status, indexError, progress, refre
   progress: ScanProgress | null;
   refresh: () => Promise<void>;
 }) {
+  const { t } = useI18n();
   const settings = useSettings();
   const { save, saving, saveError } = useSettingsSave();
   const enabled = settings.enabledAgentKinds.includes(agent.id);
@@ -179,19 +184,17 @@ function AgentDetail({ agent, binary, roots, status, indexError, progress, refre
             <h2>{agent.label}</h2>
           </div>
           <p className="detail-note">
-            {agent.live ? '读取本机会话。实时状态上报从下次会话生效。' : '读取此 Agent 的本机会话。'}
+            {agent.live ? t('agentLiveDescription') : t('agentDescription')}
           </p>
         </div>
         <div className="qp-hero-actions">
           <label className="qp-enable-toggle">
-            <span>计入用量统计</span>
-            <button
-              type="button"
-              className={enabled ? 'sw on' : 'sw'}
-              aria-label="计入用量统计"
-              aria-pressed={enabled}
+            <span>{t('trackUsage')}</span>
+            <Switch
+              aria-label={t('trackUsage')}
+              checked={enabled}
               disabled={saving}
-              onClick={() => void save((current) => {
+              onCheckedChange={() => void save((current) => {
                 const isEnabled = current.enabledAgentKinds.includes(agent.id);
                 return {
                   enabledAgentKinds: isEnabled
@@ -204,33 +207,33 @@ function AgentDetail({ agent, binary, roots, status, indexError, progress, refre
         </div>
       </header>
 
-      {saveError ? <p className="status-error" role="status">设置保存失败：{saveError}</p> : null}
+      {saveError ? <p className="status-error" role="status">{t('saveFailed')}</p> : null}
 
       {binary?.found || (enabled && binary?.found === false) ? (
-        <section className="qp-card" aria-label="命令行检测">
+        <section className="qp-card" aria-label={t('cliDetection')}>
           <div className="qp-card-head">
-            <h3>命令行</h3>
+            <h3>{t('cliTool')}</h3>
           </div>
           <div className="detail-row">
             <div>
-              <span>{binary.found ? '已检测到命令行' : '未找到命令行'}</span>
+              <span>{binary.found ? t('detectedCli') : t('notFoundCli')}</span>
               {binary.path ? <p className="detail-note source-path">{binary.path}</p> : null}
             </div>
-            <span className="entry-meta">{binary.found ? binary.version ?? '已检测到' : '未找到命令行'}</span>
+            <span className="entry-meta">{binary.found ? binary.version ?? t('detected') : t('notFoundCli')}</span>
           </div>
         </section>
       ) : null}
 
-      <section className="qp-card" aria-label="扫描目录">
+      <section className="qp-card" aria-label={t('sourceFolders')}>
         <div className="qp-card-head">
-          <h3>扫描目录</h3>
-          {roots.length > 0 ? <span className="entry-meta">{roots.length} 个目录</span> : null}
+          <h3>{t('sourceFolders')}</h3>
+          {roots.length > 0 ? <span className="entry-meta">{t('folderCount', { count: roots.length })}</span> : null}
         </div>
-        {indexError ? <p className="status-error" role="status">目录读取失败：{indexError}</p> : null}
+        {indexError ? <p className="status-error" role="status">{t('loadFailed')}</p> : null}
         {roots.length > 0 ? (
           <ScanSources roots={roots} failures={status?.failedFiles ?? []} progress={progress} refresh={refresh} />
         ) : !indexError ? (
-          <p className="detail-note">{status ? '暂无扫描目录。' : '正在读取扫描目录…'}</p>
+          <p className="detail-note">{status ? t('noSourceFolders') : t('loadingSources')}</p>
         ) : null}
       </section>
     </div>
@@ -255,12 +258,12 @@ function ScanSource({ root, failed, scanning, refresh }: {
   scanning: boolean;
   refresh: () => Promise<void>;
 }) {
+  const { t, relative } = useI18n();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const status = scanning ? '正在扫描' : !root.enabled ? '已暂停' :
-    root.lastScanFinishedAt ? `最近扫描 ${formatRelative(Date.now() - parseUtcTimestamp(root.lastScanFinishedAt))}` : '尚未扫描';
-  const parseError = failed.length ? `${failed.length} 个文件解析失败${failed[0].parseError ? `：${failed[0].parseError}` : ''}` : null;
-  const detail = [parseError, root.lastError && root.lastError !== failed[0]?.parseError ? root.lastError : null].filter(Boolean).join('。');
+  const status = scanning ? t('scanActive') : !root.enabled ? t('scanPaused') :
+    root.lastScanFinishedAt ? t('lastScanTime', { time: relative(parseUtcTimestamp(root.lastScanFinishedAt) - Date.now()) }) : t('neverScanned');
+  const detail = failed.length ? t('folderParseFailure', { count: failed.length }) : root.lastError ? t('loadFailed') : null;
 
   async function toggle() {
     setPending(true);
@@ -269,7 +272,7 @@ function ScanSource({ root, failed, scanning, refresh }: {
       await window.tokenMeter.index.setRootEnabled(root.id, !root.enabled);
       await refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '目录设置失败');
+      setError(failure instanceof Error ? failure.message : t('sourceSaveFailure'));
     } finally {
       setPending(false);
     }
@@ -282,21 +285,19 @@ function ScanSource({ root, failed, scanning, refresh }: {
           <strong>{root.displayName}</strong>
           <p className="detail-note source-path">{root.rootPathLabel}</p>
           <p className="detail-note source-facts">
-            <span>{status}</span><span>{formatCount(root.eventsCount)} 条事件</span>
-            <span>{formatCount(root.fileCount)} 个文件</span><span>{formatBytes(root.totalSizeBytes)}</span>
+            <span>{status}</span><span>{t('indexedEvents', { count: root.eventsCount })}</span>
+            <span>{t('fileCount', { count: root.fileCount })}</span><span>{formatBytes(root.totalSizeBytes)}</span>
           </p>
         </div>
-        <button
-          type="button"
-          className={root.enabled ? 'sw on' : 'sw'}
-          aria-label={`${root.displayName} 目录启用开关`}
-          aria-pressed={root.enabled}
+        <Switch
+          aria-label={t('folderToggle', { name: root.displayName })}
+          checked={root.enabled}
           disabled={pending}
-          onClick={() => void toggle()}
+          onCheckedChange={() => void toggle()}
         />
       </div>
       {detail ? <p className="source-error" role="note">{detail}</p> : null}
-      {error ? <p className="status-error" role="status">目录设置失败：{error}</p> : null}
+      {error ? <p className="status-error" role="status">{t('sourceSaveFailure')}</p> : null}
     </div>
   );
 }

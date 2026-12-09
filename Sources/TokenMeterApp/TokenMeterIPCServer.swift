@@ -31,6 +31,7 @@ final class TokenMeterIPCServer {
     private let maximumRequestBytes = 64 * 1024
     private(set) var boundPort: UInt16?
     private let eventBroadcaster = IPCEventBroadcaster()
+    var onAgentSessionEvent: (() -> Void)?
 
     init(store: ProviderStore) {
         self.store = store
@@ -284,27 +285,35 @@ final class TokenMeterIPCServer {
                 return IPCResponse(id: request.id, ok: false, result: nil, error: "invalid session event")
             }
             do {
-                try store.applyAgentSessionEvent(event)
+                reapAgentSessions()
+                for ended in try store.applyAgentSessionEvent(event) {
+                    broadcastAgentSessionEvent(agent: ended.agentKind, sessionId: ended.sessionId, kind: .stop)
+                }
             } catch {
                 return IPCResponse(id: request.id, ok: false, result: nil, error: "session event persist failed")
             }
-            eventBroadcaster.broadcast(IPCEventBroadcaster.encodeLine(kind: "agent.sessionEvent", extra: [
-                "agent": event.agentKind,
-                "event": event.kind.rawValue,
-                "sessionId": event.sessionId
-            ]))
+            broadcastAgentSessionEvent(agent: event.agentKind, sessionId: event.sessionId, kind: event.kind)
+            onAgentSessionEvent?()
             return IPCResponse(id: request.id, ok: true, result: ["status": "ok"], error: nil)
         default:
             return IPCResponse(id: request.id, ok: false, result: nil, error: "unknown method")
         }
     }
 
-    /// 定时扫描完成后由 AppDelegate 调用：广播 data.changed，订阅方
-    /// （Electron 主进程）据此让页面重取。hooks 事件不再触发扫描——
-    /// 心跳（PostToolUse，活跃对话约 2 秒一发）曾让全量扫描以冷却周期
-    /// 背靠背循环（每轮几万次文件 stat），多会话时 CPU 常态跑高。
-    /// 状态实时由 live_sessions + agent.sessionEvent 广播承担，
-    /// 用量数字跟随定时器节奏（autoRefreshSeconds）。
+    func reapAgentSessions() {
+        guard let ended = try? store.reapAgentSessions(), !ended.isEmpty else { return }
+        for session in ended {
+            broadcastAgentSessionEvent(agent: session.agentKind, sessionId: session.sessionId, kind: .stop)
+        }
+        Task { [weak store] in await store?.reloadTodaySummary() }
+    }
+
+    private func broadcastAgentSessionEvent(agent: String, sessionId: String, kind: AgentSessionEvent.Kind) {
+        eventBroadcaster.broadcast(IPCEventBroadcaster.encodeLine(kind: "agent.sessionEvent", extra: [
+            "agent": agent, "event": kind.rawValue, "sessionId": sessionId
+        ]))
+    }
+
     func broadcastDataChanged() {
         eventBroadcaster.broadcast(IPCEventBroadcaster.encodeLine(kind: "data.changed"))
     }

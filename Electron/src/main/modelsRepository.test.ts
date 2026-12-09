@@ -126,6 +126,19 @@ describe('ModelsRepository', () => {
     expect(result.items[0].lastUsedEpochMs).toBe(9_000);
   });
 
+  it('starts an all-time trend at the first matching event and preserves recent buckets', () => {
+    const early = new Date(2022, 0, 1, 12).getTime();
+    const late = new Date(2026, 0, 1, 12).getTime();
+    seedSession(db, 1, 'codex');
+    seedEvent(db, { session: 1, at: early, model: 'gpt-5.6-sol', tokens: 100 });
+    seedEvent(db, { session: 1, at: late, model: 'gpt-5.6-sol', tokens: 200 });
+
+    const trend = repository.trend({ allTime: true, toEpochMs: late });
+    expect(trend.buckets[0]).toBe('2022-01-01');
+    expect(trend.buckets.at(-1)).toBe('2026-01-01');
+    expect(trend.rows.map((row) => row.tokens)).toEqual([100, 200]);
+  });
+
   it('counts merged sessions (subagents fold into their root) and lists distinct agents', () => {
     seedSession(db, 1, 'claude-code', { key: 'root-a' });
     seedSession(db, 2, 'claude-code', { key: 'sub-a', root: 'root-a' });   // 子代理 → 归并进 root-a

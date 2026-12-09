@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
-import { render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelUsageItem, WindowDeviceModel } from '../api.js';
 import { mergeModelDevices, Models, remoteRowsForSearch } from './Models.js';
+
+beforeEach(() => { vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN'); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const context = { range: {}, filter: {}, scope: 'all', local: false, multi: true, inventory: undefined, revision: 0 } as const;
 
 function local(partial: Partial<ModelUsageItem> & Pick<ModelUsageItem, 'model'>): ModelUsageItem {
   return {
@@ -38,7 +43,7 @@ describe('mergeModelDevices', () => {
     expect(row?.costUsdMicros).toBe(7);
     expect(row?.sessionsCount).toBe(3);
     expect(row?.devices).toEqual([
-      { deviceId: 'local', deviceName: '本机', tokens: 100, costMicros: 5, sessions: 3, daily: false },
+      { deviceId: 'local', deviceName: 'local', tokens: 100, costMicros: 5, sessions: 3, daily: false },
       { deviceId: 'peer', deviceName: '笔记本', tokens: 40, costMicros: 2, sessions: null, daily: false }
     ]);
   });
@@ -81,7 +86,7 @@ describe('Models page', () => {
     const user = userEvent.setup();
     const devices = vi.fn(async () => ({
       localDevice: 'self',
-      models: [remote({ model: 'gpt-5', deviceId: 'peer', deviceName: '笔记本', tokens: 40, costMicros: 2_000_000 })],
+      models: [remote({ model: 'gpt-5', deviceId: 'peer', deviceName: '笔记本', tokens: 40, costMicros: 2_000_000, daily: true })],
       note: '上线前其他设备只有按天数据，已把重叠的整天计入。'
     }));
     vi.stubGlobal('tokenMeter', {
@@ -98,15 +103,13 @@ describe('Models page', () => {
       overview: { onInvalidate: () => () => {} }
     });
 
-    render(<Models />);
+    render(<Models context={context} />);
 
-    expect((await screen.findByRole('note')).textContent).toMatch(/上线前其他设备只有按天数据/);
+    expect(await screen.findByText('设备汇总按天统计')).toBeTruthy();
     expect(devices).toHaveBeenCalledWith({});
-    await user.click(await screen.findByRole('button', { name: 'GPT 各设备' }));
-    const remoteRow = screen.getByText('笔记本').closest('tr');
-    if (!(remoteRow instanceof HTMLElement)) throw new Error('remote device row missing');
-    expect(within(remoteRow).getByText('—')).toBeTruthy();
-    expect(screen.getByText('本机')).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'GPT' }));
+    expect(screen.getByText('笔记本')).toBeTruthy();
+    expect(screen.getAllByText('仅本机').length).toBeGreaterThan(1);
   });
 
   it('keeps the local rows when other devices cannot be read', async () => {
@@ -121,10 +124,10 @@ describe('Models page', () => {
       overview: { onInvalidate: () => () => {} }
     });
 
-    render(<Models />);
+    render(<Models context={context} />);
 
-    expect((await screen.findByRole('status')).textContent).toMatch(/其他设备的用量没有读到，下面只显示本机：windows: unknown command/);
-    expect(screen.getByRole('button', { name: 'GPT 各设备' })).toBeTruthy();
+    expect((await screen.findByRole('status')).textContent).toMatch(/暂时无法读取数据/);
+    expect(screen.getByRole('button', { name: 'GPT' })).toBeTruthy();
     expect(screen.queryByText('笔记本')).toBeNull();
   });
 });
