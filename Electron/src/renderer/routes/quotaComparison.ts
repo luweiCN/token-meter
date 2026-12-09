@@ -34,20 +34,26 @@ export function compareQuotaRounds(basis?: QuotaWindowBasis): QuotaComparison {
 
   const current = pricedQuotaSegments(basis.current.samples);
   const rounds = historicalRounds(basis).flatMap((round) => {
-    const matched = pricedQuotaSegments(round?.samples).flatMap((sample) => {
-      const now = current.find((item) => Math.abs(item.from - sample.from) < EPSILON);
-      return now ? [{ now: now.costMicros, reference: sample.costMicros }] : [];
-    });
-    if (matched.length < 2) return [];
-    const scale = 100 / (STEP * matched.length);
-    return [{
-      now: matched.reduce((sum, row) => sum + row.now, 0) * scale,
-      reference: matched.reduce((sum, row) => sum + row.reference, 0) * scale,
-    }];
+    const historical = pricedQuotaSegments(round?.samples);
+    let overlapWeight = 0;
+    let currentCost = 0;
+    let referenceCost = 0;
+    for (const now of current) {
+      for (const reference of historical) {
+        const overlap = Math.min(now.to, reference.to) - Math.max(now.from, reference.from);
+        if (overlap <= EPSILON) continue;
+        const share = overlap / STEP;
+        overlapWeight += overlap;
+        currentCost += now.costMicros * share;
+        referenceCost += reference.costMicros * share;
+      }
+    }
+    if (overlapWeight < 2 * STEP - EPSILON || referenceCost <= 0) return [];
+    const scale = 100 / overlapWeight;
+    return [{ now: currentCost * scale, reference: referenceCost * scale }];
   });
   if (rounds.length < 2) return { ...pending, referenceRounds: rounds.length };
   const reference = rounds.reduce((sum, round) => sum + round.reference, 0) / rounds.length;
-  if (reference <= 0) return { ...pending, referenceRounds: rounds.length };
   const currentComparable = rounds.reduce((sum, round) => sum + round.now, 0) / rounds.length;
   const deltaPercent = (currentComparable / reference - 1) * 100;
   const status = Math.abs(deltaPercent) < CHANGE_THRESHOLD_PERCENT - EPSILON

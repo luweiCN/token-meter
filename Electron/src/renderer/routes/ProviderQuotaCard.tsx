@@ -21,9 +21,10 @@ export function ResetTime({ window, now }: { window: WindowView; now: number }) 
   </span>;
 }
 
-export function QuotaBadge({ window }: { window: WindowView }) {
+export function QuotaBadge({ window, fullEstimate }: { window: WindowView; fullEstimate?: number }) {
   const { t, signedPercent } = useI18n();
   const { status, deltaPercent, referenceRounds } = compareQuotaRounds(window.basis);
+  if (deltaPercent === null && fullEstimate !== undefined) return null;
   const tone = status === 'shrink' ? 'warn' : status === 'pending' ? 'muted' : 'ok';
   const label = deltaPercent === null ? t('pending') : t(status === 'stable' ? 'stable' : 'quotaRoundChange', {
     count: referenceRounds, value: signedPercent(deltaPercent / 100),
@@ -135,7 +136,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now, quick = f
     <div className="tm-quota-window-foot">
       <span className="tm-cost">{i18n.t('fullWindow')} <AnimatedMetric value={forecast.full}
         format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} /></span>
-      <QuotaBadge window={window} />
+      <QuotaBadge window={window} fullEstimate={forecast.full} />
       {window.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
       {window.incomplete && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
       <Button type="button" className="tm-card-hit" size="xs" variant="ghost"

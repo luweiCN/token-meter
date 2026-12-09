@@ -123,6 +123,29 @@ it('opens a deep-linked window, compares four rounds, switches windows, and clos
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it('only shows the collecting samples badge on cards without a full estimate and keeps the drawer hint', async () => {
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
+  const user = userEvent.setup();
+  const samples = [{ from: 0, to: 5, costMicros: 2_000_000 }, { from: 5, to: 10, costMicros: 2_000_000 }];
+  const basis = { current: { readings: [], samples }, previous: { readings: [], samples } };
+  const group = account('codex', [
+    quota('codex-secondary', '7d', { basis, valuation }),
+    quota('codex-primary', '5h', { basis, valuation: { step: 5, samples } }),
+  ]);
+  mount([group]);
+
+  const estimated = screen.getByRole('button', { name: '窗口详情 · 7d' });
+  const withoutEstimate = screen.getByRole('button', { name: '窗口详情 · 5h' });
+  expect(within(estimated.closest('article')!).getByText(/\$80/)).toBeTruthy();
+  expect(within(estimated.closest('article')!).queryByText('样本积累中')).toBeNull();
+  expect(within(withoutEstimate.closest('article')!).getByText('样本积累中')).toBeTruthy();
+
+  await user.click(estimated);
+  const drawer = within(screen.getByRole('dialog', { name: /Codex.*窗口详情/ }));
+  const deviation = drawer.getByText('较均值偏移');
+  expect(within(deviation.parentElement!).getByText('样本积累中')).toBeTruthy();
+});
+
 it('opens an upcoming reset and leaves supplier management and refresh reachable', async () => {
   const user = userEvent.setup();
   const fixture = account('codex', [quota('codex-primary', '5h', {
