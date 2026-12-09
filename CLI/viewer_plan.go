@@ -70,7 +70,7 @@ func (s *Store) previewViewerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	scope := tokenPlanScope{Models: report.viewerModels}
 	if query.Account != "" {
-		scope.BudgetMicros, err = s.viewerPlanBudget(query, report, date)
+		scope, err = s.viewerPlanScope(query, report, date)
 		if err != nil {
 			if errors.Is(err, errUnknownQuotaAccount) || errors.Is(err, errUnknownQuotaWindow) {
 				http.Error(w, err.Error(), http.StatusNotFound)
@@ -90,13 +90,13 @@ func (s *Store) previewViewerPlan(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-func (s *Store) viewerPlanBudget(query viewerPlanRequest, report windowReport, date string) (*int64, error) {
+func (s *Store) viewerPlanScope(query viewerPlanRequest, report windowReport, date string) (tokenPlanScope, error) {
 	usage, err := s.report("", date, date)
 	if err != nil {
-		return nil, err
+		return tokenPlanScope{}, err
 	}
 	var quotas []Quota
-	for _, quota := range usage.Quotas {
+	for _, quota := range usage.viewerQuotaInputs() {
 		if quota.Provider == query.Provider {
 			quotas = append(quotas, quota)
 		}
@@ -107,19 +107,27 @@ func (s *Store) viewerPlanBudget(query viewerPlanRequest, report windowReport, d
 		index = slices.IndexFunc(rows, func(row viewerQuota) bool { return slices.Contains(row.LegacyAccounts, query.Account) })
 	}
 	if index < 0 {
-		return nil, errUnknownQuotaAccount
+		return tokenPlanScope{}, errUnknownQuotaAccount
 	}
+	scope := tokenPlanScope{Models: report.viewerModels}
 	row := rows[index]
 	if query.Balance && row.Balance != "" {
 		if row.BalanceEstimate != nil {
-			return row.BalanceEstimate.CostMicros, nil
+			scope.BudgetMicros = row.BalanceEstimate.CostMicros
 		}
-		return nil, nil
-	} else if index := slices.IndexFunc(row.Windows, func(window viewerQuotaWindow) bool { return window.ID == query.Window }); index >= 0 {
-		if estimate := row.Windows[index].Estimate; estimate != nil {
-			return estimate.FullCostMicros, nil
-		}
-		return nil, nil
+		return scope, nil
 	}
-	return nil, errUnknownQuotaWindow
+	for _, window := range row.Windows {
+		if window.ID != query.Window {
+			continue
+		}
+		if query.Provider == "antigravity" {
+			scope.Models = window.plannerModels
+		}
+		if window.Estimate != nil {
+			scope.BudgetMicros = window.Estimate.FullCostMicros
+		}
+		return scope, nil
+	}
+	return tokenPlanScope{}, errUnknownQuotaWindow
 }

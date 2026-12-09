@@ -18,10 +18,7 @@ import (
 func agyUsage(ctx context.Context, e Environment, executable string) (*agyObservation, error) {
 	query, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	path, args := agyNonInteractive(executable, "usage", "--json")
-	cmd := exec.CommandContext(query, path, args...)
-	cmd.Dir = e.Home
-	cmd.Env = agyEnvironment(e, nil)
+	cmd := agyQueryCommand(query, e, executable, "usage", "--json")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return nil, agyUnavailable
@@ -30,8 +27,8 @@ func agyUsage(ctx context.Context, e Environment, executable string) (*agyObserv
 	if readErr != nil {
 		_ = cmd.Process.Kill()
 	}
-	if cmd.Wait() != nil || readErr != nil {
-		return nil, agyUnavailable
+	if err := cmd.Wait(); err != nil || readErr != nil {
+		return nil, agyQueryError(string(data), errors.Is(query.Err(), context.DeadlineExceeded))
 	}
 	return parseAGYUsage(data, time.Now())
 }
@@ -49,7 +46,7 @@ func parseAGYUsage(data []byte, now time.Time) (*agyObservation, error) {
 		} `json:"command"`
 	}
 	if json.Unmarshal(data, &result) != nil || result.Status != "SUCCESS" || result.Command.Name != "usage" {
-		return nil, agyUnavailable
+		return nil, agyQueryError(string(data), false)
 	}
 	quota := map[string]json.RawMessage{}
 	for _, group := range result.Command.Data.Groups {
@@ -163,11 +160,20 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 	defer tick.Stop()
 	read := func() *agyObservation {
 		var observed agyStatusTransfer
-		if agyReadJSON(output, &observed, agyStoredLimit) == nil && !observed.ObservedAt.IsZero() && len(observed.Buckets) > 0 {
+		if agyReadJSON(output, &observed, agyStoredLimit) == nil && !observed.ObservedAt.IsZero() {
 			observed.email, observed.planTier = observed.Email, observed.PlanTier
 			return &observed.agyObservation
 		}
 		return nil
+	}
+	finish := func(timedOut bool) (*agyObservation, error) {
+		if result := read(); result != nil {
+			if result.Authenticating {
+				return nil, agySignIn
+			}
+			return result, nil
+		}
+		return nil, agyDiagnostic(logPath, timedOut)
 	}
 	var firstQuota time.Time
 	for {
@@ -176,17 +182,11 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if result := read(); result != nil {
-				return result, nil
-			}
-			return nil, agyDiagnostic(logPath, errors.Is(query.Err(), context.DeadlineExceeded))
+			return finish(errors.Is(query.Err(), context.DeadlineExceeded))
 		case <-done:
-			if result := read(); result != nil {
-				return result, nil
-			}
-			return nil, agyDiagnostic(logPath, false)
+			return finish(false)
 		case <-tick.C:
-			if result := read(); result != nil {
+			if result := read(); result != nil && len(result.Buckets) > 0 {
 				if firstQuota.IsZero() {
 					firstQuota = time.Now()
 				}
@@ -199,6 +199,16 @@ func agyBackground(ctx context.Context, e Environment, executable, helper string
 	}
 }
 
+func agyQueryCommand(ctx context.Context, e Environment, executable string, args ...string) *exec.Cmd {
+	// A one-shot query can report its own startup authentication to the user's status line.
+	args = append([]string{"--settings", `{"statusLine":{"enabled":false}}`}, args...)
+	path, args := agyNonInteractive(executable, args...)
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = e.Home
+	cmd.Env = agyEnvironment(e, nil)
+	return cmd
+}
+
 func agyNonInteractive(executable string, args ...string) (string, []string) {
 	if runtime.GOOS == "darwin" {
 		return "/usr/bin/sandbox-exec", append([]string{"-p", `(version 1)(allow default)(deny lsopen)(deny process-exec (literal "/usr/bin/open"))`, executable}, args...)
@@ -207,10 +217,10 @@ func agyNonInteractive(executable string, args ...string) (string, []string) {
 }
 
 func agyEnvironment(e Environment, overrides map[string]string) []string {
-	// Remote OAuth avoids opening the browser on expired credentials.
+	// Remote OAuth avoids opening the browser. SSH markers, however, can
+	// cause AGY to ignore the local keyring even for an already signed-in user.
 	env := map[string]string{
 		"HOME": e.Home, "PATH": e.SearchPath(),
-		"SSH_CONNECTION": "127.0.0.1 1 127.0.0.1 22", "SSH_CLIENT": "127.0.0.1 1 22",
 		"ANTIGRAVITY_REMOTE_OOB_AUTH": "true", "DISPLAY": "", "WAYLAND_DISPLAY": "",
 	}
 	if runtime.GOOS == "windows" {
@@ -226,7 +236,12 @@ func agyEnvironment(e Environment, overrides map[string]string) []string {
 	var result []string
 	for _, v := range os.Environ() {
 		name, _, _ := strings.Cut(v, "=")
-		if _, ok := env[strings.ToUpper(name)]; !ok {
+		name = strings.ToUpper(name)
+		switch name {
+		case "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY":
+			continue
+		}
+		if _, ok := env[name]; !ok {
 			result = append(result, v)
 		}
 	}

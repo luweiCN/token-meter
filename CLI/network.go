@@ -105,7 +105,7 @@ func (s *Store) handler() http.Handler {
 			if q.Get("include") == "quota-estimates" && q.Get("host") == "" && from != "" && from == to {
 				v.PlanningProviders = planningProviders()
 				if len(v.Quotas) > 0 {
-					details, err := s.viewerQuotaDetails(v.Quotas, from, q.Get("exclude") != "model-plans")
+					details, err := s.viewerQuotaDetails(v, from, q.Get("exclude") != "model-plans")
 					if err == nil {
 						v.QuotaDetails = details
 					}

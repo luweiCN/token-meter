@@ -360,6 +360,7 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 		changed = changed || n != 0
 		return err
 	}
+	var agyTimes map[string]time.Time
 	if lines {
 		cursorVersion := old
 		if activityBackfill {
@@ -367,7 +368,13 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 		}
 		e = s.indexLines(tx, src, cat, cursorVersion, revision, emit, repair)
 	} else if src.kind == antigravityAgent {
-		e = cat.antigravityFile(src.path, emit)
+		agyTimes = make(map[string]time.Time)
+		e = cat.antigravityFile(src.path, func(row sample) error {
+			if row.agyExactTime {
+				agyTimes[row.id] = row.at
+			}
+			return emit(row)
+		})
 	} else if src.kind == "grok" {
 		e = cat.grokFile(src.path, emit)
 	} else if src.kind == "codex" {
@@ -442,7 +449,13 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 	if e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	if agyTimes != nil {
+		s.antigravityTimes.remember(src.path, fp, agyTimes)
+	}
+	return nil
 }
 
 func readCachedBuckets(row *sql.Row) ([]Bucket, error) {
@@ -584,6 +597,7 @@ func (s *Store) scan() error {
 		if e != nil {
 			return e
 		}
+		s.antigravityTimes.forget(path)
 	}
 	if e = s.repriceOpenClaw(cat); e != nil {
 		return e

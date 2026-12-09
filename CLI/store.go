@@ -98,6 +98,7 @@ type Quota struct {
 	Windows     []Window `json:"windows,omitempty"`
 	Balance     string   `json:"balance,omitempty"`
 	BalanceUnit string   `json:"balanceUnit,omitempty"`
+	origin      string
 }
 type Snapshot struct {
 	Protocol       int              `json:"protocol"`
@@ -116,9 +117,10 @@ type Envelope struct {
 	Signature []byte          `json:"signature"`
 }
 type Store struct {
-	db            *sql.DB
-	dir, home, id string
-	key           ed25519.PrivateKey
+	db               *sql.DB
+	dir, home, id    string
+	key              ed25519.PrivateKey
+	antigravityTimes antigravityTimeCache
 }
 
 const schema = `
@@ -231,7 +233,7 @@ func openStore(dir, home string) (*Store, error) {
 		return fail(errors.New("invalid device key"))
 	}
 	key := ed25519.NewKeyFromSeed(seed)
-	return &Store{db, dir, home, hex.EncodeToString(key.Public().(ed25519.PublicKey)), key}, nil
+	return &Store{db: db, dir: dir, home: home, id: hex.EncodeToString(key.Public().(ed25519.PublicKey)), key: key}, nil
 }
 func (s *Store) setting(k, def string) string {
 	var v string
@@ -442,6 +444,7 @@ type Report struct {
 	QuotaDetails      []viewerQuota `json:"quotaDetails,omitempty"`
 	PlanningProviders []string      `json:"planningProviders,omitempty"`
 	TimePrecision     string        `json:"timePrecision,omitempty"`
+	antigravityQuotas []Quota
 }
 
 func (s *Store) report(host, from, to string) (Report, error) {
@@ -500,6 +503,12 @@ func (s *Store) reportSnapshots(snaps []Snapshot, host, from, to string) (Report
 			return Report{}, errors.New("combined device totals exceed supported range")
 		}
 		for _, q := range snap.Quotas {
+			if q.Provider == "antigravity" {
+				// Legacy aliases can hide another device's account in the viewer.
+				perDevice := q
+				perDevice.origin = snap.Origin
+				r.antigravityQuotas = append(r.antigravityQuotas, perDevice)
+			}
 			k := q.Provider + "\x00" + q.Account
 			old, ok := quotas[k]
 			observed, err := time.Parse(time.RFC3339Nano, q.Observed)

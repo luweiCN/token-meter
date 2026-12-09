@@ -2,7 +2,6 @@ package account
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -35,10 +34,11 @@ func agyLogin(home string) string {
 
 // AntigravityModels reads the documented agy models picker from the quota cache.
 func AntigravityModels(home string) ([]ModelChoice, string) {
-	if observed := agyRead(home); observed == nil || len(observed.Buckets) == 0 {
+	observed := agyRead(home)
+	if observed == nil || !observed.IdentityObserved || len(observed.Buckets) == 0 || observed.LoginHash != readAGYAccount(home).LoginHash {
 		return nil, ""
 	}
-	hash := agyLogin(home)
+	hash := observed.LoginHash
 	return readAGYModels(home, hash).Models, hash
 }
 
@@ -52,17 +52,15 @@ func readAGYModels(home, hash string) agyModelCache {
 
 func refreshAGYModels(ctx context.Context, e Environment, executable string) {
 	now := time.Now()
-	hash := agyLogin(e.Home)
+	login := readAGYAccount(e.Home)
+	hash := login.LoginHash
 	cache := readAGYModels(e.Home, hash)
 	if age := now.Sub(cache.FetchedAt); !e.Force && len(cache.Models) > 0 && age >= 0 && age < 6*time.Hour {
 		return
 	}
 	query, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
-	path, args := agyNonInteractive(executable, "models")
-	cmd := exec.CommandContext(query, path, args...)
-	cmd.Dir = e.Home
-	cmd.Env = agyEnvironment(e, nil)
+	cmd := agyQueryCommand(query, e, executable, "models")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return
@@ -71,7 +69,10 @@ func refreshAGYModels(ctx context.Context, e Environment, executable string) {
 	if readErr != nil {
 		_ = cmd.Process.Kill()
 	}
-	if cmd.Wait() != nil || readErr != nil || agyLogin(e.Home) != hash {
+	if cmd.Wait() != nil || readErr != nil {
+		return
+	}
+	if checked := readAGYAccount(e.Home); checked.LoginHash != hash || !checked.CheckedAt.Equal(login.CheckedAt) {
 		return
 	}
 	models := parseAGYModels(string(data))

@@ -6,11 +6,11 @@
 
 常驻的 TokenMeter CLI 按账户刷新间隔采集。常规刷新可以复用最近五分钟的额度读数。在额度卡点击刷新，或运行 `token-meter quota-refresh antigravity`，可以立即查询。正在使用的 Antigravity CLI 也会推送状态变化。暂停采集会暂停定时查询。
 
-后台优先运行 `agy usage --json` 获取窗口余量和重置时间。首次确认账号后，距上次确认满 30 分钟时，后台通过状态栏复核登录邮箱和可用的套餐名称。发现新的额度窗口时可以提前复核。CLI 已运行时可以直接接收状态栏更新。账号变化时使用和新身份一起采集的额度。[额度查询](https://antigravity.google/docs/cli/commands/usage/) · [状态栏协议](https://antigravity.google/docs/cli/statusline/)
+后台通过 `agy usage --json` 获取窗口余量和重置时间，并从官方状态栏读取登录标识和可用的套餐名称。额度和模型列表查询在各自的子进程关闭状态栏，避免查询启动时的认证状态影响交互会话的账号记录。账号额度历史使用同一份状态栏回调提供的身份和额度。运行中的 CLI 可以直接推送这些读数。[额度查询](https://antigravity.google/docs/cli/commands/usage/) · [状态栏协议](https://antigravity.google/docs/cli/statusline/)
 
-后台查询复用当前用户已登录的会话。首次使用或登录失效时，在终端完成官方登录。缺少套餐字段时只展示已确认的信息。[Google 登录及 SSH 说明](https://antigravity.google/docs/install?tab=cli)
+后台查询复用当前用户已登录的会话，启动 `agy` 时清除 SSH 连接标记。首次使用或登录失效时，在终端完成官方登录。缺少套餐字段时只展示已确认的信息。[Google 登录及 SSH 说明](https://antigravity.google/docs/install?tab=cli)
 
-查询失败时，额度卡保留仍有效的窗口和上次观测时间。没有已知重置时间的窗口会显示余量。超过已知重置时间的窗口会在新数据到达后重新显示。官方会话报告正在认证时会清空上一个会话的额度。
+查询失败或同一账号仅上报身份时，额度卡沿用上次仍有效的窗口和原始观测时间。没有已知重置时间的窗口会显示余量。超过已知重置时间的窗口会在新数据到达后重新显示。官方会话报告正在认证时会清空上一个会话的额度。
 
 ## 额度口径
 
@@ -20,8 +20,14 @@ Token 方案使用 `agy models` 提供的已登录账号可选模型，按基础
 
 Token 用量单独从本地会话索引计算。模型和任务量影响订阅额度消耗，额外 Google AI 积分由 Google 账号的超额设置决定。`agy` 的 `/credits` 可查看上游提供的积分信息。[套餐规则](https://antigravity.google/docs/plans) · [积分查询](https://antigravity.google/docs/cli/commands/credits) · [本地数据源契约](data-source-contracts.md#antigravity-cli)
 
+## 账号归属
+
+不同设备上的用量在确认对应同一官方登录后归并。新的请求依据同一会话的状态栏登录观测及请求时间归属。观察到切号、正在认证或登录身份无法确认时，对应的待确认用量保留在总用量里，并标为未归属。未归属的用量无法参与某个账号的窗口估算。
+
+用户确认某段历史只使用过一个账号时，可在提供额度报告的节点配置 `~/.token-meter/antigravity-history.json`。文件包含官方登录的 `accountHash`、适用设备的 `deviceIds` 和 UTC 截止时刻 `before`。节点收到列表内设备的该账号身份记录后启用规则。截止时刻以前缺身份的额度读数，以及完整落在截止时刻以前的用量桶，都可归到该账号。已有账号归属优先。规则作用于报告和估算，调整或移除文件会随下次读取生效。
+
 ## 终端状态栏
 
-TokenMeter 将采集入口写入 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine`。默认状态栏继续显示。已有自定义命令会收到完整原始输入，终端显示它的输出。登录邮箱保存在账号身份记录中，额度与套餐检查状态使用各自的私有缓存。
+TokenMeter 将采集入口写入 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine`。默认状态栏继续显示。已有自定义命令会收到完整原始输入，终端显示它的输出。登录邮箱保存在账号身份记录中。会话的登录观测仅在来源设备保存会话哈希、账号哈希和观测时间。
 
 关闭接入会恢复原状态栏并清除该账户的本机额度快照。如果用户自行替换状态栏命令，关闭接入时保留用户新命令。

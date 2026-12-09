@@ -61,6 +61,7 @@ type Snapshot struct {
 	Groups         []Group         `json:"groups"`
 	ResetCredits   *ResetCredits   `json:"resetCredits,omitempty"`
 	AccountCredits json.RawMessage `json:"accountCredits,omitempty"`
+	agyQuota       *agyQuotaEvidence
 }
 type Group struct {
 	ID       string   `json:"id"`

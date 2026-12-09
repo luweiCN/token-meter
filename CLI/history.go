@@ -291,7 +291,12 @@ func (s *Store) recordQuotaSnapshots(snaps []account.Snapshot) error {
 		if alias == s.id {
 			alias = ""
 		}
-		hash := hashAt(hashes, snap.ProviderID, observed.Unix(), 0)
+		var hash string
+		if snap.ProviderID == "antigravity" {
+			hash, alias = account.AntigravityQuotaHash(snap), ""
+		} else {
+			hash = hashAt(hashes, snap.ProviderID, observed.Unix(), 0)
+		}
 		for _, group := range snap.Groups {
 			for _, metric := range group.Items {
 				if metric.Kind == "tokens" || metric.ID == "" {
@@ -407,7 +412,8 @@ func insertQuota(tx *sql.Tx, row historyQuota) error {
 		used_percent=excluded.used_percent, remaining_percent=excluded.remaining_percent,
 		reset_at=excluded.reset_at, duration_sec=excluded.duration_sec,
 		balance=excluded.balance, balance_unit=excluded.balance_unit
-		WHERE account_hash!=excluded.account_hash OR balance!=excluded.balance OR balance_unit!=excluded.balance_unit`,
+		WHERE quota_read.provider!='antigravity' AND
+		(account_hash!=excluded.account_hash OR balance!=excluded.balance OR balance_unit!=excluded.balance_unit)`,
 		row.Provider, row.AccountHash, row.Alias, row.Device, row.WindowID, row.Label, row.Observed,
 		row.Used, row.Remaining, row.ResetAt, row.Duration, row.Balance, row.BalanceUnit)
 	if err != nil {
@@ -597,7 +603,7 @@ func (s *Store) projectHistory() error {
 func reconcileLocalQuotaHashes(tx *sql.Tx, deviceID string, timeline map[string][]identityPoint) error {
 	rows, err := tx.Query(`SELECT provider, account_hash, alias, device, window_id, label, observed,
 		used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit
-		FROM quota_read WHERE device=?`, deviceID)
+		FROM quota_read WHERE device=? AND provider!='antigravity'`, deviceID)
 	if err != nil {
 		return err
 	}
@@ -666,14 +672,24 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 	if err != nil {
 		return nil, err
 	}
+	agy := newAntigravityFineProjection(s, epoch, timeline["antigravity"])
 	rows := map[fineKey]historyFine{}
 	add := func(row historyFine) {
 		row.Device = s.id
-		row.AccountHash = ""
-		if provider := windowusage.ProviderForAgent(row.Agent); row.Start >= epoch {
+		if provider := windowusage.ProviderForAgent(row.Agent); provider != "antigravity" && row.Start >= epoch {
 			row.AccountHash = hashAt(timeline, provider, row.Start, epoch)
 		}
-		rows[row.key()] = row
+		key := row.key()
+		if old, ok := rows[key]; ok {
+			row.Input += old.Input
+			row.Output += old.Output
+			row.CacheRead += old.CacheRead
+			row.CacheWrite += old.CacheWrite
+			row.CostMicros += old.CostMicros
+			row.UnknownCost += old.UnknownCost
+			row.Events += old.Events
+		}
+		rows[key] = row
 	}
 	desktop := filepath.Join(s.home, ".token-meter", "tokenmeter.sqlite")
 	cliOnlyPaired := false
@@ -684,19 +700,35 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 			return nil, err
 		}
 		defer local.Close()
-		queried, err := local.Query(`SELECT (e.observed_epoch_ms/1000/300)*300,
-			coalesce(nullif(s.provider_id,''), s.source_kind), coalesce(e.model_canonical,''),
+		agySession := "''"
+		var hasSessionTimes bool
+		if err = local.QueryRow(`SELECT count(*)=2 FROM pragma_table_info('agent_sessions')
+			WHERE name IN ('source_session_key','session_started_at')`).Scan(&hasSessionTimes); err != nil {
+			return nil, fmt.Errorf("desktop usage ledger: %w", err)
+		}
+		// Swift can fall back to the session start for an undated generation.
+		// The ledger records the start to the second and events to milliseconds.
+		if hasSessionTimes {
+			agySession = `CASE WHEN s.source_kind='antigravity_sqlite'
+				AND e.observed_epoch_ms/1000 != unixepoch(s.session_started_at) THEN coalesce(s.source_session_key,'') ELSE '' END`
+		}
+		queried, err := local.Query(`WITH entries AS (
+			SELECT e.*, ` + agySession + ` AS agy_session,
+				coalesce(nullif(s.provider_id,''), s.source_kind) AS agent,
+				coalesce(e.model_canonical,'') AS model
+			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id)
+			SELECT (observed_epoch_ms/1000/300)*300, agent, model,
+			agy_session, '', '', CASE WHEN agy_session!='' THEN observed_epoch_ms ELSE 0 END,
 			sum(e.tokens_input), sum(e.tokens_output), sum(e.tokens_cache_read),
 			sum(e.tokens_cache_write_5m+e.tokens_cache_write_1h), sum(coalesce(e.cost_usd_micros,0)),
 			sum(CASE WHEN e.cost_usd_micros IS NULL AND (e.tokens_input+e.tokens_output+e.tokens_cache_read+e.tokens_cache_write_5m+e.tokens_cache_write_1h)>0 THEN 1 ELSE 0 END),
 			count(*)
-			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id
-			WHERE coalesce(nullif(s.provider_id,''), s.source_kind) NOT IN ('openclaw','hermes')
-			GROUP BY 1,2,3`)
+			FROM entries e WHERE agent NOT IN ('openclaw','hermes')
+			GROUP BY 1,2,3,4,7`)
 		if err != nil {
 			return nil, fmt.Errorf("desktop usage ledger: %w", err)
 		}
-		if err = scanFine(queried, "desktop", add); err != nil {
+		if err = scanFine(queried, "desktop", agy, add); err != nil {
 			return nil, err
 		}
 	} else if !os.IsNotExist(err) {
@@ -704,16 +736,19 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 	}
 	priority := strings.ReplaceAll(samplePriority, "file", "s.file")
 	queried, err := s.db.Query(`WITH ranked AS (
-		SELECT m.minute AS start, s.agent, s.model, s.input, s.output, s.hit, s.written, s.cost, s.unknown_cost, s.events,
+		SELECT m.minute AS start, s.file, s.id, s.agent, s.model, s.input, s.output, s.hit, s.written, s.cost, s.unknown_cost, s.events,
 			row_number() OVER (PARTITION BY s.id ORDER BY `+priority+`) AS n
 		FROM sample_minute m JOIN samples s ON s.file=m.file AND s.id=m.id
 		WHERE (?=0 OR s.agent IN ('openclaw','hermes')))
-		SELECT start, agent, model, sum(input), sum(output), sum(hit), sum(written), sum(cost), sum(unknown_cost), sum(events)
-		FROM ranked WHERE n=1 GROUP BY start, agent, model`, boolArg(cliOnlyPaired))
+		SELECT start, agent, model, CASE WHEN agent IN ('antigravity','antigravity-cli') THEN file ELSE '' END,
+			CASE WHEN agent IN ('antigravity','antigravity-cli') THEN id ELSE '' END,
+			CASE WHEN agent IN ('antigravity','antigravity-cli') THEN coalesce((SELECT fingerprint FROM indexed_sources WHERE file=ranked.file),'') ELSE '' END, 0,
+			sum(input), sum(output), sum(hit), sum(written), sum(cost), sum(unknown_cost), sum(events)
+		FROM ranked WHERE n=1 GROUP BY 1,2,3,4,5,6`, boolArg(cliOnlyPaired))
 	if err != nil {
 		return nil, err
 	}
-	if err = scanFine(queried, "cli", add); err != nil {
+	if err = scanFine(queried, "cli", agy, add); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -726,12 +761,22 @@ func boolArg(value bool) int {
 	return 0
 }
 
-func scanFine(rows *sql.Rows, source string, add func(historyFine)) error {
+func scanFine(rows *sql.Rows, source string, agy *antigravityFineProjection, add func(historyFine)) error {
 	defer rows.Close()
 	for rows.Next() {
 		var row historyFine
-		if err := rows.Scan(&row.Start, &row.Agent, &row.Model, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
+		var sessionOrFile, id, revision string
+		var observedMillis int64
+		if err := rows.Scan(&row.Start, &row.Agent, &row.Model, &sessionOrFile, &id, &revision, &observedMillis,
+			&row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
 			return err
+		}
+		if sessionOrFile != "" && windowusage.ProviderForAgent(row.Agent) == "antigravity" {
+			if source == "desktop" {
+				row.AccountHash = agy.desktopHash(sessionOrFile, observedMillis)
+			} else {
+				row.AccountHash = agy.cliHash(sessionOrFile, id, revision, row.Start)
+			}
 		}
 		row.Source = source
 		add(row)
@@ -1149,13 +1194,19 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		names[snap.Origin] = snap.Name
 		if !filter.viewerQuotas || filter.viewerPlanner {
 			dailyByDevice[snap.Origin] = append(dailyByDevice[snap.Origin], snap.Buckets...)
+		} else {
+			for _, bucket := range snap.Buckets {
+				if bucket.Day == filter.viewerDay && windowusage.ProviderForAgent(bucket.Agent) == "antigravity" {
+					dailyByDevice[snap.Origin] = append(dailyByDevice[snap.Origin], bucket)
+				}
+			}
 		}
 	}
 	if names[s.id] == "" {
 		names[s.id] = "本机"
 	}
 	aliases := map[string]string{}
-	for provider := range map[string]bool{"codex": true, "claude-code": true, "antigravity": true, "grok": true} {
+	for _, provider := range []string{"codex", "claude-code", "grok"} {
 		alias := s.account(provider)
 		if alias != "" && alias != s.id {
 			aliases[s.id+"\x00"+provider] = alias
@@ -1164,6 +1215,13 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	timeline, err := loadIdentityTimeline(s.db)
 	if err != nil {
 		return windowReport{}, err
+	}
+	var agyHistory antigravityHistory
+	if filter.provider == "" || filter.provider == "antigravity" {
+		agyHistory, err = s.readAntigravityHistory(timeline["antigravity"])
+		if err != nil {
+			return windowReport{}, err
+		}
 	}
 	emails := map[string]string{}
 	localEmails := map[string]string{}
@@ -1174,7 +1232,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			}
 			if point.hash != "" {
 				emails[provider+"\x00"+point.hash] = point.email
-			} else if point.device == s.id {
+			} else if point.device == s.id && provider != "antigravity" {
 				localEmails[provider] = point.email
 			}
 		}
@@ -1194,13 +1252,16 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			rows.Close()
 			return windowReport{}, err
 		}
-		if row.Alias != "" && row.AccountHash == "" {
+		at := time.Unix(row.Observed, 0).UTC()
+		if row.Provider == "antigravity" {
+			row.AccountHash, row.Alias = agyHistory.readingHash(row.Device, row.AccountHash, at), ""
+		} else if row.Alias != "" && row.AccountHash == "" {
 			aliases[row.Device+"\x00"+row.Provider] = row.Alias
 		}
 		reading := windowusage.Reading{
 			Provider: row.Provider, Device: row.Device, Name: names[row.Device], AccountHash: row.AccountHash,
 			Alias: row.Alias, Email: emails[row.Provider+"\x00"+row.AccountHash], WindowID: row.WindowID, Label: row.Label,
-			At: time.Unix(row.Observed, 0).UTC(), HasPercent: used.Valid || remaining.Valid,
+			At: at, HasPercent: used.Valid || remaining.Valid,
 			Balance: row.Balance, BalanceUnit: row.BalanceUnit,
 		}
 		if row.AccountHash == "" && row.Device == s.id {
@@ -1250,16 +1311,20 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		if err = fineRows.Scan(&row.Device, &row.Start, &row.Agent, &row.Model, &row.AccountHash, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
 			return windowReport{}, err
 		}
-		fineDay := time.Unix(row.Start, 0).In(time.Local).Format(time.DateOnly)
-		fineCovered[fineCoverKey{row.Device, fineDay, row.Agent, row.Model}] = true
+		start := time.Unix(row.Start, 0).UTC()
+		fineDay := day(start.In(time.Local))
 		provider := windowusage.ProviderForAgent(row.Agent)
 		if provider == "" {
 			provider = row.Agent
 		}
+		if provider == "antigravity" {
+			row.AccountHash = agyHistory.usageHash(row.Device, row.AccountHash, start.Add(5*time.Minute))
+		}
+		fineCovered[fineCoverKey{row.Device, fineDay, row.Agent, row.Model}] = true
 		usage := windowusage.Usage{
 			Provider: provider, Device: row.Device, Name: names[row.Device], AccountHash: row.AccountHash,
 			Alias: aliases[row.Device+"\x00"+provider], Agent: row.Agent, Model: row.Model,
-			Start: time.Unix(row.Start, 0).UTC(), Tokens: row.Input + row.Output + row.CacheRead + row.CacheWrite,
+			Start: start, Tokens: row.Input + row.Output + row.CacheRead + row.CacheWrite,
 			CostMicros: row.CostMicros, UnknownCost: row.UnknownCost,
 			Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
 		}
@@ -1269,8 +1334,10 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 				usage.CostMicros, usage.UnknownCost = cost, 0
 			}
 		}
-		segment = append(segment, usage)
-		if filter.viewerPlanner && provider == filter.provider {
+		if provider != "antigravity" || row.AccountHash != "" {
+			segment = append(segment, usage)
+		}
+		if filter.viewerPlanner && provider == filter.provider && provider != "antigravity" {
 			plannerHistory = append(plannerHistory, usage)
 		}
 		if filter.details && defaultPlanModels[provider] != nil {
@@ -1310,8 +1377,13 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 				Tokens: bucket.tokens(), CostMicros: bucket.CostMicros, UnknownCost: bucket.UnknownCost,
 				Input: bucket.Input, Output: bucket.Output, CacheRead: bucket.CacheRead, CacheWrite: bucket.CacheWrite,
 			}
+			if provider == "antigravity" {
+				usage.AccountHash = agyHistory.usageHash(device, "", antigravityDayEnd(day, device == s.id))
+			}
 			if filter.viewerPlanner {
-				plannerHistory = append(plannerHistory, usage)
+				if provider != "antigravity" {
+					plannerHistory = append(plannerHistory, usage)
+				}
 				continue
 			}
 			if filter.details && defaultPlanModels[provider] != nil {
@@ -1329,7 +1401,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	now := time.Now()
 	labels := readWindowLabels(s.home)
 	if filter.viewerQuotas {
-		report := windowReport{viewerReadings: readings}
+		report := windowReport{viewerReadings: antigravityViewerReadings(readings, timeline["antigravity"])}
 		var planner *quotaPlannerCatalog
 		var plans map[string]tokenPlan
 		if filter.viewerSavedPlans {
@@ -1338,7 +1410,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		if filter.viewerPlanner || len(plans) > 0 {
 			planner = s.plannerCatalog(priceBook, customRates(s.home), plans)
 		}
-		if filter.viewerPlanner {
+		if filter.viewerPlanner && filter.provider != "antigravity" {
 			report.viewerModels = planner.viewerModels(now, filter.provider, filter.viewerWindow, plannerHistory)
 			planner = nil
 		}

@@ -819,10 +819,9 @@ func bucketUnix(at time.Time) int64 {
 	return at.UTC().Unix() / 300 * 300
 }
 
-// Assign groups machines for the provider page. A saved label wins. A row that
-// already has a login hash stays on that login. A row with no hash joins the
-// latest login observed on that same machine. Machines with neither a hash nor
-// a label share one group per provider. A wrong label only changes this estimate.
+// Assign groups machines for the provider page. Antigravity uses the account
+// evidence supplied by the source or the report. Other providers can use saved
+// labels and the single login observed on a device.
 func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage, labels map[string]string) []Account {
 	latest := map[string]struct {
 		hash string
@@ -895,18 +894,20 @@ func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage,
 			label = strings.TrimSpace(labels[provider+"\x00"+device])
 		}
 		effHash := hash
-		if effHash == "" && len(deviceHashes[provider+"\x00"+device]) == 1 {
+		if provider != "antigravity" && effHash == "" && len(deviceHashes[provider+"\x00"+device]) == 1 {
 			effHash = latest[provider+"\x00"+device].hash
 		}
 		var key, groupHash, alias, email string
 		switch {
 		case effHash != "":
-			if label != "" && len(labelHashes[provider+"\x00"+label]) == 1 {
+			if provider != "antigravity" && label != "" && len(labelHashes[provider+"\x00"+label]) == 1 {
 				key, alias = provider+"\x00u:"+label, label
 			} else {
 				key, groupHash = provider+"\x00h:"+effHash, effHash
 				email = emails[provider+"\x00"+effHash].email
 			}
+		case provider == "antigravity":
+			key, alias = accountKey(provider, "", "", device), "未指定"
 		case label != "":
 			key, alias = provider+"\x00u:"+label, label
 		default:
@@ -994,7 +995,7 @@ func accountKey(provider, hash, alias, device string) string {
 	switch {
 	case hash != "":
 		return provider + "\x00h:" + hash
-	case alias != "":
+	case provider != "antigravity" && alias != "":
 		return provider + "\x00a:" + alias
 	default:
 		return provider + "\x00d:" + device

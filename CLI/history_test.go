@@ -277,11 +277,11 @@ func writeDesktopLedger(t *testing.T, path string, observedMs int64) {
 	db, err := sql.Open("sqlite", sqlitePath(path))
 	check(t, err)
 	defer db.Close()
-	_, err = db.Exec(`CREATE TABLE agent_sessions(id INTEGER PRIMARY KEY, provider_id TEXT, source_kind TEXT);
+	_, err = db.Exec(`CREATE TABLE agent_sessions(id INTEGER PRIMARY KEY, provider_id TEXT, source_kind TEXT, source_session_key TEXT, session_started_at TEXT);
 		CREATE TABLE usage_events(session_id INTEGER, observed_epoch_ms INTEGER, model_canonical TEXT,
 			tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER,
 			tokens_cache_write_5m INTEGER, tokens_cache_write_1h INTEGER, cost_usd_micros INTEGER);
-		INSERT INTO agent_sessions VALUES(1,'codex','codex');
+		INSERT INTO agent_sessions VALUES(1,'codex','codex','codex-session',NULL);
 		INSERT INTO usage_events VALUES(1,?, 'gpt', 7,0,0,0,0,0)`, observedMs)
 	check(t, err)
 }
@@ -460,13 +460,13 @@ func TestFiveMinutePartialUnpricedUsageSkipsCostValuationButKeepsTokens(t *testi
 	db, err := sql.Open("sqlite", sqlitePath(desktop))
 	check(t, err)
 	defer db.Close()
-	_, err = db.Exec(`CREATE TABLE agent_sessions(id INTEGER PRIMARY KEY, provider_id TEXT, source_kind TEXT);
+	_, err = db.Exec(`CREATE TABLE agent_sessions(id INTEGER PRIMARY KEY, provider_id TEXT, source_kind TEXT, source_session_key TEXT, session_started_at TEXT);
 		CREATE TABLE usage_events(session_id INTEGER, observed_epoch_ms INTEGER, model_canonical TEXT,
 			tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER,
 			tokens_cache_write_5m INTEGER, tokens_cache_write_1h INTEGER, cost_usd_micros INTEGER);
-		INSERT INTO agent_sessions VALUES(1,'codex','codex');
-		INSERT INTO usage_events VALUES(1,?, 'gpt-5', 100,0,0,0,0,1000000);
-		INSERT INTO usage_events VALUES(1,?, 'gpt-5', 50,0,0,0,0,NULL)`, bucket*1000, (bucket+60)*1000)
+		INSERT INTO agent_sessions VALUES(1,'codex','codex','codex-session',NULL);
+		INSERT INTO usage_events VALUES(1,?, 'gpt-5', 100,0,0,0,0,1000000),
+			(1,?, 'gpt-5', 50,0,0,0,0,NULL)`, bucket*1000, (bucket+60)*1000)
 	check(t, err)
 
 	check(t, s.projectHistory())

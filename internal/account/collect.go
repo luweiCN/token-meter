@@ -280,6 +280,9 @@ func collectAccount(ctx context.Context, env Environment, p Provider, previous S
 	if p.Type == "antigravity" {
 		// This provider receives independent live status-line observations and expires
 		// individual buckets itself, including when opening the upstream CLI fails.
+		if s.agyQuota != nil {
+			s.agyQuota.SnapshotDigest = agyQuotaDigest(s)
+		}
 		return s
 	}
 	return mergeSnapshot(time.Now(), previous, s)

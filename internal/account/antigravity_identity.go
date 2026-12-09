@@ -16,6 +16,7 @@ const (
 type agyAccountCheck struct {
 	CheckedAt   time.Time         `json:"checkedAt,omitempty"`
 	AttemptedAt time.Time         `json:"attemptedAt,omitempty"`
+	Interrupted time.Time         `json:"interrupted,omitempty"`
 	LoginHash   string            `json:"loginHash,omitempty"`
 	PlanTier    string            `json:"planTier,omitempty"`
 	Resets      map[string]string `json:"resets,omitempty"`
@@ -76,7 +77,8 @@ func (a agyAccountCheck) windowChanged(obs *agyObservation) bool {
 
 func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) error {
 	return agyWithLock(home, func() error {
-		if _, err := os.Stat(agyConnectionPath(home)); err != nil {
+		connection, err := os.Stat(agyConnectionPath(home))
+		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
 			}
@@ -87,13 +89,24 @@ func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) err
 		if changed {
 			account.AttemptedAt = attempted
 		}
-		if obs != nil && obs.LoginHash != "" && !obs.ObservedAt.Before(account.CheckedAt) {
-			switched := account.LoginHash != obs.LoginHash
+		if obs != nil && obs.Authenticating && obs.ObservedAt.After(account.Interrupted) {
+			if obs.conversation == "" {
+				account.Interrupted = obs.ObservedAt
+			}
+			if !obs.ObservedAt.Before(account.CheckedAt) {
+				account.CheckedAt, account.LoginHash, account.PlanTier, account.Resets = time.Time{}, "", "", nil
+			}
+			changed = true
+		}
+		if obs != nil && obs.LoginHash != "" {
 			if obs.email != "" || obs.LoginHash != agyLogin(home) {
 				if err := RememberIdentity(home, "antigravity", obs.LoginHash, obs.email, obs.ObservedAt); err != nil {
 					return err
 				}
 			}
+		}
+		if obs != nil && obs.LoginHash != "" && !obs.ObservedAt.Before(account.CheckedAt) && obs.ObservedAt.After(account.Interrupted) {
+			switched := account.LoginHash != obs.LoginHash
 			tierChanged := obs.planTier != "" && obs.planTier != account.PlanTier
 			if switched || tierChanged || account.windowChanged(obs) || obs.ObservedAt.Sub(account.CheckedAt) >= agyAccountRetry {
 				account.CheckedAt = obs.ObservedAt
@@ -110,6 +123,24 @@ func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) err
 					}
 				}
 				changed = true
+			}
+		}
+		if obs != nil {
+			interrupted := account.Interrupted
+			if connection.ModTime().After(interrupted) {
+				interrupted = connection.ModTime()
+			}
+			if err := rememberAGYSession(home, obs, interrupted); err != nil {
+				return err
+			}
+			if obs.IdentityObserved && len(obs.Buckets) == 0 {
+				if old := agyRead(home); old != nil && old.LoginHash != obs.LoginHash && old.ObservedAt.Before(obs.ObservedAt) {
+					cleared := *obs
+					cleared.Buckets = map[string]agyBucket{}
+					if err := agyWritePrivate(agyReadingPath(home), &cleared); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if changed {

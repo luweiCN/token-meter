@@ -3,8 +3,10 @@ package account
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -216,6 +218,125 @@ func TestAntigravityObservationFreshnessAndSignout(t *testing.T) {
 	}
 }
 
+func TestAntigravityEmptyStatusLineRefresh(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	name := "agy"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.Link(executable, filepath.Join(bin, name)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("TOKENMETER_TEST_AGY", "success")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+
+	now := time.Now().UTC()
+	reset := now.Add(time.Hour).Format(time.RFC3339)
+	verified := fmt.Sprintf(`{"email":"first@example.invalid","quota":{
+		"gemini-5h":{"remaining_fraction":0.75,"reset_time":%q},
+		"gemini-weekly":{"remaining_fraction":0.9,"reset_time":%q}
+	}}`, reset, now.Add(-time.Hour).Format(time.RFC3339))
+	for _, tc := range []struct {
+		name, callback string
+		keepVerified   bool
+		authenticating bool
+	}{
+		{"same login", `{"email":"first@example.invalid","quota":{}}`, true, false},
+		{"changed login", `{"email":"second@example.invalid","quota":{}}`, false, false},
+		{"authenticating", `{"email":"first@example.invalid","agent_state":"authenticating","quota":{}}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := engineHome(t)
+			p := Provider{ID: "antigravity", Type: "antigravity", DisplayName: "Antigravity", Enabled: true}
+			putProviders(t, home, p)
+			if err := AntigravityHook(home, executable, true); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.authenticating {
+				onboarding := filepath.Join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
+				if err := os.MkdirAll(filepath.Dir(onboarding), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(onboarding, []byte(`{"onboardingComplete":true}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			capture := func(payload string) {
+				t.Helper()
+				if err := AntigravityCapture(home, nil, strings.NewReader(payload), io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refresh := func() Snapshot {
+				t.Helper()
+				if err := RefreshDue(t.Context(), home); err != nil {
+					t.Fatal(err)
+				}
+				return engineSnapshot(t, home)[p.ID]
+			}
+			capture(verified)
+			// The previous identity check was recent, so a new query can only use usage --json.
+			if err := recordAGYAccount(home, nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			first := refresh()
+			firstHash := AntigravityQuotaHash(first)
+			if firstHash == "" {
+				t.Fatalf("initial snapshot missing verified quota: %+v", first)
+			}
+			capture(tc.callback)
+			if !tc.keepVerified {
+				cleared := agyRead(home)
+				if cleared == nil || len(cleared.Buckets) != 0 || cleared.LoginHash == firstHash || cleared.Authenticating != tc.authenticating {
+					t.Fatalf("previous quota still present after %s: %+v", tc.name, cleared)
+				}
+			}
+			db, err := sql.Open("sqlite", sqliteFile(filepath.Join(agyCache(home), "account-refresh.sqlite")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// Run the next scheduled poll even when the raw reading was preserved unchanged.
+			if _, err := db.Exec("UPDATE attempts SET finished=0 WHERE provider=?", p.ID); err != nil {
+				t.Fatal(err)
+			}
+			got := refresh()
+			var finished int64
+			if err := db.QueryRow("SELECT finished FROM attempts WHERE provider=?", p.ID).Scan(&finished); err != nil || finished == 0 {
+				t.Fatalf("scheduled refresh did not run: %d, %v", finished, err)
+			}
+			wantHash, wantReset, wantRemaining := "", "", 50.0
+			if tc.keepVerified {
+				wantHash, wantReset, wantRemaining = firstHash, reset, 75
+				if got.FetchedAt != first.FetchedAt || got.agyQuota == nil || !got.agyQuota.ObservedAt.Equal(first.agyQuota.ObservedAt) {
+					t.Fatalf("scheduled refresh lost the original observation: first=%+v, got=%+v", first, got)
+				}
+			}
+			if hash := AntigravityQuotaHash(got); hash != wantHash {
+				t.Fatalf("scheduled refresh quota identity: got %q, want %q", hash, wantHash)
+			}
+			if tc.authenticating {
+				if len(got.Groups) != 0 {
+					t.Fatalf("quota retained during authentication: %+v", got.Groups)
+				}
+				return
+			}
+			if len(got.Groups) != 1 || len(got.Groups[0].Items) != 1 {
+				t.Fatalf("expected only the active quota window: %+v", got.Groups)
+			}
+			metric := got.Groups[0].Items[0]
+			if metric.ID != "gemini-5h" || metric.ResetAt != wantReset || metric.RemainingPercent == nil || *metric.RemainingPercent != wantRemaining {
+				t.Fatalf("unexpected quota window: %+v", metric)
+			}
+		})
+	}
+}
+
 func TestAntigravityHookMigratesOriginalAndPreservesUserEdits(t *testing.T) {
 	home := t.TempDir()
 	cli := filepath.Join(home, "TokenMeter 'space", "token-meter")
@@ -348,19 +469,64 @@ func init() {
 	if mode == "" || len(os.Args) < 2 {
 		return
 	}
-	switch os.Args[1] {
+	args := os.Args[1:]
+	statusLineEnabled := true
+	if args[0] == "--settings" {
+		var settings struct{ StatusLine struct{ Enabled *bool } }
+		if len(args) < 3 || json.Unmarshal([]byte(args[1]), &settings) != nil || settings.StatusLine.Enabled == nil {
+			os.Exit(23)
+		}
+		statusLineEnabled = *settings.StatusLine.Enabled
+		args = args[2:]
+	}
+	switch args[0] {
 	case "antigravity-capture":
-		if err := AntigravityCapture(os.Getenv("HOME"), os.Args[2:], os.Stdin, io.Discard); err != nil {
+		if err := AntigravityCapture(os.Getenv("HOME"), args[1:], os.Stdin, io.Discard); err != nil {
 			os.Exit(3)
 		}
 		os.Exit(0)
 	case "--log-file":
-		os.Exit(agyFixture(mode, os.Args[1:]))
+		os.Exit(agyFixture(mode, args))
+	case "usage", "models":
+		if !agyFixtureEnvironment() {
+			_, _ = io.WriteString(os.Stderr, "Please sign in\n")
+			os.Exit(21)
+		}
+		if mode == "global-status-line" && statusLineEnabled {
+			var settings struct{ StatusLine struct{ Command string } }
+			path, err := agySettingsPath(os.Getenv("HOME"))
+			if err != nil || agyReadJSON(path, &settings, agyStoredLimit) != nil || settings.StatusLine.Command == "" {
+				os.Exit(24)
+			}
+			cmd := agyShell(settings.StatusLine.Command)
+			cmd.Stdin = strings.NewReader(`{"agent_state":"authenticating","quota":{}}`)
+			if err := cmd.Run(); err != nil {
+				os.Exit(25)
+			}
+		}
+		if args[0] == "usage" && len(args) == 2 && args[1] == "--json" {
+			_, _ = io.WriteString(os.Stdout, `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.5}]}]}}}`)
+		} else if args[0] == "models" && len(args) == 1 {
+			_, _ = io.WriteString(os.Stdout, "gemini-4-neon-high\tGemini 4 Neon (High)\n")
+		} else {
+			os.Exit(22)
+		}
+		os.Exit(0)
 	}
 }
 
+func agyFixtureEnvironment() bool {
+	for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		if _, present := os.LookupEnv(key); present {
+			return false
+		}
+	}
+	return os.Getenv("ANTIGRAVITY_REMOTE_OOB_AUTH") == "true" && os.Getenv("BROWSER") != "" &&
+		os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == ""
+}
+
 func agyFixture(mode string, args []string) int {
-	if len(args) != 4 || args[2] != "--settings" || os.Getenv("SSH_CONNECTION") == "" || os.Getenv("ANTIGRAVITY_REMOTE_OOB_AUTH") != "true" || os.Getenv("DISPLAY") != "" {
+	if len(args) != 4 || args[2] != "--settings" || !agyFixtureEnvironment() {
 		return 21
 	}
 	if stat, err := os.Stdin.Stat(); err != nil || (stat.Mode()&os.ModeCharDevice) == 0 {
@@ -423,6 +589,92 @@ func agyFixture(mode string, args []string) int {
 	}
 	time.Sleep(30 * time.Second)
 	return 0
+}
+
+func TestAntigravityQueriesDoNotRunGlobalStatusLine(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKENMETER_TEST_AGY", "global-status-line")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	for _, query := range []string{"usage", "models"} {
+		t.Run(query, func(t *testing.T) {
+			home := t.TempDir()
+			if err := AntigravityHook(home, executable, true); err != nil {
+				t.Fatal(err)
+			}
+			status := `{"email":"private@example.invalid","quota":{"gemini-5h":{"remaining_fraction":0.75}}}`
+			if err := AntigravityCapture(home, nil, strings.NewReader(status), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			verified := agyRead(home)
+			if verified == nil || !verified.IdentityObserved || len(verified.Buckets) != 1 {
+				t.Fatalf("missing initial verified quota: %+v", verified)
+			}
+			e := Environment{Home: home}
+			if query == "usage" {
+				obs, err := agyUsage(t.Context(), e, executable)
+				if err != nil || obs == nil || len(obs.Buckets) != 1 || obs.IdentityObserved {
+					t.Fatalf("unexpected usage response: %+v, %v", obs, err)
+				}
+			} else {
+				refreshAGYModels(t.Context(), e, executable)
+			}
+			if login := readAGYAccount(home); !login.Interrupted.IsZero() || login.LoginHash != verified.LoginHash {
+				t.Fatalf("query triggered global authentication: %+v", login)
+			}
+			if current := agyRead(home); current == nil || !current.ObservedAt.Equal(verified.ObservedAt) ||
+				current.LoginHash != verified.LoginHash || len(current.Buckets) != 1 {
+				t.Fatalf("query replaced the verified reading: %+v", current)
+			}
+			if query == "models" {
+				models, hash := AntigravityModels(home)
+				if hash != verified.LoginHash || len(models) != 1 || models[0].ID != "gemini-4-neon" {
+					t.Fatalf("unexpected models response: %+v, %q", models, hash)
+				}
+			}
+		})
+	}
+}
+
+func TestAntigravityQueriesUseLocalAuthEvenWithInheritedSSHMarkers(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOKENMETER_TEST_AGY", "success")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	for _, key := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		t.Setenv(key, "inherited")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"local", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		t.Run(key, func(t *testing.T) {
+			if key != "local" {
+				t.Setenv(key, "inherited")
+			}
+			t.Setenv("DISPLAY", ":1")
+			t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+			home := t.TempDir()
+			if err := os.MkdirAll(agyCache(home), 0700); err != nil {
+				t.Fatal(err)
+			}
+			e := Environment{Home: home}
+			if obs, err := agyUsage(t.Context(), e, exe); err != nil || len(obs.Buckets) != 1 {
+				t.Errorf("usage: %+v, %v", obs, err)
+			}
+			refreshAGYModels(t.Context(), e, exe)
+			if models := readAGYModels(home, "").Models; len(models) != 1 || models[0].ID != "gemini-4-neon" {
+				t.Errorf("models: %+v", models)
+			}
+			if obs, err := agyBackground(t.Context(), e, exe, exe, 3*time.Second); err != nil || obs.LoginHash == "" || len(obs.Buckets) != 2 {
+				t.Errorf("status line: %+v, %v", obs, err)
+			}
+		})
+	}
 }
 
 func TestAntigravityUnattendedTerminalProbe(t *testing.T) {

@@ -17,6 +17,7 @@ type viewerQuotaWindow struct {
 	ModelPlan     *tokenPlanResult         `json:"modelPlan,omitempty"`
 	RecordedUsage *windowusage.WindowUsage `json:"recordedUsage,omitempty"`
 	Basis         *windowusage.WindowBasis `json:"basis,omitempty"`
+	plannerModels []plannerModel
 }
 
 type viewerQuotaUsage struct {
@@ -36,12 +37,22 @@ type viewerQuota struct {
 	TodayUsage       *viewerQuotaUsage      `json:"todayUsage,omitempty"`
 }
 
-func (s *Store) viewerQuotaDetails(quotas []Quota, day string, legacyPlans bool) ([]viewerQuota, error) {
+func (s *Store) viewerQuotaDetails(usage Report, day string, legacyPlans bool) ([]viewerQuota, error) {
 	report, err := s.windowReport(windowFilter{viewerQuotas: true, viewerDay: day, viewerSavedPlans: legacyPlans})
 	if err != nil {
 		return nil, err
 	}
-	return assembleViewerQuotas(quotas, report), nil
+	return assembleViewerQuotas(usage.viewerQuotaInputs(), report), nil
+}
+
+func (r Report) viewerQuotaInputs() []Quota {
+	quotas := make([]Quota, 0, len(r.Quotas)+len(r.antigravityQuotas))
+	for _, quota := range r.Quotas {
+		if quota.Provider != "antigravity" {
+			quotas = append(quotas, quota)
+		}
+	}
+	return append(quotas, r.antigravityQuotas...)
 }
 
 func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
@@ -67,6 +78,9 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 			continue
 		}
 		row := viewerQuota{Quota: quota}
+		if quota.origin != "" {
+			row.Account = quota.origin
+		}
 		for _, window := range quota.Windows {
 			row.Windows = append(row.Windows, viewerQuotaWindow{Window: window, ObservedAt: quota.Observed})
 		}
@@ -84,7 +98,9 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 				row.Account = "group:" + account.Label
 			}
 		}
-		if row.Account != quota.Account {
+		// Apple clients can preserve prior windows by legacy ID. An AGY device
+		// alias does not prove that its previous reading used this login.
+		if quota.Provider != "antigravity" && row.Account != quota.Account {
 			row.LegacyAccounts = []string{quota.Account}
 		}
 		for i, window := range row.Windows {
@@ -92,6 +108,7 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 				if sameWindowReading(estimate, window.Window, quota.Observed) {
 					row.Windows[i].Estimate = estimate.Valuation
 					row.Windows[i].ModelPlan = estimate.ModelPlan
+					row.Windows[i].plannerModels = estimate.PlannerModels
 					if identified || len(account.Devices) == 1 {
 						row.Windows[i].RecordedUsage = estimate.RecordedUsage
 						row.Windows[i].Basis = estimate.Basis
@@ -130,7 +147,7 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 	if pos, ok := positions[verifiedCodex]; ok {
 		details[pos].LegacyAccounts = append(details[pos].LegacyAccounts, olderCodexIDs...)
 	}
-	return mergeLegacyAntigravityQuotas(details, report.viewerReadings)
+	return details
 }
 
 func identifiedViewerAccount(account windowAccount) bool {
@@ -159,6 +176,9 @@ func olderUnassignedCodex(quota Quota, current windowAccount, readings []windowu
 }
 
 func viewerQuotaGroup(quota Quota, groups []windowAccount, readings []windowusage.Reading) int {
+	if quota.Provider == "antigravity" {
+		return viewerAntigravityGroup(quota, groups, readings)
+	}
 	match := -1
 	for i, account := range groups {
 		if account.Provider != quota.Provider {

@@ -153,8 +153,10 @@ func (c catalog) antigravityFile(path string, emit emitSample) error {
 				if err != nil {
 					return err
 				}
-				observed = cmp.Or(stamp, times.created)
+				observed = stamp
 			}
+			exactTime := !observed.IsZero()
+			observed = cmp.Or(observed, times.created)
 			if observed.IsZero() {
 				return errAntigravityFormat
 			}
@@ -168,7 +170,8 @@ func (c catalog) antigravityFile(path string, emit emitSample) error {
 			if identity == "" {
 				basis, identity = "generation", strconv.FormatInt(index, 10)
 			}
-			return emit(sample{id: digest(antigravityAgent, session, basis, identity), day: day(observed), agent: antigravityAgent, model: model, at: observed, Counts: counts})
+			return emit(sample{id: digest(antigravityAgent, session, basis, identity), day: day(observed), agent: antigravityAgent,
+				model: model, at: observed, Counts: counts, agyExactTime: exactTime})
 		})
 }
 

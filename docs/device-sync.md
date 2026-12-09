@@ -65,7 +65,7 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 - **Linux / Windows 上的 Grok Build** 由设备服务读取本机会话。已保存的日志会在扫描时补入历史，并随设备快照同步。[Grok Build 数据口径](data-source-contracts.md#grok-build)
 - **Linux / Windows 上的 Antigravity** 由设备服务读取 `~/.gemini/antigravity-cli/conversations/<会话 ID>.db` 与 `~/.gemini/antigravity/conversations/<会话 ID>.db`，包含 Orca 在该设备上启动的 `agy` 会话及 Antigravity 2.0 桌面会话。设备之间同步按日用量汇总。[Antigravity CLI 数据口径](data-source-contracts.md#antigravity-cli)
 - **Mac 已有 Agent** 由随应用分发的 `TokenMeterIndex` 使用原有采集器、开关和价格库写入本机账本。设备服务复用按日汇总。Windows 独立 CLI 除 OpenClaw 和 Hermes Agent 外，也直接采集本机的独立 Codex、Grok Build 和 Antigravity 会话库。
-- **账户额度** 来自供应商读数。OpenClaw 提供窗口时通过 `openclaw status --usage --json` 获取。各系统由 CLI 按本机配置查询账户并发布额度快照，退出菜单栏后继续运行。主动查询使用 `token-meter quota-refresh`，也可在命令后指定供应商 ID。桌面从后台快照显示读取时间、查询失败原因、剩余窗口及已报告的余额。没有上游窗口时仍可查看推理 Token、缓存及已知费用。多台机器使用同一个订阅时，在各机执行 `token-meter account PROVIDER SAME_ALIAS`，该账户显示最后一次读数。按设备区分未经关联的账户，积分按提供单位的供应商分开统计。认得出官方登录时按哈希自动合并：Codex 用本机登录的账号标识和主体，Claude 用组织标识；原文账号号和令牌不落库。哈希不同就不合并，即便别名或邮箱相同。邮箱只作显示名，记在账号身份里，不写入额度缓存。没有官方身份的来源仍只用手动别名，并且只和同样没有哈希的设备归在一起。网关用量不自动算进官方额度。窗口内用量和整窗预估只在 `token-meter windows` 里计算。供应商页另按机器上填写的账号名称聚合（`~/.token-meter/window-accounts.json`），用官方额度每 5 个百分点的费用估这一窗的金额，再按模型比例和牌价估 Token；积分不按固定的每千 Token 汇率换算。
+- **账户额度** 来自供应商读数。OpenClaw 提供窗口时通过 `openclaw status --usage --json` 获取。各系统由 CLI 按本机配置查询账户并发布额度快照，退出菜单栏后继续运行。主动查询使用 `token-meter quota-refresh`，也可在命令后指定供应商 ID。桌面从后台快照显示读取时间、查询失败原因、剩余窗口及已报告的余额。没有上游窗口时仍可查看推理 Token、缓存及已知费用。支持手动别名的供应商可以在各机执行 `token-meter account PROVIDER SAME_ALIAS` 关联同一订阅，该账户显示最后一次读数。按设备区分未经关联的账户，积分按提供单位的供应商分开统计。认得出官方登录时按哈希自动合并：Codex 用本机登录的账号标识和主体，Claude 用组织标识；原文账号号和令牌不落库。哈希不同就不合并，即便别名或邮箱相同。邮箱只作显示名，记在账号身份里，不写入额度缓存。支持手动别名的来源也可使用供应商页的设备账号名称（`~/.token-meter/window-accounts.json`）。网关用量不自动算进官方额度。窗口内用量和整窗预估在额度报告中计算，用官方额度每 5 个百分点的费用估这一窗的金额，再按模型比例和牌价估 Token；积分不按固定的每千 Token 汇率换算。
 - **历史和隐私** 每台采集设备签署自己的完整日汇总与额度快照。对端只接受较新的有效签名版本，同一主机经多条路径抵达只计一次。每日快照的同步字段包括来源设备、当地记账日、Agent、模型、Token、已知费用、缺失项和额度窗口。5 分钟用量、成功的额度读数和账号身份另有一份只追加的签名历史（协议 2），有新增才同步；旧版本对 `/v1/history` 返回 404 时，每日快照同步仍成功，这份历史也不改写每日合计。历史字段是设备、时间桶、Agent、模型、账号哈希、Token、已知费用、额度读数，以及显示用邮箱。上线前的用量不盖今天的登录哈希。原始对话、文件路径、API Key、登录态保存在来源设备。每份原始 Agent 数据应指定一台采集设备，避免把同一个网络挂载当作两台机器各自的消耗。
 - **同步时间** 「设备」页的「数据更新」是来源设备生成当前统计快照的时间。「最近联系」来自本机与直接配对设备最近一次成功同步或查询。用量未变化时，同一份快照可以在多次联系中复用。尚未复制的用量在恢复连接后补齐。为同一台机器恢复备份时保留整个 `~/.token-meter/node` 目录和正确的私有权限。克隆虚拟机时应给新机器生成自己的身份。
 
@@ -81,7 +81,7 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 
 全部请求都未计价的五分钟用量可在额度报告中按匹配模型的价卡补算 API 等值费用。补算只使用可按累计 Token 换算的费率。含已计费用、需要请求级阶梯价格或缓存写入期限的分桶采用来源记录。
 
-只有一个可识别的 Codex 账户时，未归属设备同窗口的读数早于该账户一天以上，且没有其他登录证据与独立余额，客户端摘要采用较新的账户读数。Antigravity 优先读取 CLI 的 `usage --json`，旧版可通过状态栏采集，账号识别使用状态栏登录标识的哈希。缺少身份的旧 Antigravity 读数，只有在多次滚动窗口重置时间吻合且没有其他账号证据时才归并。有可归属的分时记录时，`todayUsage` 提供此账户对应查询日的 Token 和费用汇总。
+只有一个可识别的 Codex 账户时，未归属设备同窗口的读数早于该账户一天以上，且没有其他登录证据与独立余额，客户端摘要采用较新的账户读数。Antigravity 的读数归并和窗口估算沿用[账号归属规则](antigravity-quota.md#账号归属)。有可归属的分时记录时，`todayUsage` 提供此账户对应查询日的 Token 和费用汇总。
 
 为兼容旧客户端，来源已应用模型方案时，同一响应可携带 `modelPlan` 或 `balanceModelPlan`。在本地管理方案的客户端指定 `exclude=model-plans`，只读取额度详情。
 

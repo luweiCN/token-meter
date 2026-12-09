@@ -251,14 +251,14 @@ func AntigravityCapture(home string, args []string, in io.Reader, out io.Writer)
 		obs, err := agyParse(prefix, started)
 		if err == nil && obs != nil {
 			if slices.Contains(args, "--observe") {
-				if len(obs.Buckets) > 0 {
+				if obs.LoginHash != "" || obs.Authenticating || len(obs.Buckets) > 0 {
 					if path := os.Getenv(agyObservationEnv); filepath.IsAbs(path) {
 						return agyWritePrivate(path, agyStatusTransfer{agyObservation: *obs, Email: obs.email, PlanTier: obs.planTier})
 					}
 				}
 				return nil
 			}
-			if obs.LoginHash != "" {
+			if obs.LoginHash != "" || obs.Authenticating || obs.conversation != "" {
 				err = recordAGYAccount(home, obs, time.Time{})
 			}
 			// A malformed or unavailable cache should not interrupt the original prompt.

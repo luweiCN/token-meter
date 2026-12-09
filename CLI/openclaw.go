@@ -28,6 +28,7 @@ type sample struct {
 	clawRank                 int
 	clawComplete, sourceCost bool
 	conversation, project    string
+	agyExactTime             bool
 }
 type emitSample func(sample) error
 

@@ -12,6 +12,13 @@ import (
 
 const maxSnapshotSize = 16 << 20
 
+// Keep evidence with its snapshot in the same atomic write. Otherwise two
+// logins can have identical public snapshots within one second.
+type cachedSnapshot struct {
+	Snapshot
+	Antigravity *agyQuotaEvidence `json:"_antigravityQuota,omitempty"`
+}
+
 func snapshotPath(home string) string {
 	return filepath.Join(home, ".token-meter", "cache", "provider-snapshots.json")
 }
@@ -34,13 +41,28 @@ func loadSnapshots(path string) ([]Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	var cached []cachedSnapshot
+	err = json.Unmarshal(data, &cached)
 	var snapshots []Snapshot
-	err = json.Unmarshal(data, &snapshots)
+	if cached != nil {
+		snapshots = make([]Snapshot, len(cached))
+		for i, entry := range cached {
+			snapshots[i] = entry.Snapshot
+			snapshots[i].agyQuota = entry.Antigravity
+		}
+	}
 	return snapshots, err
 }
 
 func saveSnapshots(path string, snapshots []Snapshot) error {
-	data, err := json.Marshal(snapshots)
+	var cached []cachedSnapshot
+	if snapshots != nil {
+		cached = make([]cachedSnapshot, len(snapshots))
+		for i, snapshot := range snapshots {
+			cached[i] = cachedSnapshot{Snapshot: snapshot, Antigravity: snapshot.agyQuota}
+		}
+	}
+	data, err := json.Marshal(cached)
 	if err != nil {
 		return err
 	}
