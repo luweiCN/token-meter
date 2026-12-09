@@ -23,14 +23,14 @@ struct PairingPage: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = MobileLayout(width: proxy.size.width, isPad: UIDevice.current.userInterfaceIdiom == .pad, type: type)
+            let layout = MobileLayout(width: proxy.size.width, height: proxy.size.height, isPad: UIDevice.current.userInterfaceIdiom == .pad, type: type)
             MeterScroll(layout: layout) {
                 if let name {
                     success(name)
                 } else if let code = event?.verification {
                     verification(code)
                 } else if submission != nil {
-                    MeterSkeleton(shape: .summary, label: "正在验证配对邀请")
+                    MeterSkeleton(shape: .summary, label: tr("正在验证配对邀请"))
                     MeterSkeleton(shape: .rows(2))
                 } else {
                     let available = min(proxy.size.width, layout.contentWidth) - 2 * layout.gutter
@@ -46,7 +46,7 @@ struct PairingPage: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .navigationTitle("添加设备")
+        .navigationTitle(tr("添加设备"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             if !initialInvitation.isEmpty, invitation.isEmpty { begin(initialInvitation) }
@@ -67,10 +67,10 @@ struct PairingPage: View {
             }
             .accessibilityHidden(true)
             MeterDivider()
-            Text("在电脑上获取配对码").font(.headline).foregroundStyle(MeterColors.title)
-            Text("在桌面 TokenMeter 的「设备 → 添加设备」中创建邀请。")
+            Text(tr("在电脑上获取配对码")).font(.headline).foregroundStyle(MeterColors.title)
+            Text(tr("在桌面 TokenMeter 的「设备 → 添加设备」中创建邀请。"))
                 .font(.subheadline)
-            MeterMeta("仅读取来源共享的用量汇总。", icon: "checkmark.shield")
+            MeterMeta(tr("仅读取来源共享的用量汇总。"), icon: "checkmark.shield")
         }
         .modifier(MeterCard(hero: true, padding: 17))
     }
@@ -78,10 +78,10 @@ struct PairingPage: View {
     private var codeEntry: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 10) {
-                MeterSection("输入配对码")
-                MeterMeta("输入或粘贴电脑显示的 12 位配对码。")
+                MeterSection(tr("输入配对码"))
+                MeterMeta(tr("输入或粘贴电脑显示的 12 位配对码。"))
                 HStack(spacing: 6) {
-                    TextField("配对码", text: $invitation)
+                    TextField(tr("配对码"), text: $invitation)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.asciiCapable)
@@ -94,7 +94,7 @@ struct PairingPage: View {
                         if let value = values.first { invitation = value }
                     }
                     .labelStyle(.iconOnly)
-                    .accessibilityLabel("粘贴配对码")
+                    .accessibilityLabel(tr("粘贴配对码"))
                 }
                 .padding(.horizontal, 10)
                 .frame(minHeight: 44)
@@ -102,7 +102,7 @@ struct PairingPage: View {
             }
             .modifier(MeterCard())
             failure
-            Button("继续") { begin(invitation) }
+            Button(tr("继续")) { begin(invitation) }
                 .modifier(MeterAction())
                 .disabled(invitation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("pair-continue")
@@ -114,7 +114,7 @@ struct PairingPage: View {
     @ViewBuilder
     private var failure: some View {
         if let error {
-            MeterNotice(title: expired ? "邀请已过期" : "暂时无法连接",
+            MeterNotice(title: expired ? tr("邀请已过期") : tr("暂时无法连接"),
                         message: error, tone: .danger, icon: "exclamationmark.circle") { EmptyView() }
             .accessibilityIdentifier("pair-error")
         }
@@ -123,14 +123,14 @@ struct PairingPage: View {
     private func verification(_ code: String) -> some View {
         VStack(alignment: .leading, spacing: 13) {
             MeterIcon(symbol: "checkmark.shield")
-            MeterSection("在电脑上核对")
-            Text("确认电脑和这台设备的校验码一致。然后在「\(event?.name ?? "来源设备")」点确认配对。")
+            MeterSection(tr("在电脑上核对"))
+            Text(tr("确认电脑和这台设备的校验码一致。然后在「\(String(describing: event?.name ?? tr("来源设备")))」点确认配对。"))
                 .font(.subheadline)
             Text(code).font(.system(.largeTitle, design: .monospaced, weight: .semibold))
                 .foregroundStyle(MeterColors.token)
-                .accessibilityLabel("校验码 \(code)")
+                .accessibilityLabel(tr("校验码 \(String(describing: code))"))
                 .accessibilityIdentifier("pair-verification")
-            ProgressView("等待电脑确认").font(.footnote)
+            ProgressView(tr("等待电脑确认")).font(.footnote)
         }
         .modifier(MeterCard(hero: true))
     }
@@ -138,10 +138,10 @@ struct PairingPage: View {
     private func success(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 11) {
             MeterIcon(symbol: "checkmark", tone: .success)
-            MeterSection("设备已连接")
-            MeterMeta("已获准读取「\(name)」共享的用量与额度。")
+            MeterSection(tr("设备已连接"))
+            MeterMeta(tr("已获准读取「\(String(describing: name))」共享的用量与额度。"))
             Button(action: finish) {
-                Text("返回总览").frame(maxWidth: .infinity)
+                Text(tr("返回总览")).frame(maxWidth: .infinity)
             }
             .modifier(MeterAction())
             .accessibilityIdentifier("pair-success")
@@ -159,7 +159,7 @@ struct PairingPage: View {
         invitation = value
         expired = false
         guard isInvitationLink || (code.count == 12 && code.utf8.allSatisfy { $0 < 128 }) else {
-            error = "请检查电脑显示的 12 位配对码。"
+            error = tr("请检查电脑显示的 12 位配对码。")
             return
         }
         fieldFocused = false
@@ -178,7 +178,7 @@ struct PairingPage: View {
                     event = update
                 case "paired":
                     if let id = update.id {
-                        name = update.name ?? event?.name ?? "来源设备"
+                        name = update.name ?? event?.name ?? tr("来源设备")
                         event = nil
                         submission = nil
                         onPaired(id)
@@ -186,7 +186,7 @@ struct PairingPage: View {
                     }
                 case "rejected", "error", "expired", "cancelled":
                     expired = update.state == "expired"
-                    error = update.message ?? "请在电脑上重新创建邀请。"
+                    error = update.message ?? tr("请在电脑上重新创建邀请。")
                 default:
                     break
                 }
@@ -198,6 +198,6 @@ struct PairingPage: View {
         guard !Task.isCancelled, submission == request else { return }
         event = nil
         submission = nil
-        if error == nil { error = "配对未完成，请检查邀请后重试。" }
+        if error == nil { error = tr("配对未完成，请检查邀请后重试。") }
     }
 }

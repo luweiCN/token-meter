@@ -152,8 +152,8 @@ struct UsageWidget: Widget {
         AppIntentConfiguration(kind: kind, intent: UsageConfiguration.self, provider: UsageTimeline()) { entry in
             WidgetContent(entry: entry, kind: .usage)
         }
-        .configurationDisplayName("今日用量")
-        .description("查看所选设备或全部设备的今日 Token 和估算费用。")
+        .configurationDisplayName(tr("今日用量"))
+        .description(tr("查看所选设备或全部设备的今日 Token 和估算费用。"))
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -165,8 +165,8 @@ struct QuotaWidget: Widget {
         AppIntentConfiguration(kind: kind, intent: QuotaConfiguration.self, provider: QuotaTimeline()) { entry in
             WidgetContent(entry: entry, kind: .quota)
         }
-        .configurationDisplayName("账户额度")
-        .description("查看最多五个账户的额度余量。")
+        .configurationDisplayName(tr("账户额度"))
+        .description(tr("查看最多五个账户的额度余量。"))
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
     }
 }
@@ -176,8 +176,8 @@ struct ResetWidget: Widget {
         StaticConfiguration(kind: "TokenMeterNextReset", provider: SharedTimeline()) { entry in
             WidgetContent(entry: entry, kind: .reset)
         }
-        .configurationDisplayName("下一次重置")
-        .description("查看最近重置的账户、额度窗口和时间。")
+        .configurationDisplayName(tr("下一次重置"))
+        .description(tr("查看最近重置的账户、额度窗口和时间。"))
         .supportedFamilies([.systemSmall])
     }
 }
@@ -188,7 +188,7 @@ struct TopDaysWidget: Widget {
             WidgetContent(entry: entry, kind: .topDays)
         }
         .configurationDisplayName(MeterWidgetKind.topDays.title)
-        .description("按单日 Token 排列最近七天的最高用量。")
+        .description(tr("按单日 Token 排列最近七天的最高用量。"))
         .supportedFamilies([.systemMedium, .systemLarge])
     }
 }
@@ -199,8 +199,8 @@ struct HeatmapWidget: Widget {
             WidgetContent(entry: entry, kind: .heatmap)
         }
         .configurationDisplayName(MeterWidgetKind.heatmap.title)
-        .description("按日查看最近 365 天的 Token 用量。")
-        .supportedFamilies([.systemLarge])
+        .description(tr("按日查看最近 365 天的 Token 用量。"))
+        .supportedFamilies([.systemMedium, .systemLarge])
     }
 }
 
@@ -215,19 +215,19 @@ private func dailyWidget(_ kind: MeterWidgetKind, description: String, families:
 
 private struct DailyCostWidget: Widget {
     var body: some WidgetConfiguration {
-        dailyWidget(.todayCost, description: "查看今日估算费用和开销最高的三个模型。", families: [.systemMedium])
+        dailyWidget(.todayCost, description: tr("查看今日估算费用和开销最高的三个模型。"), families: [.systemMedium])
     }
 }
 
 private struct DailyModelsWidget: Widget {
     var body: some WidgetConfiguration {
-        dailyWidget(.models, description: "查看今天消耗最多的三个模型。", families: [.systemMedium])
+        dailyWidget(.models, description: tr("查看今天消耗最多的三个模型。"), families: [.systemMedium])
     }
 }
 
 private struct DailyDevicesWidget: Widget {
     var body: some WidgetConfiguration {
-        dailyWidget(.devices, description: "按 Token 查看今天用量最高的三台设备。", families: [.systemMedium])
+        dailyWidget(.devices, description: tr("按 Token 查看今天用量最高的三台设备。"), families: [.systemMedium])
     }
 }
 
@@ -245,6 +245,7 @@ private struct WidgetContent: View {
         }
         MeterWidgetFace(kind: face, snapshot: entry.snapshot, date: entry.date, item: entry.item,
                         compact: family == .systemSmall, large: family == .systemLarge, monochrome: renderingMode != .fullColor)
+            .environment(\.locale, MobileStrings.locale)
             .containerBackground(for: .widget) { MeterColors.surface }
             .widgetURL(face.url(snapshot: entry.snapshot, at: entry.date, item: entry.item, compact: family == .systemSmall))
     }

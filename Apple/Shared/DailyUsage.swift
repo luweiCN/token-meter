@@ -34,7 +34,9 @@ struct UsageDayReading: Codable, Identifiable, Sendable {
 }
 
 struct UsageMonth {
-    static let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+    static var weekdays: [String] {
+        MobileLanguage.current.isChinese ? ["一", "二", "三", "四", "五", "六", "日"] : ["M", "T", "W", "T", "F", "S", "S"]
+    }
 
     let title: String
     let days: [String]

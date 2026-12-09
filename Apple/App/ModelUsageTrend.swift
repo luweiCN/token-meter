@@ -71,12 +71,12 @@ struct ModelTrendSpan {
     }
 
     var resolution: String {
-        if range.from.isEmpty { return "近 12 个月及更早合计" }
+        if range.from.isEmpty { return tr("近 12 个月及更早合计") }
         switch unit {
-        case .hour: return "按小时"
-        case .day: return "按日"
-        case .year: return yearStep == 1 ? "按年" : "每 \(yearStep) 年"
-        default: return "按月"
+        case .hour: return tr("按小时")
+        case .day: return tr("按日")
+        case .year: return yearStep == 1 ? tr("按年") : tr("每 \(String(describing: yearStep)) 年")
+        default: return tr("按月")
         }
     }
 
@@ -90,7 +90,7 @@ struct ModelTrendSpan {
     }
 
     func label(_ date: Date, axis: Bool = false) -> String {
-        if range.from.isEmpty && date == slices.first?.start { return "更早" }
+        if range.from.isEmpty && date == slices.first?.start { return tr("更早") }
         let style = Date.FormatStyle(locale: UsageDay.displayLocale)
         switch unit {
         case .hour:
@@ -170,35 +170,42 @@ struct ModelUsageTrend: View {
         let request = request
         let series = requestLoaded?.sameScope(as: request) == true ? points : []
         VStack(alignment: .leading, spacing: 10) {
-            MeterSection(title: "用量趋势") {
-                MeterChoice(title: "模型趋势口径", choices: UsageMetric.allCases, selection: $metric, label: \.label, compact: true)
+            HStack(spacing: 6) {
+                let title = span.unit == .day
+                    ? mobileText("\(span.slices.count) 天用量趋势", "\(span.slices.count)-Day Usage Trend")
+                    : tr("用量趋势")
+                Text(title).font(.system(size: 13, weight: .bold))
+                    .accessibilityAddTraits(.isHeader).accessibilityHint(span.resolution).accessibilityIdentifier("model-trend-resolution")
+                Spacer(minLength: 5)
+                MeterChoice(title: tr("模型趋势口径"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : tr("费用") }, compact: true, styled: true)
             }
-            MeterMeta(span.resolution).accessibilityIdentifier("model-trend-resolution")
             if series.isEmpty && (loading || request != requestLoaded) && !request.offline {
-                MeterSkeleton(shape: .chart(120), label: "正在读取用量趋势")
+                MeterSkeleton(shape: .chart(120), label: tr("正在读取用量趋势"))
             } else if series.isEmpty {
-                MeterMeta(issue ?? (request.offline ? "连接来源后查看用量趋势" : "所选范围暂无趋势读数"))
+                MeterMeta(issue ?? (request.offline ? tr("连接来源后查看用量趋势") : tr("所选范围暂无趋势读数")))
             } else {
                 let active = selectionRange(in: series)
-                chart(series, active: active)
                 if let active {
-                    let amount = readings[active]?.totals(for: modelSelection).map { metric.display($0, singleDay: useMillions) } ?? "未读取"
-                    HStack(alignment: .firstTextBaseline) {
-                        MeterMeta(span.label(active))
-                        Spacer(minLength: 8)
-                        Text(amount)
-                            .font(.subheadline.monospacedDigit().weight(.semibold)).foregroundStyle(metric.ink)
-                            .modifier(MeterNumberMotion(value: amount))
-                            .accessibilityIdentifier("model-trend-value")
+                    let totals = readings[active]?.totals(for: modelSelection)
+                    HStack(spacing: 6) {
+                        Text(span.label(active)).font(.system(size: 10, weight: .medium)).foregroundStyle(MeterColors.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                        Spacer(minLength: 3)
+                        MeterFigure(value: totals.map { UsageMetric.tokens.display($0, singleDay: useMillions, includesUnit: false) } ?? "—", ink: MeterColors.token, size: 11)
+                        MeterFigure(value: totals.map { UsageMetric.cost.display($0) } ?? "—", ink: MeterColors.cost, size: 10)
                     }
-                    .accessibilityElement(children: .contain)
+                    .padding(8).modifier(MeterInset(radius: 8))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("model-trend-value")
                 }
+                chart(series, active: active).padding(7)
+                    .modifier(MeterInset(radius: 9, fill: MeterColors.sidebar, outlined: true))
                 if readings.values.contains(where: \.partial) || issue != nil {
-                    MeterMeta("部分时段缺少明细", icon: "info.circle")
+                    MeterMeta(tr("部分时段缺少明细"), icon: "info.circle")
                 }
             }
             if issue != nil && !request.offline {
-                Button("重试读取趋势", systemImage: "arrow.clockwise") { retry += 1 }
+                Button(tr("重试读取趋势"), systemImage: "arrow.clockwise") { retry += 1 }
                     .modifier(MeterAction(.link))
             }
         }
@@ -229,16 +236,24 @@ struct ModelUsageTrend: View {
 
     private func chart(_ points: [Point], active: Date?) -> some View {
         let upper = max(metric == .tokens ? 1 : 0.01, (points.map(\.amount).max() ?? 0) * 1.1)
-        return Chart(points) { point in
-            LineMark(x: .value("时间", point.start), y: .value(metric.label, point.amount), series: .value("读数区间", point.series))
-                .interpolationMethod(.monotone)
-                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(metric.ink)
-            PointMark(x: .value("时间", point.start), y: .value(metric.label, point.amount))
-                .symbolSize(point.start == active ? 44 : 17)
-                .foregroundStyle(metric.ink)
-                .accessibilityLabel(span.label(point.start))
-                .accessibilityValue(readings[point.start]?.totals(for: modelSelection).map { metric.display($0, singleDay: useMillions) } ?? "未读取")
+        return Chart {
+            if let active {
+                RuleMark(x: .value(tr("时间"), active))
+                    .foregroundStyle(metric.ink.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .accessibilityHidden(true)
+            }
+            ForEach(points) { point in
+                LineMark(x: .value(tr("时间"), point.start), y: .value(metric.label, point.amount), series: .value(tr("读数区间"), point.series))
+                    .interpolationMethod(.monotone)
+                    .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(metric.ink)
+                PointMark(x: .value(tr("时间"), point.start), y: .value(metric.label, point.amount))
+                    .symbolSize(point.start == active ? 40 : 0)
+                    .foregroundStyle(metric.ink)
+                    .accessibilityLabel(span.label(point.start))
+                    .accessibilityValue(readings[point.start]?.totals(for: modelSelection).map { metric.display($0, singleDay: useMillions) } ?? tr("未读取"))
+            }
         }
         .chartXScale(domain: span.domain, range: .plotDimension(startPadding: 3, endPadding: 3))
         .chartYScale(domain: 0...upper)
@@ -253,7 +268,7 @@ struct ModelUsageTrend: View {
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3])).foregroundStyle(MeterColors.line)
+                AxisGridLine().foregroundStyle(MeterColors.line)
                 AxisValueLabel {
                     if let amount = value.as(Double.self), amount >= 0, amount < Double(Int64.max) {
                         Text(metric == .tokens ? UsageText.tokens(Int64(amount), singleDay: useMillions)
@@ -266,7 +281,7 @@ struct ModelUsageTrend: View {
         .frame(height: 154)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.58), value: metric)
         .id(modelSelection)
-        .accessibilityLabel("\(metric.label)趋势，\(span.resolution)")
+        .accessibilityLabel(tr("\(String(describing: metric.label))趋势，\(String(describing: span.resolution))"))
         .accessibilityIdentifier("model-trend-chart")
     }
 
@@ -300,9 +315,9 @@ struct ModelUsageTrend: View {
         } catch is CancellationError {
             return
         } catch MobileModel.DeviceReadingError.unsupportedTime {
-            if !Task.isCancelled && requestLoaded == request { issue = "来源暂未提供时段明细" }
+            if !Task.isCancelled && requestLoaded == request { issue = tr("来源暂未提供时段明细") }
         } catch {
-            if !Task.isCancelled && requestLoaded == request { issue = "暂时无法读取用量趋势" }
+            if !Task.isCancelled && requestLoaded == request { issue = tr("暂时无法读取用量趋势") }
         }
         if !Task.isCancelled && requestLoaded == request {
             if retaining && issue != nil {

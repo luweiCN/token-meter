@@ -15,22 +15,22 @@ struct ConnectionDetail: View {
 
         var title: String {
             switch self {
-            case .removePath: "移除此路径？"
-            case .switchSource: "切换当前来源？"
+            case .removePath: tr("移除此路径？")
+            case .switchSource: tr("切换当前来源？")
             }
         }
 
         var message: String {
             switch self {
-            case .removePath: "配对授权和设备账本均可继续使用。"
-            case .switchSource: "读取成功后，将使用这台设备共享的账本。"
+            case .removePath: tr("配对授权和设备账本均可继续使用。")
+            case .switchSource: tr("读取成功后，将使用这台设备共享的账本。")
             }
         }
 
         var action: String {
             switch self {
-            case .removePath: "移除路径"
-            case .switchSource: "切换来源"
+            case .removePath: tr("移除路径")
+            case .switchSource: tr("切换来源")
             }
         }
 
@@ -58,7 +58,7 @@ struct ConnectionDetail: View {
     private var source: PairedSource? { model.sources.first { $0.id == sourceID } }
 
     var body: some View {
-        MeterScroll(layout: layout) {
+        MeterScroll(layout: layout, spacing: 10) {
             if let source {
                 if layout.columns {
                     HStack(alignment: .top, spacing: 17) {
@@ -70,16 +70,20 @@ struct ConnectionDetail: View {
                     detail(source)
                 }
             } else {
-                MeterHeading(title: "连接详情")
-                MeterNotice("连接已移除", "可从「设备」重新添加来源。")
+                MeterHeading(title: tr("连接详情"))
+                MeterNotice(tr("连接已移除"), tr("可从「设备」重新添加来源。"))
             }
         }
-        .navigationTitle("连接详情")
+        .navigationTitle(tr("连接路径"))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let source { removal(source).padding(.horizontal, layout.gutter).padding(.vertical, 6).background(MeterColors.canvas) }
+        }
         .toolbar {
             if let source {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("测试全部路径", systemImage: "arrow.clockwise") { testRequest = UUID() }
-                        .disabled(testing == source.id)
+                    Button { editor = PathEdit(path: nil) } label: { MeterRoundActionIcon(symbol: "plus") }
+                        .buttonStyle(.plain).accessibilityLabel(tr("添加路径"))
+                        .disabled(model.paths.plan(for: source).paths.count >= 8)
                 }
             }
         }
@@ -123,13 +127,13 @@ struct ConnectionDetail: View {
                 }
             }
         }
-        .confirmationDialog(action?.title ?? "管理连接", isPresented: Binding(
+        .confirmationDialog(action?.title ?? tr("管理连接"), isPresented: Binding(
             get: { action != nil }, set: { if !$0 { action = nil } }
         ), titleVisibility: .visible, presenting: action) { action in
             Button(action.action, role: action.role) {
                 if let source { Task { await run(action, for: source) } }
             }
-            Button("取消", role: .cancel) { }
+            Button(tr("取消"), role: .cancel) { }
         } message: { action in
             Text(action.message)
         }
@@ -139,182 +143,168 @@ struct ConnectionDetail: View {
         let plan = model.paths.plan(for: source)
         let state = model.paths.state(for: source.id)
         return VStack(alignment: .leading, spacing: 11) {
-            MeterHeading(title: source.name, subtitle: "连接详情 · 只读授权")
-            hero(plan: plan, state: state)
+            hero(source: source, plan: plan, state: state)
             connectionIssue(source, state: state)
-            MeterSection("连接路径")
+            HStack {
+                Text(mobileText("可用路径", "Available Routes") + " (\(plan.paths.count))")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button(mobileText("添加直连", "Add Direct")) { editor = PathEdit(path: nil) }
+                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.token)
+                    .disabled(plan.paths.count >= 8).accessibilityIdentifier("path-add")
+            }
             VStack(spacing: 0) {
                 ForEach(plan.paths) { path in
+                    if path.id != plan.paths.first?.id { MeterDivider().padding(.horizontal, 13) }
                     HStack(spacing: 0) {
                         PathRow(path: path, check: state.checks[path.id], active: state.active == path.id)
                         pathMenu(path, in: plan)
                     }
-                    MeterDivider().padding(.horizontal, 12)
                 }
-                Button { editor = PathEdit(path: nil) } label: {
-                    setting("添加路径", symbol: "plus", opensPage: true)
-                }
-                .buttonStyle(.plain)
-                .disabled(plan.paths.count >= 8)
-                .accessibilityIdentifier("path-add")
             }
             .modifier(MeterCard(padding: 0))
-            if plan.paths.count >= 8 { MeterMeta("已达到 8 条路径。请先移除一条再添加。") }
-            strategy(source, plan: plan, state: state)
-            connectionActions(source)
+            if plan.paths.count >= 8 { MeterMeta(tr("已达到 8 条路径。请先移除一条再添加。")) }
+            strategy(source, plan: plan)
+            if model.snapshot?.sourceID != source.id {
+                Button { action = .switchSource } label: {
+                    Label(tr("使用这台设备作为来源"), systemImage: "link")
+                }
+                .modifier(MeterAction(.secondary))
+                .disabled(model.isRefreshing || model.isRemoving)
+            }
         }
     }
 
-    private func hero(plan: PathPlan, state: PathState) -> some View {
+    private func hero(source: PairedSource, plan: PathPlan, state: PathState) -> some View {
         let path = plan.paths.first { $0.id == state.active }
         let offline = path == nil && state.checkedAt != nil
+        let stateTitle = offline ? tr("暂时离线") : path == nil ? tr("等待验证") : tr("已连接")
         return VStack(alignment: .leading, spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    MeterBadge(title: offline ? "暂时离线" : path == nil ? "等待验证" : "已连接",
-                               tone: offline ? .warning : .success, icon: offline ? "exclamationmark.circle" : "checkmark.shield")
-                    Spacer(minLength: 8)
-                    MeterBadge(title: plan.mode.title, tone: .accent)
+            HStack(spacing: 8) {
+                let tone: MeterTone = path == nil ? .neutral : .success
+                Image(systemName: "laptopcomputer").font(.system(size: 17, weight: .semibold)).foregroundStyle(tone.ink)
+                    .frame(width: 40, height: 40).modifier(MeterInset(radius: 10, fill: tone.fill))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(source.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                    let checked = state.checkedAt?.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(MobileStrings.locale))
+                    Text([mobileText("已配对来源", "Paired Source"), checked].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 10)).foregroundStyle(MeterColors.muted).lineLimit(1).minimumScaleFactor(0.8)
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    MeterBadge(title: offline ? "暂时离线" : path == nil ? "等待验证" : "已连接",
-                               tone: offline ? .warning : .success)
-                    MeterBadge(title: plan.mode.title, tone: .accent)
-                }
+                Spacer(minLength: 4)
+                let latency = path.flatMap { state.checks[$0.id]?.latency }
+                MeterBadge(title: latency ?? stateTitle, tone: offline ? .warning : path == nil ? .neutral : .success, dot: true)
             }
-            MeterDivider()
-            HStack(alignment: .firstTextBaseline) {
-                MeterValue(label: path == nil ? "数据状态" : "当前路径",
-                           value: path?.title ?? (offline ? "保留上次读数" : "尚未验证"),
-                           color: MeterColors.title, font: .headline)
-                if let id = path?.id, let latency = state.checks[id]?.latency {
-                    Text(latency).font(.system(.title3, design: .monospaced, weight: .medium))
-                        .foregroundStyle(MeterColors.token)
+            let actions = layout.stackMetrics ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 7))
+            actions {
+                Button { testRequest = UUID() } label: {
+                    actionLabel(tr("立即测速"), symbol: "waveform.path", solid: false)
                 }
+                .buttonStyle(MeterCardPressStyle())
+                .disabled(testing == source.id)
+                .accessibilityIdentifier("path-test-all")
+                Button {
+                    Task { await model.refresh(preferred: source.id) }
+                } label: {
+                    actionLabel(tr("刷新用量"), symbol: "arrow.clockwise", solid: true)
+                }
+                .buttonStyle(MeterCardPressStyle())
+                .disabled(model.isRefreshing || model.snapshot?.sourceID != source.id)
             }
-            MeterMeta(plan.mode.summary)
         }
-        .modifier(MeterCard(hero: true))
+        .modifier(MeterCard(padding: 14))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("path-status")
+    }
+
+    private func actionLabel(_ title: String, symbol: String, solid: Bool) -> some View {
+        Label(title, systemImage: symbol).font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(solid ? MeterColors.onPrimary : MeterColors.title).lineLimit(1).minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .modifier(MeterInset(radius: 10, fill: solid ? MeterColors.primary : MeterColors.raised, outlined: !solid))
+            .frame(minHeight: 44).contentShape(.rect)
     }
 
     @ViewBuilder
     private func connectionIssue(_ source: PairedSource, state: PathState) -> some View {
         if state.checkedAt != nil && state.active == nil {
-            let last = model.lastReads[source.id].map { "上次成功读取 · \(MeterDate.absolute($0))。" } ?? ""
-            MeterNotice(title: "所有路径均不可达", message: last + "设备恢复连接后可继续读取。", tone: .warning,
+            let last = model.lastReads[source.id].map { tr("上次成功读取 · \(String(describing: MeterDate.absolute($0)))。") } ?? ""
+            MeterNotice(title: tr("所有路径均不可达"), message: last + tr("设备恢复连接后可继续读取。"), tone: .warning,
                         icon: "exclamationmark.circle") {
-                Button("重试", systemImage: "arrow.clockwise") { testRequest = UUID() }
+                Button(tr("重试"), systemImage: "arrow.clockwise") { testRequest = UUID() }
                     .modifier(MeterAction(.secondary))
                     .disabled(testing == source.id)
             }
         }
         if let issue = model.issue, model.snapshot?.sourceID != source.id {
-            MeterNotice("切换来源未完成", issue, tone: .warning, icon: "exclamationmark.circle")
+            MeterNotice(tr("切换来源未完成"), issue, tone: .warning, icon: "exclamationmark.circle")
         }
     }
 
-    private func strategy(_ source: PairedSource, plan: PathPlan, state: PathState) -> some View {
+    private func strategy(_ source: PairedSource, plan: PathPlan) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            VStack(spacing: 0) {
-                LabeledContent {
-                    Picker("连接策略", selection: Binding(get: { plan.mode }, set: { mode in
-                        model.paths.setStrategy(mode, for: source)
-                        Task { await check(source) }
-                    })) {
-                        ForEach(PathStrategy.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                } label: {
-                    Label("连接策略", systemImage: "arrow.triangle.branch")
-                        .font(.subheadline.weight(.medium))
-                }
-                .controlSize(.large)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 10)
+            Text(mobileText("选路策略", "Route Strategy")).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(MeterColors.secondary).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 6) {
+                let mode = Binding(get: { plan.mode }, set: { next in
+                    model.paths.setStrategy(next, for: source)
+                    Task { await check(source) }
+                })
+                MeterChoice(title: tr("连接策略"), choices: PathStrategy.allCases, selection: mode,
+                            label: { $0 == .auto ? mobileText("自动择优", "Automatic") : mobileText("按优先级顺序", "Priority Order") },
+                            styled: true)
+                MeterMeta(plan.mode.summary)
                 if plan.mode == .ordered && plan.paths.count > 1 {
-                    MeterDivider().padding(.horizontal, 12)
-                    Button { editingOrder = true } label: { setting("编辑顺序", symbol: "arrow.up.arrow.down", opensPage: true) }
-                        .buttonStyle(.plain)
+                    Button(tr("编辑顺序"), systemImage: "list.number") { editingOrder = true }
+                        .modifier(MeterAction(.link))
                         .accessibilityIdentifier("path-edit-order")
                 }
-                MeterDivider().padding(.horizontal, 12)
-                Button { testRequest = UUID() } label: { setting("测试全部路径", symbol: "waveform.path") }
-                    .buttonStyle(.plain)
-                    .disabled(testing == source.id)
-                    .accessibilityIdentifier("path-test-all")
             }
-            .modifier(MeterCard(padding: 0))
-            if let date = state.checkedAt {
-                MeterMeta("最近测试 · \(MeterDate.stamp(date, relativeTo: .now, includeDay: true))")
-            }
-            MeterMeta("延迟为连接检测耗时。测试路径与用量刷新分别执行。")
+            .modifier(MeterCard())
         }
     }
 
-    private func connectionActions(_ source: PairedSource) -> some View {
-        VStack(spacing: 0) {
-            if model.snapshot?.sourceID != source.id {
-                Button { action = .switchSource } label: { setting("使用这台设备作为来源", symbol: "link") }
-                    .buttonStyle(.plain)
-                    .disabled(model.isRefreshing || model.isRemoving)
-                MeterDivider().padding(.horizontal, 12)
-            }
-            Button(role: .destructive) { confirmingRemoval = true } label: {
-                setting("移除设备", symbol: "trash", ink: MeterColors.danger)
-            }
-            .buttonStyle(.plain)
-            .disabled(model.isRemoving)
-            .confirmationDialog("移除设备？", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-                Button("移除设备", role: .destructive) {
-                    Task {
-                        await model.remove(source)
-                        if !model.sources.contains(where: { $0.id == source.id }) { dismiss() }
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("将移除本机到该设备的授权连接和缓存。")
-            }
+    private func removal(_ source: PairedSource) -> some View {
+        Button(role: .destructive) { confirmingRemoval = true } label: {
+            Label(mobileText("移除此数据源", "Remove This Source"), systemImage: "trash")
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(MeterColors.danger)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .modifier(MeterInset(radius: 12, fill: MeterColors.dangerFill))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MeterColors.danger.opacity(0.35)))
         }
-        .modifier(MeterCard(padding: 0))
+        .buttonStyle(.plain)
+        .disabled(model.isRemoving)
+        .confirmationDialog(tr("移除设备？"), isPresented: $confirmingRemoval, titleVisibility: .visible) {
+            Button(tr("移除设备"), role: .destructive) {
+                Task {
+                    await model.remove(source)
+                    if !model.sources.contains(where: { $0.id == source.id }) { dismiss() }
+                }
+            }
+            Button(tr("取消"), role: .cancel) {}
+        } message: {
+            Text(tr("将移除本机到该设备的授权连接和缓存。"))
+        }
     }
 
     @ViewBuilder
     private func pathMenu(_ path: DevicePath, in plan: PathPlan) -> some View {
         if path.kind != .relay || plan.paths.count > 1 {
-            Menu {
+            MeterMenu(title: path.title + tr("操作"), identifier: "path-menu-" + path.id) {
                 if path.kind != .relay {
-                    Button("编辑路径", systemImage: "pencil") { editor = PathEdit(path: path) }
+                    Button(tr("编辑路径"), systemImage: "pencil") { editor = PathEdit(path: path) }
                 }
                 if plan.paths.count > 1 {
-                    Button("移除路径", systemImage: "trash", role: .destructive) { action = .removePath(path) }
+                    Button(tr("移除路径"), systemImage: "trash", role: .destructive) { action = .removePath(path) }
                 }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.muted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
-            }
-            .menuStyle(.borderlessButton)
-            .accessibilityLabel(path.title + "操作")
-            .accessibilityIdentifier("path-menu-" + path.id)
-        }
-    }
-
-    private func setting(_ label: String, symbol: String, opensPage: Bool = false, ink: Color = MeterColors.token) -> some View {
-        HStack {
-            Label(label, systemImage: symbol).foregroundStyle(ink)
-            Spacer(minLength: 5)
-            if opensPage {
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(MeterColors.muted).accessibilityHidden(true)
+                    .frame(width: 30, height: 30).modifier(MeterInset(radius: 10))
+                    .frame(width: 44, height: 44).contentShape(.rect)
             }
         }
-        .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-        .contentShape(.rect)
     }
 
     private func chooseSource(_ id: String) {
@@ -368,10 +358,10 @@ private enum TestFeedback: Equatable {
 
     var title: String {
         switch self {
-        case .testing: "正在测试路径"
-        case .success: "路径测试完成"
-        case .offline: "所有路径均不可达"
-        case .failed: "暂时无法测试路径"
+        case .testing: tr("正在测试路径")
+        case .success: tr("路径测试完成")
+        case .offline: tr("所有路径均不可达")
+        case .failed: tr("暂时无法测试路径")
         }
     }
 
@@ -447,25 +437,23 @@ private struct PathRow: View {
     var active = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            MeterIcon(symbol: path.symbol, tone: active ? .accent : .neutral)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(path.title).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.title)
-                    .lineLimit(2)
-                if path.displayAddress != path.title {
-                    Text(path.displayAddress).font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(MeterColors.muted).lineLimit(2)
-                }
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(path.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(MeterColors.title).lineLimit(2)
+                MeterBadge(title: active ? tr("当前使用") : tr("备用"), tone: active ? .accent : .neutral, size: 9, radius: 4)
+                Spacer(minLength: 2)
             }
-            Spacer(minLength: 0)
+            if path.displayAddress != path.title {
+                Text(path.displayAddress).font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(MeterColors.muted).lineLimit(2)
+            }
             if let check {
-                VStack(alignment: .trailing, spacing: 3) {
-                    if let latency = check.latency {
-                        Text(latency).font(.system(.caption, design: .monospaced, weight: .semibold))
-                    }
-                    MeterMeta(active ? "当前使用" : check.status.label)
+                let healthy = check.status == .available
+                HStack(spacing: 4) {
+                    MeterDot(ink: healthy ? MeterColors.success : MeterColors.warning, size: 5)
+                    Text([check.status.label, check.latency].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(healthy ? MeterColors.success : MeterColors.warning)
                 }
-                .foregroundStyle(active ? MeterColors.token : MeterColors.muted)
             }
         }
         .padding(.horizontal, 12)
@@ -519,7 +507,7 @@ private struct PathEditor: View {
         .tint(MeterColors.token)
         .safeAreaInset(edge: .top, spacing: 0) {
             MeterDrawerBar {
-                Text(path == nil ? "添加路径" : "编辑路径")
+                Text(path == nil ? tr("添加路径") : tr("编辑路径"))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 5)
                 MeterMeta(source.name, icon: "laptopcomputer").lineLimit(1)
@@ -536,17 +524,17 @@ private struct PathEditor: View {
 
     private var addressCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MeterMeta("名称（选填）")
-            TextField("例如 家里", text: $name)
+            MeterMeta(tr("名称（选填）"))
+            TextField(tr("例如 家里"), text: $name)
                 .focused($focus, equals: .name)
                 .submitLabel(.next)
                 .onSubmit { focus = .address }
                 .frame(minHeight: 32)
-                .accessibilityLabel("路径名称")
+                .accessibilityLabel(tr("路径名称"))
                 .accessibilityIdentifier("path-name")
             MeterDivider()
-            MeterMeta("地址")
-            TextField("IP 或域名:端口", text: $address)
+            MeterMeta(tr("地址"))
+            TextField(tr("IP 或域名:端口"), text: $address)
                 .font(.system(.body, design: .monospaced))
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -554,7 +542,7 @@ private struct PathEditor: View {
                 .submitLabel(.go)
                 .focused($focus, equals: .address)
                 .onSubmit { start() }
-                .accessibilityLabel("IP 或域名（含端口）")
+                .accessibilityLabel(tr("IP 或域名（含端口）"))
                 .accessibilityIdentifier("path-address")
                 .frame(minHeight: 34)
         }
@@ -566,15 +554,15 @@ private struct PathEditor: View {
     private var verificationCard: some View {
         if let verification {
             VStack(alignment: .leading, spacing: 4) {
-                Label("已验证为\(source.name)", systemImage: "checkmark.shield")
+                Label(tr("已验证为\(String(describing: source.name))"), systemImage: "checkmark.shield")
                     .foregroundStyle(MeterColors.success)
-                if let latency = verification.latency { MeterMeta("连接延迟 · \(latency)") }
-                Button("修改信息") { clear(); focus = .address }.modifier(MeterAction(.link))
+                if let latency = verification.latency { MeterMeta(tr("连接延迟 · \(String(describing: latency))")) }
+                Button(tr("修改信息")) { clear(); focus = .address }.modifier(MeterAction(.link))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(MeterCard())
         } else if duplicate || failure != nil {
-            MeterNotice(duplicate ? "此地址已添加" : failure?.label ?? "", failureText,
+            MeterNotice(duplicate ? tr("此地址已添加") : failure?.label ?? "", failureText,
                         tone: .warning, icon: "exclamationmark.circle")
         }
     }
@@ -586,7 +574,7 @@ private struct PathEditor: View {
                 if model.paths.save(verification, for: source) { dismiss() }
                 else { clear(); duplicate = true }
             } label: {
-                Label("保存路径", systemImage: "checkmark")
+                Label(tr("保存路径"), systemImage: "checkmark")
             }
             .modifier(MeterAction())
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -595,15 +583,15 @@ private struct PathEditor: View {
             Button { request = nil } label: {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text("取消测试")
+                    Text(tr("取消测试"))
                 }
             }
             .modifier(MeterAction())
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityHint("正在验证设备身份与读取权限")
+            .accessibilityHint(tr("正在验证设备身份与读取权限"))
         } else {
             Button(action: start) {
-                Label(failure == nil ? "测试连接" : "重新测试", systemImage: "waveform.path")
+                Label(failure == nil ? tr("测试连接") : tr("重新测试"), systemImage: "waveform.path")
             }
             .modifier(MeterAction())
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -613,12 +601,12 @@ private struct PathEditor: View {
     }
 
     private var failureText: String {
-        if duplicate { return "该连接地址已属于这台设备。" }
+        if duplicate { return tr("该连接地址已属于这台设备。") }
         switch failure {
-        case .invalid: return "请填写有效的 IP 或域名和端口。"
-        case .mismatch: return "该地址的设备身份与\(source.name)不一致。请检查地址和端口。"
-        case .unauthorized: return "请在桌面 TokenMeter 检查这台移动设备的只读授权。"
-        default: return "请检查端口、网络和桌面设备状态后重试。"
+        case .invalid: return tr("请填写有效的 IP 或域名和端口。")
+        case .mismatch: return tr("该地址的设备身份与\(String(describing: source.name))不一致。请检查地址和端口。")
+        case .unauthorized: return tr("请在桌面 TokenMeter 检查这台移动设备的只读授权。")
+        default: return tr("请检查端口、网络和桌面设备状态后重试。")
         }
     }
 
@@ -672,7 +660,7 @@ private struct PathOrderEditor: View {
                 }
                 .onMove { from, to in draft.move(fromOffsets: from, toOffset: to) }
             } footer: {
-                Text("优先连接排在最上方的可达路径。")
+                Text(tr("优先连接排在最上方的可达路径。"))
                     .foregroundStyle(MeterColors.muted)
             }
         }
@@ -681,12 +669,14 @@ private struct PathOrderEditor: View {
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .top, spacing: 0) {
             MeterDrawerBar {
-                Text("编辑路径顺序").accessibilityAddTraits(.isHeader)
+                Text(tr("编辑路径顺序")).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("完成") { save(draft); dismiss() }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(MeterColors.token)
-                    .frame(minHeight: 44)
+                Button { save(draft); dismiss() } label: {
+                    Text(tr("完成")).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.token)
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle().inset(by: -2))
+                }
+                .buttonStyle(.plain)
             }
         }
         .presentationDetents([.pathEditor, .large], selection: $detent)
@@ -696,12 +686,12 @@ private struct PathOrderEditor: View {
 
     private func orderRow(_ path: DevicePath, position: Int) -> some View {
         HStack(spacing: 10) {
-            Text(position.formatted())
+            Text(position.formatted(.number.locale(MobileStrings.locale)))
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .foregroundStyle(position == 1 ? MeterColors.token : MeterColors.muted)
                 .frame(width: 28, height: 28)
                 .background(MeterColors.selection, in: .rect(cornerRadius: 8))
-                .accessibilityLabel("优先级 \(position)")
+                .accessibilityLabel(tr("优先级 \(String(describing: position))"))
             VStack(alignment: .leading, spacing: 3) {
                 Text(path.title).font(.subheadline.weight(.semibold))
                     .foregroundStyle(MeterColors.title).lineLimit(1)

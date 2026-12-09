@@ -2,32 +2,51 @@ import SwiftUI
 import UIKit
 
 enum MeterColors {
-    static let canvas = desktop(\.background)
-    static let surface = desktop(\.surface)
-    static let text = desktop(\.text)
-    static let title = adaptive(0xeff7ff, CoolnightPalette.light.title)
-    static let muted = adaptive(0x86a7c0, CoolnightPalette.light.axis)
-    static let line = adaptive(0x18364c, CoolnightPalette.light.border)
-    static let edge = adaptive(0x2b5871, 0xb9d2e3)
-    static let raised = adaptive(0x09253b, CoolnightPalette.light.inset)
-    static let hero = adaptive(0x072338, CoolnightPalette.light.surface)
-    static let heroEdge = adaptive(0x24546e, 0xb9d2e3)
-    static let token = adaptive(CoolnightPalette.dark.chart, CoolnightPalette.light.accent)
-    static let cost = adaptive(0xb4aeff, CoolnightPalette.light.cost)
-    static let tokenBar = adaptive(0x255f7c, 0x85b7cf)
-    static let costBar = adaptive(0x5a518b, 0xb7aee7)
-    static let selection = adaptive(0x0e3146, 0xdceef8)
-    static let primary = desktop(\.chart)
-    static let onPrimary = adaptive(0x011423, CoolnightPalette.light.title)
-    static let warning = adaptive(0xffcc7a, 0x795100)
-    static let warningFill = adaptive(0x36291f, 0xfff2d7)
-    static let success = adaptive(0x77dfc1, 0x00654e)
-    static let successFill = adaptive(0x0c302e, 0xe1f5ef)
-    static let danger = adaptive(0xff9c98, 0xa52d32)
-    static let dangerFill = adaptive(0x38252e, 0xfdecef)
+    static let canvas = adaptive(MeterPalette.canvas)
+    static let sidebar = adaptive(MeterPalette.sidebar)
+    static let surface = adaptive(MeterPalette.surface)
+    static let raised = adaptive(MeterPalette.raised)
+    static let selection = adaptive(MeterPalette.selection)
+    static let line = adaptive(MeterPalette.line)
+    static let edge = adaptive(MeterPalette.edge)
+    static let text = adaptive(MeterPalette.text)
+    static let secondary = adaptive(MeterPalette.secondary)
+    static let muted = adaptive(MeterPalette.muted)
+    static let token = adaptive(MeterPalette.token)
+    static let primary = adaptive(MeterPalette.primary)
+    static let onPrimary = adaptive(MeterPalette.onPrimary)
+    static let cost = adaptive(MeterPalette.cost)
+    static let costFill = adaptive(MeterPalette.costFill)
+    static let tokenBar = adaptive(MeterPalette.tokenBar)
+    static let costBar = adaptive(MeterPalette.costBar)
+    static let success = adaptive(MeterPalette.success)
+    static let successFill = adaptive(MeterPalette.successFill)
+    static let warning = adaptive(MeterPalette.warning)
+    static let warningFill = adaptive(MeterPalette.warningFill)
+    static let danger = adaptive(MeterPalette.danger)
+    static let dangerFill = adaptive(MeterPalette.dangerFill)
+    static let anthropic = adaptive(MeterPalette.anthropic)
+    static let openAI = adaptive(MeterPalette.openAI)
+    static let google = adaptive(MeterPalette.google)
+    static let title = text
+    static let hero = surface
+    static let heroEdge = edge
+
+    static func provider(_ provider: String) -> Color {
+        switch provider {
+        case "anthropic", "claude", "claude-code": anthropic
+        case "openai", "codex": openAI
+        case "google", "antigravity", "antigravity-cli": google
+        default: muted
+        }
+    }
 
     static func activity(_ tokens: Int64, dark: Bool) -> (fill: Color, ink: Color) {
-        let band = CoolnightPalette.activityBands.last { tokens >= $0.minimumTokens }
+        guard tokens > 0 else {
+            let zero = MeterPalette.activityBands[0]
+            return (Color(uiColor: color(dark ? zero.dark : zero.light)), muted)
+        }
+        let band = MeterPalette.activityBands.last { tokens >= $0.minimumTokens }
         let rgb = dark ? band?.dark : band?.light
         guard let rgb else { return (raised, title) }
         func linear(_ shift: Int) -> Double {
@@ -38,20 +57,71 @@ enum MeterColors {
         return (Color(uiColor: color(rgb)), luminance > 0.179 ? .black : .white)
     }
 
-    private static func desktop(_ key: KeyPath<CoolnightPalette, UInt32>) -> Color {
-        adaptive(CoolnightPalette.dark[keyPath: key], CoolnightPalette.light[keyPath: key])
+    private static func adaptive(_ pair: (dark: MeterPalette.Color, light: MeterPalette.Color)) -> Color {
+        Color(uiColor: UIColor { trait in
+            let value = trait.userInterfaceStyle == .dark ? pair.dark : pair.light
+            return color(value.rgb, opacity: value.opacity)
+        })
     }
 
-    private static func adaptive(_ dark: UInt32, _ light: UInt32) -> Color {
-        Color(uiColor: UIColor { trait in color(trait.userInterfaceStyle == .dark ? dark : light) })
-    }
-
-    private static func color(_ rgb: UInt32) -> UIColor {
+    private static func color(_ rgb: UInt32, opacity: Double = 1) -> UIColor {
         UIColor(
             red: CGFloat((rgb >> 16) & 0xff) / 255,
             green: CGFloat((rgb >> 8) & 0xff) / 255,
             blue: CGFloat(rgb & 0xff) / 255,
-            alpha: 1
+            alpha: opacity
         )
+    }
+}
+
+enum MeterTone {
+    case neutral, accent, warning, success, danger
+
+    var ink: Color {
+        switch self {
+        case .neutral: MeterColors.muted
+        case .accent: MeterColors.token
+        case .warning: MeterColors.warning
+        case .success: MeterColors.success
+        case .danger: MeterColors.danger
+        }
+    }
+
+    var fill: Color {
+        switch self {
+        case .neutral: MeterColors.raised
+        case .accent: MeterColors.selection
+        case .warning: MeterColors.warningFill
+        case .success: MeterColors.successFill
+        case .danger: MeterColors.dangerFill
+        }
+    }
+}
+
+func quotaTone(_ window: UsageReport.Quota.Window, at date: Date) -> MeterTone {
+    switch QuotaHealth(window, at: date) {
+    case .neutral: .neutral
+    case .danger: .danger
+    case .warning: .warning
+    case .success: .success
+    }
+}
+
+struct QuotaMeter: View {
+    let fraction: Double
+    let ink: Color
+    var height: CGFloat = 5
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = fraction.isFinite ? min(1, max(0, fraction)) * geometry.size.width : 0
+            Capsule()
+                .fill(MeterColors.raised)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(ink).frame(width: width)
+                }
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
     }
 }

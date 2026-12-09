@@ -4,7 +4,7 @@ import SwiftUI
 enum UsageMetric: CaseIterable, Hashable {
     case tokens, cost
 
-    var label: String { self == .tokens ? "Token" : "估算费用" }
+    var label: String { self == .tokens ? "Token" : tr("估算费用") }
     var ink: Color { self == .tokens ? MeterColors.token : MeterColors.cost }
     var fill: Color { self == .tokens ? MeterColors.tokenBar : MeterColors.costBar }
 
@@ -14,13 +14,13 @@ enum UsageMetric: CaseIterable, Hashable {
         return number == 0 && unknown > 0 ? nil : number
     }
 
-    func display(_ totals: UsageTotals, singleDay: Bool = false) -> String {
+    func display(_ totals: UsageTotals, singleDay: Bool = false, includesUnit: Bool = true) -> String {
         switch self {
         case .tokens:
             let compact = UsageText.tokens(totals.tokens, unknown: totals.unknownTokens, singleDay: singleDay)
-            return compact == "—" ? "Token 未知" : compact + " Token"
+            return includesUnit ? (compact == "—" ? tr("Token 未知") : compact + " Token") : compact
         case .cost:
-            return UsageText.dollars(totals.costMicros, unknown: totals.unknownCost)
+            return UsageText.estimate(totals.costMicros, unknown: totals.unknownCost)
         }
     }
 }
@@ -30,6 +30,9 @@ struct UsageTrends: View {
     let history: [UsageDayReading]
     @Binding var day: String?
     @Binding var metric: UsageMetric
+    var compact = false
+    var showWeekly: (() -> Void)?
+    var wide = false
 
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -39,36 +42,58 @@ struct UsageTrends: View {
     private var selectedDay: String {
         if let day, dates.contains(day) { day } else { snapshot.day }
     }
-    private var amount: String { readings[selectedDay].map { metric.display($0, singleDay: true) } ?? "未读取" }
+    private var amount: String { readings[selectedDay].map { metric.display($0, singleDay: true) } ?? tr("未读取") }
 
     var body: some View {
         let summary = DailyUsage.totals(for: dates, readings: readings)
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 8) {
-                    MeterMeta("近 7 天合计")
+        VStack(alignment: .leading, spacing: 7) {
+            if compact {
+                HStack(spacing: 8) {
+                    Text(tr("近 7 天脉搏")).font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MeterColors.title).accessibilityAddTraits(.isHeader)
+                    if let totals = summary.value {
+                        HStack(spacing: 4) {
+                            Text(UsageText.tokens(totals.tokens, unknown: totals.unknownTokens))
+                                .foregroundStyle(MeterColors.token)
+                            Text("·").foregroundStyle(MeterColors.muted)
+                            Text(UsageText.estimate(totals.costMicros, unknown: totals.unknownCost))
+                                .foregroundStyle(MeterColors.cost)
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        if wide && summary.readDays > 0 && totals.unknownTokens == 0 {
+                            Text(mobileText("日均 ", "Avg ") + UsageText.tokens(totals.tokens / Int64(summary.readDays)))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(MeterColors.token).lineLimit(1)
+                        }
+                        if totals.unknownCost > 0 {
+                            MeterBadge(title: UsageText.unpriced(totals.unknownCost), tone: .warning, size: 9, radius: 5)
+                        }
+                    }
                     Spacer(minLength: 0)
-                    selector.frame(maxWidth: 155)
+                    if let showWeekly {
+                        Button(tr("周报"), systemImage: "chevron.right", action: showWeekly)
+                            .labelStyle(MeterTrailingIcon())
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(MeterColors.token).buttonStyle(.plain)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    MeterMeta("近 7 天合计")
+            } else {
+                HStack {
+                    Text(tr("近 7 天趋势")).font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(MeterColors.title).accessibilityAddTraits(.isHeader)
+                    Spacer()
                     selector
                 }
             }
-            if let totals = summary.value {
-                UsageMetrics(totals)
-                    .accessibilityIdentifier("recent-usage-totals")
-            } else {
-                MeterMeta(summary.readDays == 0 ? "暂无读数" : "汇总超出显示范围")
-            }
             if summary.readDays < dates.count {
-                MeterMeta("已读取 \(summary.readDays) / \(dates.count) 天")
+                MeterMeta(tr("已读取 \(String(describing: summary.readDays)) / \(String(describing: dates.count)) 天"))
             }
-            MeterDivider()
             chart
             if day != nil { caption }
         }
-        .modifier(MeterCard())
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .modifier(MeterCard(padding: 0, radius: 14))
         .accessibilityIdentifier("overview-trend")
     }
 
@@ -84,7 +109,7 @@ struct UsageTrends: View {
     }
 
     private var selector: some View {
-        MeterChoice(title: "趋势口径", choices: UsageMetric.allCases, selection: $metric, label: \.label, compact: true)
+        MeterChoice(title: tr("趋势口径"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : mobileText("花费", "Cost") }, compact: true, styled: true)
     }
 
     private var chart: some View {
@@ -94,11 +119,11 @@ struct UsageTrends: View {
         return Chart(dates, id: \.self) { key in
             let totals = dayReadings[key]
             let value = totals.flatMap(metric.value)
-            BarMark(x: .value("日期", key), y: .value(metric.label, Double(value ?? 0) / divisor), width: .ratio(0.52))
+            BarMark(x: .value(tr("日期"), key), y: .value(metric.label, Double(value ?? 0) / divisor), width: .ratio(0.62))
                 .cornerRadius(4)
-                .foregroundStyle(key == selectedDay ? metric.ink : metric.fill)
+                .foregroundStyle(key == (compact ? snapshot.day : selectedDay) ? metric.ink : metric.fill)
                 .accessibilityLabel(UsageDay.display(key))
-                .accessibilityValue(totals.map { metric.display($0, singleDay: true) } ?? "未读取")
+                .accessibilityValue(totals.map { metric.display($0, singleDay: true) } ?? tr("未读取"))
         }
         .chartXSelection(value: selection)
         .chartPlotStyle { $0.modifier(MeterChartReveal()) }
@@ -106,27 +131,19 @@ struct UsageTrends: View {
             AxisMarks(values: dates) { value in
                 AxisValueLabel {
                     if let key = value.as(String.self) {
-                        Text(UsageDay.date(key)?.formatted(.dateTime.day().locale(Locale(identifier: "en_US_POSIX"))) ?? "")
-                            .foregroundStyle(MeterColors.muted)
+                        let today = key == UsageDay.key(at: .now)
+                        Text(today ? mobileText("今日", "Today") : String(key.suffix(2)))
+                            .font(.system(size: 9, weight: today ? .bold : .medium))
+                            .foregroundStyle(today ? MeterColors.token : MeterColors.muted)
                     }
                 }
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 3])).foregroundStyle(MeterColors.line)
-                AxisValueLabel {
-                    if let amount = value.as(Double.self), amount >= 0, amount < Double(Int64.max) {
-                        Text(metric == .tokens ? UsageText.tokens(Int64(amount), singleDay: true) : amount.formatted(.number.precision(.fractionLength(0...1))))
-                            .foregroundStyle(MeterColors.muted)
-                    }
-                }
-            }
-        }
-        .frame(height: type.isAccessibilitySize ? 148 : 77)
+        .chartYAxis(.hidden)
+        .frame(height: type.isAccessibilitySize ? 148 : wide ? 120 : 64)
         .animation(reduceMotion ? nil : .smooth(duration: 0.58), value: metric)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selectedDay)
-        .accessibilityLabel("近七日\(metric.label)趋势")
+        .accessibilityLabel(tr("近七日\(String(describing: metric.label))趋势"))
         .accessibilityAdjustableAction { direction in
             guard let index = dates.firstIndex(of: selectedDay) else { return }
             switch direction {

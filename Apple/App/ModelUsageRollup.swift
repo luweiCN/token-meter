@@ -14,12 +14,21 @@ enum ModelVendor: String {
     case meta = "Meta"
     case mistral = "Mistral"
 
+    var indicator: Color {
+        switch self {
+        case .anthropic: MeterColors.anthropic
+        case .openAI: MeterColors.openAI
+        case .google: MeterColors.google
+        default: MeterColors.muted
+        }
+    }
+
     var name: String {
         switch self {
         case .xAI: "xAI"
-        case .alibabaCloud: "阿里云"
-        case .zhipu: "智谱"
-        case .moonshot: "月之暗面"
+        case .alibabaCloud: tr("阿里云")
+        case .zhipu: tr("智谱")
+        case .moonshot: tr("月之暗面")
         default: rawValue
         }
     }
@@ -37,6 +46,22 @@ enum ModelVendor: String {
 enum ModelSelection: Hashable {
     case agent(String)
     case model(String)
+
+    var title: String {
+        let key: String
+        switch self {
+        case .agent(let id): key = id.split(separator: "\u{0}", maxSplits: 1).last.map(String.init) ?? id
+        case .model(let id): key = id
+        }
+        return key == ModelNameNormalizer.unknown ? tr("未识别模型") : key
+    }
+
+    func matches(_ row: UsageReport.Model) -> Bool {
+        switch self {
+        case .agent(let id): return row.id == id
+        case .model(let id): return ModelUsageRollup.key(row.model) == id
+        }
+    }
 
     func entry(in models: [UsageReport.Model]) -> RankEntry? {
         switch self {
@@ -69,8 +94,10 @@ enum ModelUsageRollup {
             totals = totals.adding(RankEntry(row).totals)
         }
         let source = vendor(id)
-        return RankEntry(id: id, name: id == ModelNameNormalizer.unknown ? "未识别模型" : id,
-                         subtitle: source?.name, mark: source.map(RankEntry.Mark.vendor), totals: totals)
+        let agents = Set(rows.map { ProviderNames.label($0.agent) }).sorted().joined(separator: " / ")
+        return RankEntry(id: id, name: ModelSelection.model(id).title,
+                         subtitle: agents.isEmpty ? nil : agents, mark: source.map(RankEntry.Mark.vendor),
+                         totals: totals, cacheHit: UsageText.cacheHit(rows))
     }
 
     private static let families: [(vendor: ModelVendor, prefixes: [String])] = [
@@ -87,7 +114,7 @@ enum ModelUsageRollup {
         (.mistral, ["mistral-", "ministral-", "codestral-", "devstral-", "magistral-", "pixtral-", "voxtral-"])
     ]
 
-    private static func vendor(_ model: String) -> ModelVendor? {
+    static func vendor(_ model: String) -> ModelVendor? {
         if model == "o1" || model == "o3" || model == "o4" { return .openAI }
         return families.first { $0.prefixes.contains(where: model.hasPrefix) }?.vendor
     }

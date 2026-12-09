@@ -8,15 +8,15 @@ enum MeterWidgetKind: String {
 
     var title: String {
         switch self {
-        case .usage: "今日用量"
-        case .todayCost: "今日费用"
-        case .models: "今日模型排行"
-        case .devices: "今日设备用量"
-        case .reset: "下一次重置"
-        case .topDays: "七日消耗排行"
-        case .quota: "账户额度"
-        case .heatmap: "365 天用量"
-        case .circular, .rectangular: "锁屏额度"
+        case .usage: tr("今日用量")
+        case .todayCost: tr("今日费用")
+        case .models: tr("今日模型排行")
+        case .devices: tr("今日设备用量")
+        case .reset: tr("下一次重置")
+        case .topDays: tr("七日消耗排行")
+        case .quota: tr("账户额度")
+        case .heatmap: tr("365 天用量")
+        case .circular, .rectangular: tr("锁屏额度")
         }
     }
 
@@ -64,7 +64,7 @@ extension UsageSnapshot {
         let resetAt = formatter.string(from: date.addingTimeInterval(45 * 60))
         let quota = UsageReport.Quota(
             provider: "claude-code", account: "", observedAt: formatter.string(from: date),
-            windows: [.init(id: "five-hour", label: "5 小时", remainingPercent: 24,
+            windows: [.init(id: "five-hour", label: tr("5 小时"), remainingPercent: 24,
                             resetAt: resetAt, usedAmount: nil, remainingAmount: nil, totalAmount: nil, unit: nil)],
             balance: nil, balanceUnit: nil
         )
@@ -84,7 +84,7 @@ extension UsageSnapshot {
                                       costMicros: tokens / 8, unknownCost: 0, unknownTokens: 0)
             return UsageDayReading(day: UsageDay.key(at: day), totals: UsageTotals(reading))
         }
-        return Self(sourceID: "", sourceName: "示例设备", day: UsageDay.key(at: date),
+        return Self(sourceID: "", sourceName: tr("示例设备"), day: UsageDay.key(at: date),
                     receivedAt: date, report: report, dailyReadings: history, historyReadAt: date)
     }
 }
@@ -97,6 +97,7 @@ struct MeterWidgetFace: View {
     var compact = false
     var large = false
     var monochrome = false
+    var preferPrimaryWindow = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isLuminanceReduced) private var luminanceReduced
 
@@ -120,11 +121,11 @@ struct MeterWidgetFace: View {
                 case .rectangular: rectangular(snapshot)
                 }
             } else if kind == .circular {
-                Image(systemName: "link").accessibilityLabel("前往连接")
+                Image(systemName: "link").accessibilityLabel(tr("前往连接"))
             } else {
                 VStack(alignment: kind.isLockScreen ? .center : .leading, spacing: 4) {
                     heading(kind.title)
-                    Text("连接设备后查看").font(kind.isLockScreen ? .caption2 : .caption)
+                    Text(tr("连接设备后查看")).font(kind.isLockScreen ? .caption2 : .caption)
                 }
                 .multilineTextAlignment(kind.isLockScreen ? .center : .leading)
                 .accessibilityElement(children: .combine)
@@ -140,8 +141,11 @@ struct MeterWidgetFace: View {
     private var secondary: Color { monochrome ? .secondary : MeterColors.muted }
 
     private func heading(_ title: String) -> some View {
-        Label(title, systemImage: kind.symbol)
-            .font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.72)
+        HStack(spacing: 5) {
+            Image(systemName: kind.symbol).foregroundStyle(token).accessibilityHidden(true)
+            Text(title).foregroundStyle(monochrome ? secondary : MeterColors.secondary)
+        }
+        .font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.72)
     }
 
     private func rankingHeading(_ title: String, snapshot: UsageSnapshot) -> some View {
@@ -149,7 +153,7 @@ struct MeterWidgetFace: View {
             heading(title)
             Spacer(minLength: 0)
             if snapshot.isStale(at: date) {
-                Text("缓存").font(.caption2).foregroundStyle(monochrome ? secondary : MeterColors.warning)
+                Text(tr("缓存")).font(.caption2).foregroundStyle(monochrome ? secondary : MeterColors.warning)
             }
         }
     }
@@ -158,7 +162,7 @@ struct MeterWidgetFace: View {
     private func usage(_ snapshot: UsageSnapshot) -> some View {
         let report = snapshot.report
         let device = item.flatMap { id in report.devices.first { $0.id == id } }
-        let title = snapshot.isToday(at: date) ? kind.title : snapshot.displayDay + "用量"
+        let title = snapshot.isToday(at: date) ? kind.title : snapshot.displayDay + " · " + tr("用量")
         let totals = device.map {
             UsageTotals(tokens: $0.tokens, costMicros: $0.costMicros, unknownTokens: $0.unknownTokens, unknownCost: $0.unknownCost)
         } ?? UsageTotals(report)
@@ -173,8 +177,14 @@ struct MeterWidgetFace: View {
                     Spacer(minLength: 2)
                     usageNumbers(totals, stacked: true)
                     Spacer(minLength: 2)
-                    Text(device?.name ?? "\(report.devices.count) 台设备")
-                        .font(.caption).foregroundStyle(secondary).lineLimit(1)
+                    HStack(spacing: 3) {
+                        Text(device?.name ?? tr("\(String(describing: report.devices.count)) 台设备"))
+                            .foregroundStyle(secondary)
+                        Spacer(minLength: 0)
+                        Text(mobileText("API 等值", "API eq.")).font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(cost).padding(.horizontal, 4).padding(.vertical, 2)
+                            .background(monochrome ? Color.secondary.opacity(0.12) : MeterColors.costFill, in: .rect(cornerRadius: 4))
+                    }.font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
                 } else if let device {
                     usageNumbers(totals)
                     let share = report.tokens > 0 ? Double(device.tokens) / Double(report.tokens) : nil
@@ -187,7 +197,7 @@ struct MeterWidgetFace: View {
                     if let share { ProgressView(value: min(1, share)).tint(token) }
                     Spacer(minLength: 0)
                 } else {
-                    Text("暂无所选设备的用量").font(.caption2)
+                    Text(tr("暂无所选设备的用量")).font(.caption2)
                 }
             }
         }
@@ -199,15 +209,16 @@ struct MeterWidgetFace: View {
         return layout {
             number(UsageText.tokens(totals.tokens, unknown: totals.unknownTokens, singleDay: true),
                    ink: token, size: stacked ? .largeTitle : mediumSize)
-                .accessibilityLabel(totals.unknownTokens > 0 && totals.tokens == 0 ? "Token 未知" : "\(totals.tokens) Token")
+                .accessibilityLabel(totals.unknownTokens > 0 && totals.tokens == 0 ? tr("Token 未知") : "\(totals.tokens) Token")
                 .widgetAccentable()
-            number(UsageText.dollars(totals.costMicros, unknown: totals.unknownCost), ink: cost, size: .headline)
+            number(UsageText.estimate(totals.costMicros, unknown: totals.unknownCost), ink: cost, size: .headline)
+            if stacked && totals.unknownCost > 0 { unpriced(totals.unknownCost) }
         }
     }
 
     private func todayCost(_ snapshot: UsageSnapshot) -> some View {
         let report = snapshot.report
-        return dailyRankingFace(snapshot.isToday(at: date) ? kind.title : snapshot.displayDay + "费用",
+        return dailyRankingFace(snapshot.isToday(at: date) ? kind.title : snapshot.displayDay + " · " + tr("费用"),
                                 snapshot: snapshot, totals: UsageTotals(report), costOnly: true) { padding in
             modelRows(report, byCost: true, padding: padding)
         }
@@ -215,11 +226,11 @@ struct MeterWidgetFace: View {
 
     private func rankings(_ snapshot: UsageSnapshot, devices: Bool) -> some View {
         let report = snapshot.report
-        let title = snapshot.isToday(at: date) ? kind.title : snapshot.displayDay + (devices ? "设备用量" : "模型排行")
+        let title = snapshot.isToday(at: date) ? kind.title : snapshot.displayDay + " · " + (devices ? tr("设备用量") : tr("模型排行"))
         return dailyRankingFace(title, snapshot: snapshot, totals: UsageTotals(report)) { padding in
             if devices {
                 let rows = report.devices.filter { $0.tokens > 0 || $0.costMicros > 0 }.sorted { $0.tokens > $1.tokens }
-                if rows.isEmpty { Text("暂无设备用量").font(.caption) }
+                if rows.isEmpty { Text(tr("暂无设备用量")).font(.caption) }
                 if report.devices.count == 1, let device = rows.first {
                     rankingRow(device.name, symbol: "laptopcomputer", padding: padding)
                     modelRows(report, byCost: false, limit: 2, padding: padding)
@@ -241,9 +252,12 @@ struct MeterWidgetFace: View {
         GeometryReader { geometry in
             let roomy = geometry.size.height >= 124
             VStack(alignment: .leading, spacing: roomy ? 5 : 3) {
-                rankingHeading(title, snapshot: snapshot)
+                HStack {
+                    rankingHeading(title, snapshot: snapshot)
+                    if totals.unknownCost > 0 { unpriced(totals.unknownCost) }
+                }
                 if costOnly {
-                    number(UsageText.dollars(totals.costMicros, unknown: totals.unknownCost),
+                    number(UsageText.estimate(totals.costMicros, unknown: totals.unknownCost),
                            ink: cost, size: roomy ? .title : .title2).widgetAccentable()
                 } else {
                     usageNumbers(totals, mediumSize: roomy ? .title2 : .title3)
@@ -281,17 +295,23 @@ struct MeterWidgetFace: View {
     }
 
     private func reset(_ snapshot: UsageSnapshot) -> some View {
-        let next = UsageReport.upcomingResets(in: snapshot.report.quotaAccounts, at: date).first
+        let report = snapshot.report
+        let next = UsageReport.upcomingResets(in: report.quotaAccounts, at: date).first
+        let reading = next.map { AccountReading(quota: $0.quota, window: $0.window, report: report) }
         return VStack(alignment: .leading, spacing: 6) {
-            quotaHeading(snapshot, readings: next.map { [AccountReading(quota: $0.quota, window: $0.window)] } ?? [])
-            if let next {
+            quotaHeading(snapshot, readings: reading.map { [$0] } ?? [])
+            if let next, let reading {
                 Spacer(minLength: 2)
-                account(next.quota, window: next.window)
+                shortAccount(reading)
                 countdown(next.reset)
+                let amount = value(next.window)
+                Text(next.window.remainingPercent == nil ? amount : mobileText("剩余 " + amount, amount + " left"))
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(quotaInk(next.window))
+                    .lineLimit(1).minimumScaleFactor(0.75)
                 Spacer(minLength: 2)
                 absoluteReset(next.reset)
             } else {
-                Text("重置时间未知").font(.caption)
+                Text(tr("重置时间未知")).font(.caption)
             }
         }
     }
@@ -299,9 +319,9 @@ struct MeterWidgetFace: View {
     private func topDays(_ snapshot: UsageSnapshot) -> some View {
         let rows = DailyUsage.highestDays(in: snapshot).prefix(large ? 7 : 3)
         return VStack(alignment: .leading, spacing: large ? 12 : 7) {
-            rankingHeading(large ? kind.title : "七日消耗 Top 3", snapshot: snapshot)
+            rankingHeading(large ? kind.title : tr("七日消耗 Top 3"), snapshot: snapshot)
             if rows.isEmpty {
-                Text("暂无近七日用量").font(.caption)
+                Text(tr("暂无近七日用量")).font(.caption)
             } else {
                 VStack(spacing: large ? 7 : 4) {
                     ForEach(rows) { reading in
@@ -333,8 +353,19 @@ struct MeterWidgetFace: View {
     private struct AccountReading: Identifiable {
         let quota: UsageReport.Quota
         let window: UsageReport.Quota.Window
+        let accountLabel: String?
         var id: String { quota.id }
         var observedAt: Date? { quota.observed(window) }
+
+        init(quota: UsageReport.Quota, window: UsageReport.Quota.Window, report: UsageReport) {
+            self.quota = quota
+            self.window = window
+            accountLabel = report.quotaLabel(quota, among: report.quotaAccounts)
+        }
+
+        func title(_ provider: String) -> String {
+            accountLabel.map { provider + " " + $0 } ?? provider
+        }
 
         func isCached(in snapshot: UsageSnapshot, at date: Date) -> Bool {
             snapshot.offlineSince != nil || window.hasReset(at: date) ||
@@ -345,19 +376,22 @@ struct MeterWidgetFace: View {
     private func quotaHeading(_ snapshot: UsageSnapshot, readings: [AccountReading]) -> some View {
         let cached = readings.filter { $0.isCached(in: snapshot, at: date) }
         return HStack(spacing: 4) {
-            heading(kind.title)
+            heading(compact && kind == .quota ? tr("额度") : kind.title)
             Spacer(minLength: 0)
             if !cached.isEmpty {
-                let prefix = cached.count == readings.count ? "缓存" : "含缓存"
+                let prefix = cached.count == readings.count ? tr("缓存") : tr("含缓存")
                 let oldest = cached.compactMap(\.observedAt).min()
-                let stamp = oldest.map { reading in
-                    if compact, !Calendar.current.isDate(reading, inSameDayAs: date) { return MeterDate.shortDay(reading) }
-                    return MeterDate.shortStamp(reading, relativeTo: date)
+                let stamp = oldest.map { MeterDate.shortStamp($0, relativeTo: date) }
+                ViewThatFits(in: .horizontal) {
+                    if !compact, let stamp { Text("\(prefix) · \(stamp)").fixedSize() }
+                    Text(prefix).fixedSize()
                 }
-                Text(stamp.map { "\(prefix) · \($0)" } ?? prefix)
-                    .font(.caption2).foregroundStyle(monochrome ? secondary : MeterColors.warning)
-                    .lineLimit(1).minimumScaleFactor(0.72)
-                    .accessibilityLabel(oldest.map { "\(prefix) · \(MeterDate.absolute($0))" } ?? prefix)
+                .font(.caption2).foregroundStyle(monochrome ? secondary : MeterColors.warning)
+                .lineLimit(1)
+                .accessibilityLabel(oldest.map { "\(prefix) · \(MeterDate.absolute($0))" } ?? prefix)
+            } else if kind == .quota && !compact {
+                Text(mobileText("\(readings.count) 个账户", "\(readings.count) accounts"))
+                    .font(.system(size: 9)).foregroundStyle(secondary).lineLimit(1)
             }
         }
     }
@@ -369,12 +403,19 @@ struct MeterWidgetFace: View {
         let rows: [AccountReading]
         if compact {
             rows = report.widgetQuotaWindow(on: date, account: item).map {
-                [AccountReading(quota: $0.quota, window: $0.window)]
+                [AccountReading(quota: $0.quota, window: $0.window, report: report)]
             } ?? []
         } else {
-            rows = Array(accounts.compactMap { quota in
-                report.widgetQuotaWindow(on: date, account: quota.id).map { AccountReading(quota: $0.quota, window: $0.window) }
-            }.prefix(5))
+            let reading = accounts.compactMap { quota in
+                let window = item == nil ? quota.summaryWindow(at: date) : report.widgetQuotaWindow(on: date, account: quota.id)?.window
+                return window.map { AccountReading(quota: quota, window: $0, report: report) }
+            }
+            if item == nil, reading.count >= 4 {
+                let leading = ["claude-code", "codex"].compactMap { provider in reading.first { $0.quota.provider == provider } }
+                rows = Array((leading + reading.filter { candidate in !leading.contains { $0.id == candidate.id } }).prefix(5))
+            } else {
+                rows = Array(reading.prefix(5))
+            }
         }
         return VStack(alignment: .leading, spacing: 7) {
             quotaHeading(snapshot, readings: rows)
@@ -384,20 +425,20 @@ struct MeterWidgetFace: View {
                     quotaNumber(row, size: .largeTitle)
                     quotaProgress(row)
                     Spacer(minLength: 0)
-                    account(row.quota, window: row.window)
+                    account(row)
                 }
                 .accessibilityElement(children: .combine)
             } else if rows.count == 1, let row = rows.first {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        account(row.quota, window: row.window)
+                        account(row)
                         Spacer(minLength: 4)
                         quotaNumber(row, size: .largeTitle)
                     }
                     quotaProgress(row)
                     if snapshot.isToday(at: date), let today = row.quota.todayUsage {
                         HStack(spacing: 6) {
-                            Text("今日").font(.caption2).foregroundStyle(secondary)
+                            Text(tr("今日")).font(.caption2).foregroundStyle(secondary)
                             number(UsageText.tokens(today.tokens, unknown: today.unknownTokens, singleDay: true), ink: token, size: .caption)
                             Spacer(minLength: 5)
                             number(UsageText.dollars(today.costMicros, unknown: today.unknownCost), ink: cost, size: .caption)
@@ -412,7 +453,7 @@ struct MeterWidgetFace: View {
                 HStack(spacing: 7) {
                     ForEach(rows) { row in
                         VStack(alignment: .leading, spacing: 5) {
-                            account(row.quota, window: row.window)
+                            account(row)
                             quotaNumber(row, size: .title2)
                             quotaProgress(row)
                         }
@@ -424,7 +465,7 @@ struct MeterWidgetFace: View {
             } else if rows.count == 3 {
                 VStack(spacing: 4) { ForEach(rows) { quotaListTile($0) } }
             } else if rows.isEmpty {
-                Text("暂无额度读数").font(.caption2)
+                Text(tr("暂无额度读数")).font(.caption2)
             } else {
                 VStack(spacing: 4) {
                     ForEach(Array(stride(from: 0, to: rows.count, by: 2)), id: \.self) { index in
@@ -441,7 +482,7 @@ struct MeterWidgetFace: View {
     private func quotaListTile(_ row: AccountReading, showsProgress: Bool = false) -> some View {
         VStack(spacing: 5) {
             HStack(spacing: 4) {
-                account(row.quota, window: row.window)
+                shortAccount(row)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 quotaNumber(row, size: .subheadline).layoutPriority(1)
             }
@@ -459,15 +500,27 @@ struct MeterWidgetFace: View {
     @ViewBuilder
     private func quotaProgress(_ row: AccountReading) -> some View {
         if let percent = row.window.remainingPercent {
-            ProgressView(value: min(1, max(0, percent / 100))).tint(quotaInk(row.window))
+            QuotaMeter(fraction: percent / 100, ink: quotaInk(row.window))
                 .animation(updateAnimation, value: percent)
                 .accessibilityHidden(true)
         }
     }
 
+    private func shortAccount(_ row: AccountReading) -> some View {
+        let quota = row.quota
+        return HStack(spacing: 4) {
+            if !monochrome {
+                Circle().fill(MeterColors.provider(quota.provider)).frame(width: 5, height: 5).accessibilityHidden(true)
+            }
+            let name = quota.provider == "claude-code" ? "Claude" : ProviderNames.shortLabel(quota.provider)
+            Text(row.title(name) + " · " + quota.shortWindow(row.window))
+                .font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.73).truncationMode(.middle)
+        }
+    }
+
     private func countdown(_ reset: Date) -> some View {
-        Text(reset, style: .relative)
-            .font(.system(.title2, design: .default, weight: .semibold).monospacedDigit())
+        Text(MeterDate.remaining(until: reset, from: date, compact: true, unitSymbols: true))
+            .font(.system(size: 25, weight: .bold, design: .monospaced))
             .foregroundStyle(token)
             .environment(\.locale, UsageDay.displayLocale)
             .lineLimit(1)
@@ -476,82 +529,104 @@ struct MeterWidgetFace: View {
     }
 
     private func absoluteReset(_ reset: Date) -> some View {
-        Label(MeterDate.absolute(reset), systemImage: "clock")
-            .font(.caption2).foregroundStyle(secondary).lineLimit(1).minimumScaleFactor(0.72)
+        Text(MeterDate.shortStamp(reset, relativeTo: date))
+            .font(.system(size: 10)).foregroundStyle(secondary).lineLimit(1).minimumScaleFactor(0.72)
+            .accessibilityLabel(MeterDate.absolute(reset))
     }
 
     private func heatmap(_ snapshot: UsageSnapshot) -> some View {
         let end = UsageDay.key(at: date)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 6) {
             if let year = UsageYear(through: end), let first = year.days.first {
-                HStack(spacing: 6) {
-                    heading(kind.title)
-                    Spacer(minLength: 3)
-                    Text(UsageDay.display(first) + " – " + UsageDay.display(end))
-                        .font(.caption2).foregroundStyle(secondary).lineLimit(1).minimumScaleFactor(0.75)
-                }
                 let readings = DailyUsage.readings(for: snapshot, history: snapshot.dailyReadings ?? [])
                 let active = year.days.filter { (readings[$0]?.tokens ?? 0) > 0 }.count
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    number(active.formatted(), ink: token, size: .title)
-                    Text("天有用量").font(.subheadline).foregroundStyle(secondary)
-                    Spacer(minLength: 2)
-                    if year.days.contains(where: { readings[$0] == nil }) {
-                        Text("有未读取日期").font(.caption2).foregroundStyle(secondary)
-                    }
-                }
-                WidgetYearHeatmap(year: year, readings: readings, today: end, monochrome: monochrome)
                 HStack(spacing: 4) {
-                    if snapshot.isStale(at: date) { freshness(snapshot, at: snapshot.historyReadAt) }
-                    Spacer()
-                    Text("低")
-                    ForEach(CoolnightPalette.activityBands, id: \.minimumTokens) { band in
+                    heading(kind.title)
+                    Spacer(minLength: 4)
+                    number(active.formatted(.number.locale(MobileStrings.locale)), ink: token, size: .caption)
+                    Text(mobileText("天有用量", "active days")).font(.system(size: 9)).foregroundStyle(secondary)
+                }.lineLimit(1)
+                WidgetYearHeatmap(year: year, readings: readings, today: end, monochrome: monochrome, folded: large)
+                HStack(spacing: 3) {
+                    let period = [first, end].compactMap(UsageDay.date).map {
+                        $0.formatted(.dateTime.year().month(.abbreviated).locale(MobileStrings.locale))
+                    }.joined(separator: " – ")
+                    Text(period).font(.system(size: 8, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.68)
+                    Spacer(minLength: 2)
+                    if snapshot.isStale(at: date) { Text(tr("缓存")).foregroundStyle(monochrome ? secondary : MeterColors.warning) }
+                    Text(tr("低"))
+                    ForEach(MeterPalette.activityBands, id: \.minimumTokens) { band in
                         HeatmapTile(reading: .known(band.minimumTokens), monochrome: monochrome)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 7, height: 7)
                     }
-                    Text("高")
+                    Text(tr("高"))
                 }
-                .font(.caption2)
-                .foregroundStyle(secondary)
-            } else {
-                heading(kind.title)
-            }
+                .font(.system(size: 8)).foregroundStyle(secondary)
+                .accessibilityHint(year.days.contains(where: { readings[$0] == nil }) ? tr("有未读取日期") : "")
+            } else { heading(kind.title) }
         }
     }
 
-    private func circular(_ snapshot: UsageSnapshot) -> some View {
-        let next = snapshot.report.widgetQuotaWindow(on: date, account: item, percentOnly: true)
-        let percent = next?.window.remainingPercent ?? 0
-        return Gauge(value: min(100, max(0, percent)), in: 0...100) {
-            EmptyView()
-        } currentValueLabel: {
-            if let next { Text(value(next.window)).lineLimit(1).minimumScaleFactor(0.5) }
-            else { Text("—") }
+    private func lockReading(_ snapshot: UsageSnapshot, percentOnly: Bool = false) -> (quota: UsageReport.Quota, window: UsageReport.Quota.Window)? {
+        let report = snapshot.report
+        if preferPrimaryWindow, let item, let quota = report.quotaAccount(matching: item),
+           let window = quota.summaryWindow(at: date), !percentOnly || window.remainingPercent != nil {
+            return (quota, window)
         }
-        .gaugeStyle(.accessoryCircular)
-        .accessibilityLabel(next.map { "\($0.quota.name) \($0.quota.displayName(for: $0.window)) \(value($0.window))" } ?? "余量未知")
-        .accessibilityValue(next.map {
-            let row = AccountReading(quota: $0.quota, window: $0.window)
-            return quotaReadStatus(row, in: snapshot)
-        } ?? "")
+        return report.widgetQuotaWindow(on: date, account: item, percentOnly: percentOnly)
+    }
+
+    private func circular(_ snapshot: UsageSnapshot) -> some View {
+        let next = lockReading(snapshot, percentOnly: true)
+        let reading = next.map { AccountReading(quota: $0.quota, window: $0.window, report: snapshot.report) }
+        let percent = next?.window.remainingPercent ?? 0
+        return Group {
+            if monochrome {
+                Gauge(value: min(100, max(0, percent)), in: 0...100) {
+                    EmptyView()
+                } currentValueLabel: {
+                    Text(next.map { value($0.window) } ?? "—").lineLimit(1).minimumScaleFactor(0.5)
+                }.gaugeStyle(.accessoryCircular)
+            } else {
+                ZStack {
+                    Circle().strokeBorder(MeterColors.edge, lineWidth: 4)
+                    Circle().trim(from: 0, to: min(1, max(0, percent / 100)))
+                        .stroke(next.map { quotaInk($0.window) } ?? secondary, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .padding(2).rotationEffect(.degrees(-90))
+                    VStack(spacing: 1) {
+                        Text(next.map { value($0.window) } ?? "—")
+                            .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        if let next {
+                            Text(next.quota.provider == "antigravity" ? "AGY" : next.quota.shortWindow(next.window))
+                                .font(.system(size: 8)).foregroundStyle(secondary)
+                        }
+                    }.lineLimit(1).minimumScaleFactor(0.7)
+                }
+            }
+        }
+        .tint(next.map { quotaInk($0.window) } ?? secondary)
+        .accessibilityLabel(reading.map { "\($0.title($0.quota.name)) \($0.quota.displayName(for: $0.window)) \(value($0.window))" } ?? tr("余量未知"))
+        .accessibilityValue(reading.map { quotaReadStatus($0, in: snapshot) } ?? "")
     }
 
     private func rectangular(_ snapshot: UsageSnapshot) -> some View {
         Group {
-            if let next = snapshot.report.widgetQuotaWindow(on: date, account: item) {
-                let row = AccountReading(quota: next.quota, window: next.window)
+            if let next = lockReading(snapshot) {
+                let row = AccountReading(quota: next.quota, window: next.window, report: snapshot.report)
                 HStack(alignment: .center, spacing: 7) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(next.quota.name).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        Text(row.title(next.quota.name)).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                         HStack(spacing: 4) {
-                            Text(next.quota.displayName(for: next.window)).font(.caption2.monospacedDigit())
+                            Text(next.quota.shortWindow(next.window) + (next.window.resetDate.map {
+                                " · " + MeterDate.remaining(until: $0, from: date, compact: true, unitSymbols: true)
+                            } ?? "")).font(.caption2.monospacedDigit())
                                 .lineLimit(1).minimumScaleFactor(0.75)
-                            if row.isCached(in: snapshot, at: date) { Text("缓存").font(.caption2) }
+                            if row.isCached(in: snapshot, at: date) { Text(tr("缓存")).font(.caption2) }
                         }
                         .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    number(value(next.window), ink: .primary, size: .title2)
+                    number(value(next.window), ink: monochrome ? .primary : MeterColors.title, size: .title2)
                         .layoutPriority(1).widgetAccentable()
                 }
                 .frame(maxHeight: .infinity)
@@ -559,7 +634,7 @@ struct MeterWidgetFace: View {
             } else {
                 VStack(spacing: 4) {
                     heading(kind.title)
-                    Text("余量未知").font(.caption2)
+                    Text(tr("余量未知")).font(.caption2)
                 }
                 .multilineTextAlignment(.center)
             }
@@ -568,17 +643,18 @@ struct MeterWidgetFace: View {
     }
 
     private func quotaReadStatus(_ row: AccountReading, in snapshot: UsageSnapshot) -> String {
-        let prefix = row.isCached(in: snapshot, at: date) ? "缓存" : "读取"
+        let prefix = row.isCached(in: snapshot, at: date) ? tr("缓存") : tr("读取")
         return row.observedAt.map { "\(prefix) · \(MeterDate.absolute($0))" } ?? prefix
     }
 
-    private func account(_ quota: UsageReport.Quota, window: UsageReport.Quota.Window) -> some View {
+    private func account(_ row: AccountReading) -> some View {
+        let quota = row.quota
         let provider = HStack(spacing: 4) {
             if !monochrome { AgentBrandMark(providerId: quota.provider, size: 12) }
-            Text(quota.name)
+            Text(row.title(quota.name))
                 .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.77)
         }
-        let scope = Text(quota.displayName(for: window))
+        let scope = Text(quota.displayName(for: row.window))
             .font(.caption2.monospacedDigit()).foregroundStyle(secondary).lineLimit(1).minimumScaleFactor(0.75)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
@@ -601,23 +677,27 @@ struct MeterWidgetFace: View {
             .animation(updateAnimation, value: value)
     }
 
+    private func unpriced(_ count: Int64) -> some View {
+        Text(UsageText.unpriced(count)).font(.caption2.weight(.semibold))
+            .foregroundStyle(monochrome ? secondary : MeterColors.warning)
+            .lineLimit(1).minimumScaleFactor(0.7)
+    }
+
     private func value(_ window: UsageReport.Quota.Window) -> String {
         let amount = UsageText.quota(window)
-        return amount.isEmpty ? "未知" : amount
+        return amount.isEmpty ? tr("未知") : amount
     }
 
     private func quotaInk(_ window: UsageReport.Quota.Window) -> Color {
         guard !monochrome else { return .primary }
-        if window.hasReset(at: date) { return secondary }
-        if let percent = window.remainingPercent, percent <= 35 { return MeterColors.warning }
-        return token
+        return quotaTone(window, at: date).ink
     }
 
     private func freshness(_ snapshot: UsageSnapshot, at dateOverride: Date? = nil) -> some View {
         let reading = dateOverride ?? snapshot.receivedAt
         let stale = snapshot.isStale(at: date) || date.timeIntervalSince(reading) >= UsageSnapshot.staleInterval
         let stamp = MeterDate.stamp(reading, relativeTo: date, includeDay: true)
-        return Text((stale ? "缓存 · " : "读取 · ") + stamp)
+        return Text((stale ? tr("缓存 · ") : tr("读取 · ")) + stamp)
             .font(.caption2).foregroundStyle(stale && !monochrome ? MeterColors.warning : secondary)
             .lineLimit(1).minimumScaleFactor(0.72)
     }
@@ -644,6 +724,8 @@ private struct WidgetYearHeatmap: View {
     let today: String
     let monochrome: Bool
 
+    var folded = true
+
     var body: some View {
         let days = Array<String?>(repeating: nil, count: year.leadingDays) + year.days.map(Optional.some)
         let weeks = stride(from: 0, to: days.count, by: 7).map { offset in
@@ -651,33 +733,41 @@ private struct WidgetYearHeatmap: View {
             return week + Array<String?>(repeating: nil, count: 7 - week.count)
         }
         let halfway = (weeks.count + 1) / 2
-        VStack(spacing: 12) {
-            grid(Array(weeks[..<halfway]), columns: halfway)
-            grid(Array(weeks[halfway...]), columns: halfway)
+        Group {
+            if folded {
+                VStack(spacing: 12) {
+                    grid(Array(weeks[..<halfway]), columns: halfway)
+                    grid(Array(weeks[halfway...]), columns: halfway)
+                }
+            } else {
+                grid(weeks, columns: weeks.count)
+            }
         }
         .accessibilityRepresentation {
-            Text("过去 365 天用量热力图，打开总览查看每日详情。")
+            Text(tr("过去 365 天用量热力图，打开总览查看每日详情。"))
         }
     }
 
     private func grid(_ weeks: [[String?]], columns: Int) -> some View {
         GeometryReader { geometry in
-            let spacing: CGFloat = 2
+            let spacing: CGFloat = folded ? 2 : 1
             let width = max(1, (geometry.size.width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
-            let height = max(1, (geometry.size.height - 15 - 6 * spacing) / 7)
+            let height = max(1, (geometry.size.height - (folded ? 15 : 0) - 6 * spacing) / 7)
             HStack(alignment: .top, spacing: spacing) {
                 ForEach(weeks.indices, id: \.self) { index in
                     let dates = weeks[index]
                     let month = dates.compactMap { $0 }.first { $0.hasSuffix("-01") }
                         ?? (index == 0 ? dates.compactMap { $0 }.first : nil)
                     VStack(spacing: spacing) {
-                        Color.clear.frame(height: 13)
-                            .overlay(alignment: .leading) {
-                                if let month, let value = Int(month.dropFirst(5).prefix(2)) {
-                                    Text("\(value)月").font(.system(size: 8)).fixedSize()
-                                        .foregroundStyle(.secondary)
+                        if folded {
+                            Color.clear.frame(height: 13)
+                                .overlay(alignment: .leading) {
+                                    if let month, let value = Int(month.dropFirst(5).prefix(2)) {
+                                        Text(tr("\(String(describing: value))月")).font(.system(size: 8)).fixedSize()
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
-                            }
+                        }
                         ForEach(dates.indices, id: \.self) { row in
                             if let day = dates[row] {
                                 HeatmapTile(reading: HeatmapReading(day: day, today: today, totals: readings[day]),

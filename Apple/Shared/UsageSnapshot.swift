@@ -170,6 +170,8 @@ struct QuotaValuation: Codable, Sendable {
         let costExcluded: Bool?
         let tokenExcluded: Bool?
         let historical: Bool?
+        let cacheHitRate: Double?
+        let models: [QuotaWindowUsage.Model]?
 
         var id: String { "\(fromAt ?? "")/\(toAt ?? "")/\(from)/\(to)" }
     }
@@ -223,7 +225,7 @@ struct UsageSnapshot: Codable, Sendable {
 }
 
 enum UsageDay {
-    static let displayLocale = Locale(identifier: "zh_Hans_CN")
+    static var displayLocale: Locale { MobileStrings.locale }
 
     static func key(at date: Date) -> String {
         dayFormatter().string(from: date)
@@ -288,13 +290,32 @@ enum UsageText {
         return singleDay ? UsageFormatter.compactTokens(value) : UsageFormatter.compactTokensAggregated(value)
     }
 
-    static func dollars(_ micros: Int64, unknown: Int64) -> String {
-        if micros == 0 && unknown > 0 { return "价格未知" }
-        if (1..<10_000).contains(micros) { return "<US$0.01" }
+    static func dollars(_ micros: Int64, unknown: Int64, fractionDigits: ClosedRange<Int> = 2...2) -> String {
+        if micros == 0 && unknown > 0 { return "—" }
+        if (1..<10_000).contains(micros) { return "<$0.01" }
         let amount = (Double(micros) / 1_000_000).formatted(
-            .number.precision(.fractionLength(2)).locale(Locale(identifier: "en_US_POSIX"))
+            .number.precision(.fractionLength(fractionDigits)).locale(MobileStrings.locale)
         )
-        return "US$\(amount)"
+        return "$\(amount)"
+    }
+
+    static func estimate(_ micros: Int64, unknown: Int64 = 0, fractionDigits: ClosedRange<Int> = 2...2) -> String {
+        let amount = dollars(micros, unknown: unknown, fractionDigits: fractionDigits)
+        return amount == "—" || amount.hasPrefix("<") ? amount : "≈ " + amount
+    }
+
+    static func cacheHitRate(_ agents: [UsageReport.Model]) -> Double? {
+        let input = agents.reduce(0.0) { $0 + Double($1.input) + Double($1.cacheRead) + Double($1.cacheWrite) }
+        guard input > 0 else { return nil }
+        return agents.reduce(0.0) { $0 + Double($1.cacheRead) } / input
+    }
+
+    static func cacheHit(_ agents: [UsageReport.Model]) -> String? {
+        cacheHitRate(agents)?.formatted(.percent.precision(.fractionLength(1)).locale(MobileStrings.locale))
+    }
+
+    static func unpriced(_ count: Int64) -> String {
+        tr("† \(String(describing: count)) 条未知价格")
     }
 
     static func quota(_ window: UsageReport.Quota.Window) -> String {

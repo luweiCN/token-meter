@@ -58,7 +58,7 @@ struct QuotaOrderSheet: View {
                 let providers = order.providers(in: report)
                 let accounts = order.accounts(in: report)
                 let groups = Dictionary(grouping: accounts, by: \.provider)
-                Section("账户") {
+                Section(tr("账户")) {
                     ForEach(accounts) { account in
                         accountRow(account, peers: groups[account.provider] ?? [])
                             .listRowBackground(MeterColors.hero)
@@ -99,12 +99,14 @@ struct QuotaOrderSheet: View {
         .foregroundStyle(MeterColors.title)
         .safeAreaInset(edge: .top, spacing: 0) {
             MeterDrawerBar {
-                Text("额度顺序").accessibilityAddTraits(.isHeader)
+                Text(tr("额度顺序")).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("完成") { dismiss() }
-                    .tint(MeterColors.token)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
+                Button { dismiss() } label: {
+                    Text(tr("完成")).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.token)
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle().inset(by: -2))
+                }
+                .buttonStyle(.plain)
             }
         }
         .presentationDetents([.large])

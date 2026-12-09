@@ -39,7 +39,7 @@ struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
     struct Entry: Codable, Hashable, Sendable {
         enum Mode: String, Codable, CaseIterable, Sendable {
             case share, tokens
-            var label: String { self == .share ? "预算比例" : "Token 数量" }
+            var label: String { self == .share ? tr("预算比例") : tr("Token 数量") }
             var unit: String { self == .share ? "%" : "M Token" }
             var scale: Double { self == .share ? 100 : 1_000_000 }
         }
@@ -61,6 +61,11 @@ struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
     var isDefault: Bool
 
     var provider: String? { configurations.first?.target.provider }
+
+    func sharesDefaultAccount(with other: Self) -> Bool {
+        source == other.source && provider == other.provider &&
+            configurations.first?.target.account == other.configurations.first?.target.account
+    }
 
     init(source: String, id: UUID, name: String, configurations: [Configuration], isDefault: Bool = false) {
         self.source = source
@@ -166,15 +171,15 @@ private struct QuotaPlanChoice: Identifiable {
             if quota.provider == "antigravity" {
                 targets.removeAll { $0.pool == nil }
             } else if quota.isCreditBalance, quota.balance != nil {
-                targets.append(QuotaPlanTarget(provider: quota.provider, account: quota.account, window: nil, title: "积分余额"))
+                targets.append(QuotaPlanTarget(provider: quota.provider, account: quota.account, window: nil, title: tr("积分余额")))
             }
             guard !targets.isEmpty else { continue }
-            let title = UsageReport.quotaOrdinal(quota, among: accounts) ?? "当前账号"
+            let title = UsageReport.quotaOrdinal(quota, among: accounts) ?? tr("当前账号")
             byProvider[quota.provider, default: []].append(.init(id: quota.account, title: title,
                                                           aliases: quota.legacyAccounts ?? [], targets: targets))
         }
         for provider in report.planningProviders ?? [] where byProvider[provider] == nil {
-            let target = QuotaPlanTarget(provider: provider, account: "", window: nil, title: "按模型计算")
+            let target = QuotaPlanTarget(provider: provider, account: "", window: nil, title: tr("按模型计算"))
             byProvider[provider] = [.init(id: "", title: target.title, aliases: [], targets: [target])]
         }
         return byProvider.keys.sorted { ProviderNames.label($0).localizedStandardCompare(ProviderNames.label($1)) == .orderedAscending }
@@ -212,11 +217,21 @@ extension MobileModel {
 }
 
 struct QuotaPlanningPage: View {
+    static func canCreate(in snapshot: UsageSnapshot?) -> Bool {
+        !QuotaPlanChoice.available(in: snapshot).isEmpty
+    }
+
     private struct Editor: Identifiable {
         let id = UUID()
         let plan: LocalQuotaPlan
         let choices: [QuotaPlanChoice]
         let isNew: Bool
+    }
+
+    private struct PlanActions: Identifiable {
+        let plan: LocalQuotaPlan
+        let choice: QuotaPlanChoice
+        var id: UUID { plan.id }
     }
 
     private struct Preview: Equatable {
@@ -229,12 +244,16 @@ struct QuotaPlanningPage: View {
 
     let model: MobileModel
     let layout: MobileLayout
+    @Binding var showsNewPlan: Bool
+    var initialPlanID: UUID? = nil
     @AppStorage(LocalQuotaPlan.storageKey) private var data = Data()
     @Environment(\.dynamicTypeSize) private var type
     @State private var selectedProvider: String?
     @State private var selection: UUID?
     @State private var editor: Editor?
     @State private var removing: LocalQuotaPlan?
+    @State private var actionSheet: PlanActions?
+    @State private var pendingAction: (QuotaPlanActionsSheet.Action, PlanActions)?
     @State private var results: [[String]: QuotaPlanPreviewResult] = [:]
     @State private var loaded: Preview?
     @State private var retry = 0
@@ -242,9 +261,10 @@ struct QuotaPlanningPage: View {
     var body: some View {
         let plans = LocalQuotaPlan.read(data)
         let providers = Array(Set(plans.compactMap(\.provider))).sorted()
-        let provider = selectedProvider.flatMap { providers.contains($0) ? $0 : nil } ?? plans.first?.provider
+        let initialPlan = plans.first { $0.id == initialPlanID }
+        let provider = selectedProvider.flatMap { providers.contains($0) ? $0 : nil } ?? initialPlan?.provider ?? plans.first?.provider
         let providerPlans = plans.filter { $0.provider == provider }
-        let plan = providerPlans.first { $0.id == selection } ??
+        let plan = providerPlans.first { $0.id == (selection ?? initialPlanID) } ??
             providerPlans.first { $0.isDefault && $0.source == model.snapshot?.sourceID } ?? providerPlans.first
         let choices = QuotaPlanChoice.available(in: model.snapshot)
         let online = plan?.source == model.snapshot?.sourceID && model.snapshot?.offlineSince == nil
@@ -256,65 +276,85 @@ struct QuotaPlanningPage: View {
                 MeterSkeleton(shape: .summary)
                 MeterSkeleton(shape: .rows(3))
             } else {
-                MeterSection(title: "我的方案") {
-                    Button("新建方案", systemImage: "plus") {
-                        guard let source = model.snapshot?.sourceID, !choices.isEmpty else { return }
-                        editor = Editor(plan: LocalQuotaPlan(source: source, id: UUID(), name: "", configurations: []),
-                                        choices: choices, isNew: true)
-                    }
-                    .modifier(MeterAction(.link))
-                    .disabled(choices.isEmpty)
-                    .accessibilityIdentifier("quota-plan-new")
-                }
                 if let plan, let provider, let choice, let request {
-                    planControls(plan, provider: provider, providers: providers, providerPlans: providerPlans, choice: choice, plans: plans)
+                    planControls(plan, provider: provider, providers: providers, providerPlans: providerPlans, choice: choice)
                     let account = choice.account(for: plan)
-                    let singleReference = choice.isAntigravity ? nil : request.configurations.first?.target.windowTitle
-                    HStack(spacing: 6) {
-                        AgentBrandMark(providerId: provider, size: 15)
-                        MeterMeta([choice.title, choice.accounts.count > 1 ? account?.title : nil, singleReference].compactMap { $0 }.joined(separator: " · "))
-                    }
                     if !online {
-                        MeterNotice("暂未取得估算", "连接此方案原来的来源后可查看估算。")
+                        MeterNotice(tr("暂未取得估算"), tr("连接此方案原来的来源后可查看估算。"))
                     } else if account == nil {
                         if choice.accounts.isEmpty {
-                            MeterNotice("暂无参考额度", "来源还没有此供应商的额度读数。")
+                            MeterNotice(tr("暂无参考额度"), tr("来源还没有此供应商的额度读数。"))
                         } else {
-                            MeterNotice(title: "请选择参考账号", message: "此供应商有多个账号。选一个账号继续估算。") {
-                                Button("选择账号") { editor = Editor(plan: plan, choices: [choice], isNew: false) }
+                            MeterNotice(title: tr("请选择参考账号"), message: tr("此供应商有多个账号。选一个账号继续估算。")) {
+                                Button(tr("选择账号")) { editor = Editor(plan: plan, choices: [choice], isNew: false) }
                                     .modifier(MeterAction(.link))
                             }
                         }
-                    } else if choice.isAntigravity {
-                        VStack(alignment: .leading, spacing: 16) {
-                            ForEach(AntigravityQuotaPool.allCases, id: \.self) { pool in
-                                if pool != .gemini { MeterDivider() }
-                                let target = request.configurations.first { $0.target.pool == pool }?.target
-                                HStack {
-                                    MeterSection(pool.title)
-                                    Spacer()
-                                    if let target { MeterMeta(target.windowTitle) }
+                    } else {
+                        VStack(alignment: .leading, spacing: 9) {
+                            HStack(spacing: 6) {
+                                if plan.isDefault {
+                                    MeterBadge(title: mobileText("★ 默认方案", "★ Default Plan"), tone: .accent, size: 9, radius: 5)
                                 }
-                                if plan.configurations.contains(where: { $0.target.pool == pool }) {
-                                    result(for: target, request: request)
-                                } else {
-                                    MeterMeta("尚未配置模型")
+                                Text(choice.title + (choice.isAntigravity ? mobileText(" 双池预估", " Dual-Pool Estimate") : " · " + plan.name))
+                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.secondary)
+                                    .lineLimit(1).minimumScaleFactor(0.75)
+                                Spacer(minLength: 3)
+                                Button(tr("编辑")) { editor = Editor(plan: plan, choices: [choice], isNew: false) }
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.token)
+                                    .buttonStyle(.plain).accessibilityIdentifier("quota-plan-edit")
+                            }
+                            let estimates = request.configurations.compactMap { config -> QuotaModelPlan? in
+                                if case .estimate(let value) = results[config.target.id] { return value }
+                                return nil
+                            }
+                            if loaded == request, !estimates.isEmpty, estimates.count == request.configurations.count {
+                                planSummary(estimates)
+                            }
+                            if choice.isAntigravity {
+                                ForEach(AntigravityQuotaPool.allCases, id: \.self) { pool in
+                                    let target = request.configurations.first { $0.target.pool == pool }?.target
+                                    if plan.configurations.contains(where: { $0.target.pool == pool }) {
+                                        result(for: target, request: request)
+                                    } else {
+                                        HStack {
+                                            MeterDot(ink: pool == .gemini ? MeterColors.google : MeterColors.anthropic)
+                                            Text(pool.title).font(.system(size: 12, weight: .semibold))
+                                            Spacer()
+                                            MeterMeta(tr("尚未配置模型"))
+                                        }.padding(10).modifier(MeterInset(radius: 12, outlined: true))
+                                    }
                                 }
+                            } else {
+                                result(for: request.configurations.first?.target, request: request)
                             }
                         }
-                        .modifier(MeterCard(hero: true))
-                    } else {
-                        result(for: request.configurations.first?.target, request: request).modifier(MeterCard(hero: true))
+                        .modifier(MeterCard(padding: 13))
+                        Text(mobileText("按近期观测的缓存命中率与读写比例折算每百万 Token 综合单价。",
+                                        "Blended rates use observed cache hits and the read/write mix."))
+                            .font(.system(size: 10)).foregroundStyle(MeterColors.muted)
                     }
                 } else {
-                    MeterNotice("暂无方案", choices.isEmpty ? "连接额度来源后可创建方案。"
-                                : "选择供应商和模型后，可按目标 Token 数量或参考额度预估 API 费用。")
+                    MeterNotice(tr("暂无方案"), choices.isEmpty ? tr("连接额度来源后可创建方案。")
+                                : tr("选择供应商和模型后，可按目标 Token 数量或参考额度预估 API 费用。"))
                 }
             }
         }
-        .navigationTitle("额度预估")
+        .onChange(of: showsNewPlan) { _, shown in
+            guard shown else { return }
+            showsNewPlan = false
+            guard let source = model.snapshot?.sourceID, !choices.isEmpty else { return }
+            editor = Editor(plan: LocalQuotaPlan(source: source, id: UUID(), name: "", configurations: []),
+                            choices: choices, isNew: true)
+        }
         .task(id: request) {
             await read(request)
+        }
+        .sheet(item: $actionSheet, onDismiss: performPendingAction) { context in
+            QuotaPlanActionsSheet(plan: context.plan, provider: context.choice.id) { action in
+                pendingAction = (action, context)
+                actionSheet = nil
+            }
         }
         .sheet(item: $editor) { editor in
             NavigationStack {
@@ -339,9 +379,9 @@ struct QuotaPlanningPage: View {
                         }
                         .modifier(MeterCard())
                     }
-                    .navigationTitle("选择供应商")
+                    .navigationTitle(tr("选择供应商"))
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { self.editor = nil } } }
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(tr("取消")) { self.editor = nil } } }
                     .navigationDestination(for: String.self) { provider in
                         if let choice = editor.choices.first(where: { $0.id == provider }) {
                             form(editor, choice: choice, plans: plans)
@@ -351,61 +391,117 @@ struct QuotaPlanningPage: View {
                     form(editor, choice: choice, plans: plans)
                 }
             }
+            .presentationDragIndicator(.visible)
+            .modifier(MeterSheetSurface())
         }
-        .confirmationDialog("删除这个方案？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
-            Button("删除方案", role: .destructive) { if let removing { save(plans.filter { $0.id != removing.id }) } }
+        .confirmationDialog(tr("删除这个方案？"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            presenting: removing) { plan in
+            Button(tr("删除方案"), role: .destructive) { save(plans.filter { $0.id != plan.id }) }
         }
         .refreshable { await model.refresh() }
     }
 
-    private func planControls(_ plan: LocalQuotaPlan, provider: String, providers: [String],
-                              providerPlans: [LocalQuotaPlan], choice: QuotaPlanChoice, plans: [LocalQuotaPlan]) -> some View {
-        let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
-        return row {
-            MeterMenuChoice(title: "供应商", choices: providers,
-                            selection: Binding(get: { provider }, set: {
-                selectedProvider = $0
-                selection = nil
-            }),
-                            label: ProviderNames.label, expands: true)
-                .accessibilityIdentifier("quota-plan-provider-filter")
-            MeterMenuChoice(title: "方案", choices: providerPlans.map(\.id),
-                            selection: Binding(get: { plan.id }, set: { selection = $0 }), label: { id in
-                guard let saved = providerPlans.first(where: { $0.id == id }) else { return "" }
-                return saved.isDefault ? saved.name + " · 默认" : saved.name
-            }, expands: true)
-            .accessibilityIdentifier("quota-plan-saved-filter")
-            Menu {
-                Button(plan.isDefault ? "取消默认" : "设为默认", systemImage: plan.isDefault ? "star.slash" : "star") {
-                    save(plans.map { saved in
-                        guard saved.source == plan.source, saved.provider == plan.provider else { return saved }
-                        var updated = saved
-                        updated.isDefault = saved.id == plan.id && !plan.isDefault
-                        return updated
-                    })
-                }
-                .accessibilityIdentifier("quota-plan-set-default")
-                Button("编辑", systemImage: "pencil") {
-                    editor = Editor(plan: plan, choices: [choice], isNew: false)
-                }
-                Button("删除方案", systemImage: "trash", role: .destructive) { removing = plan }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.title3)
+    private func planSummary(_ estimates: [QuotaModelPlan]) -> some View {
+        let tokens = estimates.compactMap(\.totalTokens)
+        let costs = estimates.compactMap(\.totalCostMicros)
+        let tokenTotal = tokens.reduce(0, +)
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 6))
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(mobileText("预计可用总 Token", "Estimated Available Tokens")).font(.system(size: 10)).foregroundStyle(MeterColors.muted)
+                MeterFigure(value: tokens.count == estimates.count ? UsageText.tokens(tokenTotal, singleDay: tokenTotal < 1_000_000_000) : "—", ink: MeterColors.token, size: 30)
             }
-            .accessibilityLabel("方案操作")
-            .modifier(MeterAction(.link))
+            if !type.isAccessibilitySize { Spacer(minLength: 3) }
+            VStack(alignment: type.isAccessibilitySize ? .leading : .trailing, spacing: 4) {
+                Text(mobileText("预计 API 等值", "Estimated API Equivalent")).font(.system(size: 10)).foregroundStyle(MeterColors.muted)
+                MeterFigure(value: costs.count == estimates.count ? UsageText.estimate(costs.reduce(0, +)) : "—", ink: MeterColors.cost, size: 18)
+            }
         }
+    }
+
+
+    private func planControls(_ plan: LocalQuotaPlan, provider: String, providers: [String],
+                              providerPlans: [LocalQuotaPlan], choice: QuotaPlanChoice) -> some View {
+        let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        let providerSelection = Binding(get: { provider }, set: { next in
+            selectedProvider = next
+            selection = nil
+        })
+        let planSelection = Binding(get: { plan.id }, set: { selection = $0 })
+        return row {
+            MeterMenu(title: tr("供应商"), value: ProviderNames.label(provider), identifier: "quota-plan-provider-filter") {
+                Picker(tr("供应商"), selection: providerSelection) {
+                    ForEach(providers, id: \.self) { next in
+                        Text(ProviderNames.label(next)).tag(next)
+                    }
+                }
+            } label: {
+                selectorLabel(ProviderNames.label(provider), dot: ModelUsageRollup.vendor(provider)?.indicator ?? MeterColors.provider(provider))
+            }
+            MeterMenu(title: tr("方案"), value: plan.name, identifier: "quota-plan-saved-filter") {
+                Picker(tr("方案"), selection: planSelection) {
+                    ForEach(providerPlans) { saved in
+                        Text(saved.isDefault ? "★ " + saved.name : saved.name).tag(saved.id)
+                    }
+                }
+            } label: {
+                selectorLabel(plan.isDefault ? "★ " + plan.name : plan.name)
+            }
+            Button {
+                actionSheet = PlanActions(plan: plan, choice: choice)
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                    .frame(width: 34, height: 34).modifier(MeterInset(radius: 9, fill: MeterColors.surface, outlined: true))
+                    .contentShape(.rect)
+            }
+            .buttonStyle(MeterCardPressStyle())
+            .accessibilityLabel(tr("方案操作"))
+            .accessibilityIdentifier("quota-plan-actions")
+        }
+    }
+
+    private func performPendingAction() {
+        guard let (action, context) = pendingAction else { return }
+        pendingAction = nil
+        let plans = LocalQuotaPlan.read(data)
+        guard let plan = plans.first(where: { $0.id == context.id }) else { return }
+        switch action {
+        case .toggleDefault:
+            selection = plan.id
+            save(plans.map { saved in
+                guard saved.sharesDefaultAccount(with: plan) else { return saved }
+                var updated = saved
+                updated.isDefault = saved.id == plan.id && !plan.isDefault
+                return updated
+            })
+        case .edit:
+            editor = Editor(plan: plan, choices: [context.choice], isNew: false)
+        case .delete:
+            removing = plan
+        }
+    }
+
+    private func selectorLabel(_ text: String, dot: Color? = nil) -> some View {
+        HStack(spacing: 6) {
+            if let dot { MeterDot(ink: dot) }
+            Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.title).lineLimit(1)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(MeterColors.muted)
+        }
+        .padding(.horizontal, 9).frame(maxWidth: dot == nil ? .infinity : 132, minHeight: 34)
+        .modifier(MeterInset(radius: 9, fill: MeterColors.surface, outlined: true))
     }
 
     private func form(_ editor: Editor, choice: QuotaPlanChoice, plans: [LocalQuotaPlan]) -> some View {
         QuotaPlanEditor(model: model, layout: layout, seed: editor.plan, choice: choice, isNew: editor.isNew) { plan in
-            if let index = plans.firstIndex(where: { $0.id == plan.id }) {
-                var updated = plans
-                updated[index] = plan
-                save(updated)
-            } else {
-                save(plans + [plan])
+            var updated = plans.map { saved -> LocalQuotaPlan in
+                guard saved.id != plan.id else { return plan }
+                var other = saved
+                if plan.isDefault && saved.sharesDefaultAccount(with: plan) { other.isDefault = false }
+                return other
             }
+            if !updated.contains(where: { $0.id == plan.id }) { updated.append(plan) }
+            save(updated)
             selectedProvider = plan.provider
             selection = plan.id
             self.editor = nil
@@ -430,19 +526,22 @@ struct QuotaPlanningPage: View {
         if let target {
             switch loaded?.plan == request.plan ? results[target.id] : nil {
             case .estimate(let estimate):
-                QuotaModelPlanReport(plan: estimate, hasReference: !target.isProviderOnly)
+                let config = request.configurations.first { $0.target.id == target.id }
+                let account = model.snapshot?.report.quotaAccounts.first { $0.provider == target.provider && $0.account == target.account }
+                let window = account?.windows?.first { $0.id == target.window }
+                QuotaPlanPoolResult(plan: estimate, target: target, entries: config?.entries ?? [], remaining: window?.remainingPercent)
             case .unavailable(let message):
-                MeterNotice(title: "暂未取得估算", message: message) {
-                    Button("重试") {
+                MeterNotice(title: tr("暂未取得估算"), message: message) {
+                    Button(tr("重试")) {
                         Task { await model.refresh(); retry += 1 }
                     }
                     .modifier(MeterAction(.link))
                 }
             case nil:
-                MeterSkeleton(shape: .summary, label: "正在读取估算")
+                MeterSkeleton(shape: .summary, label: tr("正在读取估算"))
             }
         } else {
-            MeterMeta("来源暂无这组参考额度")
+            MeterMeta(tr("来源暂无这组参考额度"))
         }
     }
 
@@ -455,7 +554,7 @@ struct QuotaPlanningPage: View {
             do {
                 let estimate = try await model.estimateQuotaPlan(source: plan.source, id: plan.id, name: plan.name, configuration: config)
                 try Task.checkCancellation()
-                results[config.target.id] = estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable("来源暂未返回方案结果。")
+                results[config.target.id] = estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable(tr("来源暂未返回方案结果。"))
             } catch is CancellationError {
                 return
             } catch {
@@ -466,12 +565,127 @@ struct QuotaPlanningPage: View {
     }
 }
 
+private struct QuotaPlanActionsSheet: View {
+    enum Action { case toggleDefault, edit, delete }
+
+    let plan: LocalQuotaPlan
+    let provider: String
+    let perform: (Action) -> Void
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .headline) private var planNameSize = 16.0
+    @ScaledMetric(relativeTo: .subheadline) private var titleSize = 14.0
+    @ScaledMetric(relativeTo: .caption) private var detailSize = 11.0
+    @State private var rowsHeight: CGFloat = 219
+    @State private var headerHeight: CGFloat = 61
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                VStack(spacing: 0) {
+                    row(.toggleDefault, title: plan.isDefault ? tr("取消默认") : tr("设为默认"),
+                        detail: plan.isDefault ? mobileText("不再在额度卡片自动展示预估", "Stop showing estimates on quota cards")
+                            : mobileText("在额度卡片直接按此方案预估余量", "Show this plan's estimate on quota cards"),
+                        symbol: plan.isDefault ? "star.slash" : "star", tone: plan.isDefault ? .neutral : .accent,
+                        defaultBadge: plan.isDefault, identifier: "quota-plan-set-default")
+                    MeterDivider().padding(.leading, 58)
+                    row(.edit, title: mobileText("编辑方案", "Edit Plan"),
+                        detail: mobileText("调整模型配比、参考账号或方案名称", "Adjust model mix, reference account, or name"),
+                        symbol: "pencil", identifier: "quota-plan-action-edit")
+                }
+                .modifier(MeterCard(padding: 0, radius: 15))
+                row(.delete, title: tr("删除方案"),
+                    detail: mobileText("仅移除本地预估方案，不影响用量数据", "Removes this local plan only; usage data stays intact"),
+                    symbol: "trash", tone: .danger, identifier: "quota-plan-action-delete")
+                    .modifier(MeterCard(padding: 0, radius: 15, border: MeterColors.danger.opacity(0.28)))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
+            .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { rowsHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            MeterDrawerBar(compact: true, solid: true) {
+                MeterDot(ink: MeterColors.provider(provider), size: 8)
+                let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                    : AnyLayout(HStackLayout(spacing: 9))
+                layout {
+                    Text(plan.name)
+                        .font(.system(size: planNameSize, weight: .bold))
+                        .foregroundStyle(MeterColors.title)
+                        .lineLimit(1).truncationMode(.tail)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(tr("方案操作"))
+                        .font(type.isAccessibilitySize ? .caption.weight(.medium) : .system(size: 12, weight: .medium))
+                        .foregroundStyle(MeterColors.muted)
+                        .layoutPriority(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityIdentifier("quota-plan-actions-heading")
+            .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { headerHeight = $0 }
+        }
+        .presentationDetents(type.isAccessibilitySize ? [.medium, .large] : [.height(rowsHeight + headerHeight)])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(MeterColors.canvas)
+    }
+
+    private func row(_ action: Action, title: String, detail: String, symbol: String,
+                     tone: MeterTone = .accent, defaultBadge: Bool = false, identifier: String) -> some View {
+        Button(role: action == .delete ? .destructive : nil) {
+            perform(action)
+        } label: {
+            HStack(spacing: 10) {
+                MeterIcon(symbol: symbol, tone: tone)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: titleSize, weight: .semibold))
+                        .foregroundStyle(action == .delete ? MeterColors.danger : MeterColors.title)
+                    Text(detail)
+                        .font(.system(size: detailSize))
+                        .foregroundStyle(MeterColors.muted)
+                        .lineLimit(type.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if defaultBadge && type.isAccessibilitySize { currentDefaultBadge }
+                }
+                Spacer(minLength: 0)
+                if defaultBadge {
+                    if !type.isAccessibilitySize { currentDefaultBadge }
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(action == .delete ? MeterColors.danger.opacity(0.75) : MeterColors.muted)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(MeterCardPressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var currentDefaultBadge: some View {
+        MeterBadge(title: mobileText("当前默认", "Default"), tone: .accent, size: 10, radius: 6)
+    }
+}
+
 private struct QuotaPlanDraft: Identifiable {
     struct Line: Identifiable {
         let id = UUID()
         var modelId: String
         var mode: LocalQuotaPlan.Entry.Mode
         var text: String
+        private var otherAmount = ""
+
+        mutating func setMode(_ value: LocalQuotaPlan.Entry.Mode) {
+            guard mode != value else { return }
+            mode = value
+            swap(&text, &otherAmount)
+        }
 
         init(modelId: String, mode: LocalQuotaPlan.Entry.Mode, text: String = "") {
             self.modelId = modelId
@@ -550,12 +764,17 @@ private struct QuotaPlanEditor: View {
     let save: (LocalQuotaPlan) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var name: String
+    @State private var isDefault: Bool
     @State private var account: QuotaPlanAccount?
     @State private var drafts: [QuotaPlanDraft]
     @State private var catalogues: [[String]: QuotaPlanResponse] = [:]
     @State private var issues: [[String]: String] = [:]
+    @State private var previews: [String: QuotaPlanDraftPreview] = [:]
     @State private var retry = 0
+    @State private var expandedPool: String?
+    @State private var preferredMode: LocalQuotaPlan.Entry.Mode?
 
     init(model: MobileModel, layout: MobileLayout, seed: LocalQuotaPlan, choice: QuotaPlanChoice, isNew: Bool,
          save: @escaping (LocalQuotaPlan) -> Void) {
@@ -567,77 +786,170 @@ private struct QuotaPlanEditor: View {
         self.save = save
         let account = choice.account(for: seed)
         _name = State(initialValue: seed.name)
+        _isDefault = State(initialValue: seed.isDefault)
         _account = State(initialValue: account)
         _drafts = State(initialValue: account.map { QuotaPlanDraft.groups(for: $0, isAntigravity: choice.isAntigravity, saved: seed.configurations) } ?? [])
     }
 
     var body: some View {
         let request = Request(targets: drafts.compactMap(\.target), retry: retry)
-        MeterScroll(layout: layout) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    AgentBrandMark(providerId: choice.id, size: 20)
-                    Text(choice.title).font(.headline).foregroundStyle(MeterColors.title)
-                    Spacer(minLength: 8)
-                    if choice.accounts.count > 1 {
-                        Menu {
-                            ForEach(choice.accounts) { candidate in
-                                Button(candidate.title, systemImage: account?.id == candidate.id ? "checkmark" : "person.crop.circle") {
-                                    selectAccount(candidate)
-                                }
-                            }
-                        } label: {
-                            Label(account?.title ?? "选择账号", systemImage: "chevron.down")
-                                .font(.subheadline.weight(.medium)).foregroundStyle(MeterColors.token)
-                                .frame(minHeight: 44)
-                        }
-                        .accessibilityLabel("参考账号")
-                        .accessibilityValue(account?.title ?? "未选择")
-                        .accessibilityIdentifier("quota-plan-account")
-                    }
-                }
-                TextField("方案名称", text: $name).modifier(QuotaPlanField())
+        MeterScroll(layout: layout, top: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(tr("方案名称")).font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                TextField(tr("方案名称"), text: $name).modifier(QuotaPlanField())
                     .accessibilityIdentifier("quota-plan-name")
+                MeterDivider()
+                HStack {
+                    Text(tr("参考账号")).font(.system(size: 12, weight: .semibold))
+                    Spacer(minLength: 4)
+                    MeterMenu(title: tr("参考账号"), value: account?.title ?? tr("未选择"), identifier: "quota-plan-account") {
+                        let selected = Binding(get: { account?.id }, set: { id in
+                            if let candidate = choice.accounts.first(where: { $0.id == id }) { selectAccount(candidate) }
+                        })
+                        Picker(tr("参考账号"), selection: selected) {
+                            ForEach(choice.accounts) { candidate in
+                                Text(candidate.title).tag(Optional(candidate.id))
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            MeterDot(ink: MeterColors.provider(choice.id))
+                            Text(account?.title ?? tr("选择账号")).lineLimit(1)
+                            Image(systemName: "chevron.down").foregroundStyle(MeterColors.muted)
+                        }
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.title)
+                        .padding(.horizontal, 8).frame(minHeight: 26).modifier(MeterInset(radius: 8, outlined: true))
+                        .frame(minHeight: 32).contentShape(.rect)
+                    }
+                    .disabled(choice.accounts.count <= 1 && account != nil)
+                }
+                MeterDivider()
+                Toggle(isOn: $isDefault) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(mobileText("设为默认方案", "Set as Default Plan")).font(.system(size: 12, weight: .semibold))
+                        Text(mobileText("在额度卡片直接按此方案预估余量", "Use this plan on the quota cards"))
+                            .font(.system(size: 10)).foregroundStyle(MeterColors.muted)
+                    }
+                }.tint(MeterColors.primary)
             }
-            .modifier(MeterCard())
+            .modifier(MeterCard(padding: 13, radius: 14))
 
             if drafts.isEmpty {
-                MeterMeta(choice.accounts.isEmpty ? "来源暂无此供应商的额度读数。" : "选择参考账号后可继续编辑模型。")
+                MeterMeta(choice.accounts.isEmpty ? tr("来源暂无此供应商的额度读数。") : tr("选择参考账号后可继续编辑模型。"))
             } else {
-                VStack(alignment: .leading, spacing: 16) {
-                    ForEach($drafts) { $draft in
-                        if draft.pool == .thirdParty { MeterDivider() }
-                        let targetID = draft.target?.id ?? []
-                        QuotaPlanPoolEditor(model: model, source: seed.source, planID: seed.id, draft: $draft,
-                                            catalogue: catalogues[targetID], issue: issues[targetID]) {
-                            issues.removeValue(forKey: targetID)
-                            retry += 1
-                        }
+                if drafts.contains(where: { $0.target?.isProviderOnly == false }) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(tr("分配方式")).font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                        MeterChoice(title: tr("分配方式"), choices: LocalQuotaPlan.Entry.Mode.allCases, selection: allocationMode,
+                                    label: \.label, styled: true, raised: true)
                     }
                 }
-                .modifier(MeterCard())
+                ForEach($drafts) { $draft in
+                    let targetID = draft.target?.id ?? []
+                    QuotaPlanPoolEditor(model: model, source: seed.source, planID: seed.id, draft: $draft,
+                                        catalogue: catalogues[targetID], issue: issues[targetID],
+                                        preview: $previews[draft.id], expanded: activePool == draft.id,
+                                        preferredMode: allocationMode.wrappedValue, toggle: {
+                        expandedPool = draft.id
+                        preferredMode = nil
+                    }) {
+                        issues.removeValue(forKey: targetID)
+                        retry += 1
+                    }
+                }
             }
         }
-        .navigationTitle(isNew ? "新建模型方案" : "编辑模型方案")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !isNew {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
+        .safeAreaInset(edge: .top, spacing: 0) {
+            MeterDrawerBar(showsClose: false, compact: true) {
+                Button { dismiss() } label: {
+                    Text(tr("取消")).font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                        .frame(minWidth: 44, minHeight: 36, alignment: .leading)
+                        .contentShape(Rectangle().inset(by: -4))
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 6)
+                Text(isNew ? mobileText("新建方案", "New Plan") : tr("编辑方案"))
+                    .font(.system(size: 15, weight: .bold)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 6)
+                Button {
                     guard let configurations else { return }
                     save(LocalQuotaPlan(source: seed.source, id: seed.id, name: cleanName,
-                                        configurations: configurations, isDefault: seed.isDefault))
+                                        configurations: configurations, isDefault: isDefault))
+                } label: {
+                    Text(tr("保存")).font(.system(size: 12, weight: .bold)).foregroundStyle(MeterColors.onPrimary)
+                        .padding(.horizontal, 12).frame(height: 28).background(MeterColors.primary, in: .capsule)
+                        .frame(minWidth: 44, minHeight: 36)
+                        .contentShape(Rectangle().inset(by: -4))
                 }
+                .buttonStyle(.plain)
+                .opacity(cleanName.isEmpty || cleanName.utf8.count > 240 || configurations == nil ? 0.5 : 1)
                 .disabled(cleanName.isEmpty || cleanName.utf8.count > 240 || configurations == nil)
                 .accessibilityIdentifier("quota-plan-save")
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            let filled = drafts.filter { !$0.lines.isEmpty }
+            if !filled.isEmpty { liveEstimate(filled) }
+        }
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: request) { await load(request) }
     }
 
+    private var activePool: String? { expandedPool ?? drafts.first?.id }
+
+    private var allocationMode: Binding<LocalQuotaPlan.Entry.Mode> {
+        Binding(get: {
+            preferredMode ?? drafts.first { $0.id == activePool }?.lines.first?.mode ?? .share
+        }, set: { mode in
+            preferredMode = mode
+            guard let index = drafts.firstIndex(where: { $0.id == activePool }), drafts[index].target?.isProviderOnly == false else { return }
+            for line in drafts[index].lines.indices { drafts[index].lines[line].setMode(mode) }
+        })
+    }
+
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func liveEstimate(_ filled: [QuotaPlanDraft]) -> some View {
+        let estimates = filled.compactMap(currentPreview)
+        let tokens = estimates.compactMap(\.totalTokens)
+        let costs = estimates.compactMap(\.totalCostMicros)
+        let count = filled.count
+        let tokenTotal = tokens.reduce(0, +)
+        let tokenLabel = UsageText.tokens(tokenTotal, singleDay: tokenTotal < 1_000_000_000)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(tr("实时预估")).font(.system(size: 10, weight: .semibold)).foregroundStyle(MeterColors.secondary)
+                Spacer(minLength: 3)
+                MeterAPIBadge()
+            }
+            HStack(spacing: 8) {
+                Text(tokens.count == count ? mobileText("预计可用 " + tokenLabel + " Token", tokenLabel + " Tokens estimated") : "—")
+                    .font(.system(size: 14, weight: .bold)).foregroundStyle(MeterColors.token)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 3)
+                MeterFigure(value: costs.count == count ? UsageText.estimate(costs.reduce(0, +)) : "—",
+                            ink: MeterColors.cost, size: 16)
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if reduceTransparency {
+                MeterColors.canvas.ignoresSafeArea(edges: .bottom)
+            } else {
+                Rectangle().fill(.regularMaterial)
+                    .overlay(MeterColors.canvas.opacity(0.58)).ignoresSafeArea(edges: .bottom)
+            }
+        }
+        .overlay(alignment: .top) { MeterDivider() }
+    }
+
+    private func currentPreview(_ draft: QuotaPlanDraft) -> QuotaModelPlan? {
+        guard let preview = previews[draft.id], preview.request.configuration == draft.configuration,
+              let snapshot = model.snapshot, snapshot.sourceID == seed.source, snapshot.offlineSince == nil,
+              preview.request.observed == snapshot.receivedAt, case .estimate(let plan) = preview.result else { return nil }
+        return plan
+    }
 
     private var configurations: [LocalQuotaPlan.Configuration]? {
         let filled = drafts.filter { !$0.lines.isEmpty }
@@ -667,7 +979,7 @@ private struct QuotaPlanEditor: View {
                 let result = try await model.previewQuotaPlan(source: seed.source, request: QuotaPlanRequest(target))
                 try Task.checkCancellation()
                 if result.models.isEmpty {
-                    issues[target.id] = "来源未记录这里可用的模型。"
+                    issues[target.id] = tr("来源未记录这里可用的模型。")
                 } else {
                     catalogues[target.id] = result
                 }
@@ -681,113 +993,142 @@ private struct QuotaPlanEditor: View {
     }
 }
 
-private struct QuotaPlanPoolEditor: View {
-    private struct PreviewRequest: Equatable {
+private struct QuotaPlanDraftPreview {
+    struct Request: Equatable {
         let configuration: LocalQuotaPlan.Configuration
         let observed: Date
         let retry: Int
     }
 
+    let request: Request
+    let result: QuotaPlanPreviewResult
+}
+
+private struct QuotaPlanPoolEditor: View {
     let model: MobileModel
     let source: String
     let planID: UUID
     @Binding var draft: QuotaPlanDraft
     let catalogue: QuotaPlanResponse?
     let issue: String?
+    @Binding var preview: QuotaPlanDraftPreview?
+    let expanded: Bool
+    let preferredMode: LocalQuotaPlan.Entry.Mode
+    let toggle: () -> Void
     let retry: () -> Void
 
-    @State private var preview: (request: PreviewRequest, result: QuotaPlanPreviewResult)?
     @State private var previewRetry = 0
 
     var body: some View {
         let request = previewRequest
-        VStack(alignment: .leading, spacing: 10) {
-            if let pool = draft.pool {
-                HStack {
-                    MeterSection(pool.title)
-                    Spacer()
-                    if let target = draft.target { MeterMeta("参考 " + target.windowTitle) }
-                }
-            } else if let target = draft.target, !target.isProviderOnly {
-                MeterMeta("参考额度 · " + target.windowTitle)
-            }
-            if let target = draft.target {
-                if let issue {
-                    MeterNotice(title: "可选模型暂不可用", message: issue) {
-                        Button("重试", action: retry).modifier(MeterAction(.link))
-                    }
-                } else if catalogue == nil && draft.lines.isEmpty {
-                    MeterSkeleton(shape: .rows(1), label: "正在读取模型")
-                }
-                ForEach($draft.lines) { $line in
-                    lineEditor($line, target: target)
-                }
-                if draft.lines.count < 24, let catalogue {
-                    let available = catalogue.models.filter { model in !draft.lines.contains { $0.modelId == model.id } }
-                    if !available.isEmpty {
-                        Menu {
-                            ForEach(available) { model in
-                                Button(model.label) { draft.lines.append(draft.newLine(model.id, budget: catalogue.budgetMicros)) }
-                            }
-                        } label: {
-                            Label(draft.lines.isEmpty ? "选择模型" : "添加模型",
-                                  systemImage: draft.lines.isEmpty ? "chevron.up.chevron.down" : "plus")
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                MeterDot(ink: draft.pool == .thirdParty ? MeterColors.anthropic : MeterColors.provider(draft.target?.provider ?? ""))
+                Text(draft.pool?.title ?? draft.target?.windowTitle ?? tr("模型"))
+                    .font(.system(size: 12, weight: .bold)).foregroundStyle(MeterColors.title)
+                Spacer(minLength: 4)
+                if expanded && draft.lines.contains(where: { $0.mode == .share }) {
+                    let sum = draft.lines.filter { $0.mode == .share }.compactMap(\.quantity).reduce(0, +)
+                    let valid = draft.configuration != nil
+                    let value = draft.autoShare != nil && valid ? "100%" : (Double(sum) / 10_000).formatted(.percent)
+                    MeterBadge(title: mobileText("合计 " + value, "Total " + value), tone: valid ? .success : .warning, size: 9, radius: 5)
+                } else if !expanded {
+                    Button(action: toggle) {
+                        HStack(spacing: 7) {
+                            Text(draft.lines.map(lineSummary).joined(separator: " · "))
+                                .font(.system(size: 10)).foregroundStyle(MeterColors.secondary).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(MeterColors.muted)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-                        .tint(MeterColors.token)
-                        .accessibilityIdentifier(identifier("quota-plan-add-model"))
+                        .frame(minHeight: 25).contentShape(.rect)
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel(draft.pool?.title ?? tr("选择模型"))
+                }
+            }
+            if expanded {
+                if let target = draft.target {
+                    if let issue {
+                        MeterNotice(title: tr("可选模型暂不可用"), message: issue) {
+                            Button(tr("重试"), action: retry).modifier(MeterAction(.link))
+                        }
+                    } else if catalogue == nil && draft.lines.isEmpty {
+                        MeterSkeleton(shape: .rows(1), label: tr("正在读取模型"))
                     }
+                    ForEach($draft.lines) { $line in
+                        lineEditor($line, target: target)
+                    }
+                    if draft.lines.count < 24, let catalogue {
+                        let available = catalogue.models.filter { model in !draft.lines.contains { $0.modelId == model.id } }
+                        if !available.isEmpty {
+                            let title = draft.lines.isEmpty ? tr("选择模型") : tr("添加模型")
+                            MeterMenu(title: title, identifier: identifier("quota-plan-add-model")) {
+                                ForEach(available) { model in
+                                    Button(model.label) {
+                                        let line = preferredMode == .tokens ? QuotaPlanDraft.Line(modelId: model.id, mode: .tokens)
+                                            : draft.newLine(model.id, budget: catalogue.budgetMicros)
+                                        draft.lines.append(line)
+                                    }
+                                }
+                            } label: {
+                                Label(title, systemImage: draft.lines.isEmpty ? "chevron.up.chevron.down" : "plus")
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.token)
+                                    .lineLimit(1).frame(maxWidth: .infinity, minHeight: 34)
+                                    .modifier(MeterInset(radius: 8, outlined: true))
+                            }
+                        }
+                    }
+                    if draft.lines.count > 1 && draft.lines.contains(where: { $0.mode == .share }) && (draft.configuration == nil || draft.autoShare != nil) {
+                        MeterMeta(draft.autoShare == nil ? tr("预算比例合计需为 100%。") : tr("最后一项比例使用扣除固定 Token 费用后的剩余预算。"))
+                    }
+                    if let request, case .unavailable = preview?.result { previewContent(request) }
+                } else {
+                    MeterMeta(tr("暂无此额度读数"))
                 }
-                if draft.lines.count > 1 && draft.lines.contains(where: { $0.mode == .share }) {
-                    MeterMeta(draft.autoShare == nil ? "预算比例合计需为 100%。" : "最后一项比例使用扣除固定 Token 费用后的剩余预算。")
-                }
-                if let request {
-                    MeterDivider()
-                    previewContent(request)
-                }
-            } else {
-                MeterMeta("暂无此额度读数")
             }
         }
+        .modifier(MeterCard(padding: 12, radius: 14))
         .task(id: request) {
             if let request { await readPreview(request) }
         }
     }
 
-    private var previewRequest: PreviewRequest? {
+    private func lineSummary(_ line: QuotaPlanDraft.Line) -> String {
+        let model = ModelUsageRollup.key(line.modelId)
+        let parts = model.split(separator: "-")
+        let name = parts.first == "claude" && parts.count > 1 ? parts[1].capitalized : (catalogue?.models.first { $0.id == line.modelId }?.label ?? line.modelId)
+        return name + " " + line.text + line.mode.unit
+    }
+
+    private var previewRequest: QuotaPlanDraftPreview.Request? {
         guard let configuration = draft.configuration, let catalogue,
               configuration.entries.allSatisfy({ entry in catalogue.models.contains { $0.id == entry.modelId } }),
               let snapshot = model.snapshot, snapshot.sourceID == source, snapshot.offlineSince == nil else { return nil }
-        return PreviewRequest(configuration: configuration, observed: snapshot.receivedAt, retry: previewRetry)
+        return .init(configuration: configuration, observed: snapshot.receivedAt, retry: previewRetry)
     }
 
     @ViewBuilder
-    private func previewContent(_ request: PreviewRequest) -> some View {
+    private func previewContent(_ request: QuotaPlanDraftPreview.Request) -> some View {
         switch preview?.request == request ? preview?.result : nil {
         case .estimate(let estimate):
             QuotaModelPlanReport(plan: estimate, hasReference: !request.configuration.target.isProviderOnly)
                 .accessibilityIdentifier(identifier("quota-plan-preview"))
         case .unavailable(let message):
-            MeterNotice(title: "暂未取得估算", message: message) {
-                Button("重试") { previewRetry += 1 }.modifier(MeterAction(.link))
+            MeterNotice(title: tr("暂未取得估算"), message: message) {
+                Button(tr("重试")) { previewRetry += 1 }.modifier(MeterAction(.link))
             }
         case nil:
-            MeterSkeleton(shape: .summary, label: "正在读取估算")
+            MeterSkeleton(shape: .summary, label: tr("正在读取估算"))
         }
     }
 
-    private func readPreview(_ request: PreviewRequest) async {
+    private func readPreview(_ request: QuotaPlanDraftPreview.Request) async {
         do {
             try await Task.sleep(for: .milliseconds(350))
-            let estimate = try await model.estimateQuotaPlan(source: source, id: planID, name: "方案预估", configuration: request.configuration)
+            let estimate = try await model.estimateQuotaPlan(source: source, id: planID, name: tr("方案预估"), configuration: request.configuration)
             try Task.checkCancellation()
-            preview = (request, estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable("来源暂未返回方案结果。"))
+            preview = .init(request: request, result: estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable(tr("来源暂未返回方案结果。")))
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return }
-            preview = (request, .unavailable(error.localizedDescription))
+            preview = .init(request: request, result: .unavailable(error.localizedDescription))
         }
     }
 
@@ -803,29 +1144,45 @@ private struct QuotaPlanPoolEditor: View {
         let labels = Dictionary(uniqueKeysWithValues: options.map { ($0.id, $0.label) })
         let missing = !options.contains { $0.id == entry.modelId }
         let ids = missing ? [entry.modelId] + options.map(\.id) : options.map(\.id)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                MeterMenuChoice(title: "模型", choices: ids, selection: line.modelId, label: { labels[$0] ?? $0 }, expands: true)
-                    .accessibilityIdentifier(identifier("quota-plan-model"))
-                Button("移除模型", systemImage: "minus.circle") { draft.lines.removeAll { $0.id == entry.id } }
-                    .labelStyle(.iconOnly).modifier(MeterAction(.link))
-            }
-            if catalogue != nil && missing { MeterMeta("此额度暂不可选用该模型") }
-            if !target.isProviderOnly {
-                MeterChoice(title: "分配方式", choices: LocalQuotaPlan.Entry.Mode.allCases, selection: line.mode, label: \.label, compact: true)
-                    .onChange(of: entry.mode) { _, _ in line.text.wrappedValue = "" }
-            }
-            if entry.id == draft.autoShare {
-                MeterMeta("使用剩余预算")
-            } else {
-                HStack {
-                    TextField(entry.mode == .share ? "0–100" : "数量", text: line.text)
-                        .modifier(QuotaPlanField()).keyboardType(.decimalPad)
-                        .accessibilityLabel(entry.mode.label)
-                        .accessibilityIdentifier(identifier("quota-plan-amount"))
-                    MeterMeta(entry.mode.unit).fixedSize()
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                MeterMenu(title: tr("模型"), value: labels[entry.modelId] ?? entry.modelId, identifier: identifier("quota-plan-model")) {
+                    Picker(tr("模型"), selection: line.modelId) {
+                        ForEach(ids, id: \.self) { id in Text(labels[id] ?? id).tag(id) }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(labels[entry.modelId] ?? entry.modelId)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 3)
+                        Image(systemName: "chevron.down").font(.caption2).foregroundStyle(MeterColors.muted)
+                    }.foregroundStyle(MeterColors.title)
+                    .padding(.horizontal, 9).frame(minHeight: 36).modifier(MeterInset(radius: 8, outlined: true))
                 }
+                HStack(spacing: 2) {
+                    if entry.id == draft.autoShare {
+                        Text(tr("剩余")).font(.system(size: 9)).foregroundStyle(MeterColors.secondary).lineLimit(1)
+                    } else {
+                        TextField(entry.mode == .share ? "0–100" : tr("数量"), text: line.text)
+                            .keyboardType(.decimalPad).font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .accessibilityLabel(entry.mode.label).accessibilityIdentifier(identifier("quota-plan-amount"))
+                    }
+                    MeterMenu(title: tr("分配方式"), value: entry.mode.label) {
+                        let selected = Binding(get: { line.wrappedValue.mode }, set: { line.wrappedValue.setMode($0) })
+                        Picker(tr("分配方式"), selection: selected) {
+                            ForEach(LocalQuotaPlan.Entry.Mode.allCases, id: \.self) { mode in Text(mode.label).tag(mode) }
+                        }
+                    } label: {
+                        Text(entry.mode == .share ? "%" : "M").font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(MeterColors.muted).frame(minWidth: 19, minHeight: 36)
+                    }.disabled(target.isProviderOnly)
+                }.padding(.horizontal, 6).frame(width: 69, height: 36).modifier(MeterInset(radius: 8, outlined: true))
+                Button(role: .destructive) { draft.lines.removeAll { $0.id == entry.id } } label: {
+                    Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(MeterColors.muted)
+                        .frame(width: 34, height: 36).contentShape(.rect)
+                }.buttonStyle(.plain).accessibilityLabel(tr("移除模型"))
             }
+            if catalogue != nil && missing { MeterMeta(tr("此额度暂不可选用该模型")) }
         }
     }
 }
@@ -834,8 +1191,7 @@ private struct QuotaPlanField: ViewModifier {
     func body(content: Content) -> some View {
         content.textFieldStyle(.plain)
             .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .background(MeterColors.raised, in: .rect(cornerRadius: 10))
+            .frame(minHeight: 36).modifier(MeterInset(radius: 9, outlined: true))
     }
 }
 
@@ -895,19 +1251,19 @@ private struct QuotaModelPlanReport: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MeterSection("方案预估")
+            MeterSection(tr("方案预估"))
             if let tokens = plan.totalTokens {
-                MeterValue(label: "预计 Token", value: UsageText.tokens(tokens), color: MeterColors.token,
+                MeterValue(label: tr("预计 Token"), value: UsageText.tokens(tokens), color: MeterColors.token,
                            font: .system(.title2, design: .monospaced, weight: .semibold))
             }
             if let cost = plan.totalCostMicros {
-                detailRow("预计费用（API 等值）", UsageText.dollars(cost, unknown: 0), color: MeterColors.cost)
+                detailRow(tr("预计费用（API 等值）"), UsageText.estimate(cost), color: MeterColors.cost)
             }
             if let budget = plan.budgetMicros {
-                detailRow("参考额度折算金额", UsageText.dollars(budget, unknown: 0))
+                detailRow(tr("参考额度折算金额"), UsageText.dollars(budget, unknown: 0))
             }
             if let difference = plan.differenceMicros, difference != 0 {
-                detailRow(difference < 0 ? "超出参考额度" : "参考额度余额",
+                detailRow(difference < 0 ? tr("超出参考额度") : tr("参考额度余额"),
                           UsageText.dollars(abs(difference), unknown: 0),
                           color: difference < 0 ? MeterColors.warning : MeterColors.title)
             }
@@ -921,10 +1277,10 @@ private struct QuotaModelPlanReport: View {
     private var budgetMessage: String? {
         guard hasReference, plan.allocations.contains(where: { $0.mode == "share" }) else { return nil }
         if plan.budgetMicros == nil {
-            return "参考额度还没有金额预估，暂时无法按比例分配。填写 Token 数量可以直接估算费用。"
+            return tr("参考额度还没有金额预估，暂时无法按比例分配。填写 Token 数量可以直接估算费用。")
         }
         if plan.differenceMicros == nil {
-            return "固定 Token 项的费用还没有估出，暂时无法分配剩余额度。"
+            return tr("固定 Token 项的费用还没有估出，暂时无法分配剩余额度。")
         }
         return nil
     }
@@ -934,29 +1290,29 @@ private struct QuotaModelPlanReport: View {
             Text(allocation.label).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.title)
                 .lineLimit(1).minimumScaleFactor(0.82).truncationMode(.middle)
             if let tokens = allocation.tokens {
-                detailRow(allocation.mode == "tokens" ? "目标用量" : "预计用量",
+                detailRow(allocation.mode == "tokens" ? tr("目标用量") : tr("预计用量"),
                           UsageText.tokens(tokens) + " Token", color: MeterColors.token)
             }
             if let cost = allocation.costMicros {
-                detailRow("预计费用", UsageText.dollars(cost, unknown: 0), color: MeterColors.cost)
+                detailRow(tr("预计费用"), UsageText.estimate(cost), color: MeterColors.cost)
             }
             if let price = allocation.apiPrice {
                 apiPrices(price)
             }
             if let price = allocation.usdPerMillion {
-                detailRow("按历史用量估算", priceLabel(price) + " / 100 万 Token")
+                detailRow(tr("按历史用量估算"), priceLabel(price) + tr(" / 100 万 Token"))
             }
             MeterDivider()
             if let cache = allocation.promptCache {
-                let hit = cache.medianHitRate.formatted(.percent.precision(.fractionLength(0...2)))
-                detailRow("历史缓存命中率", "\(hit) · \(cache.days) 天中位数")
+                let hit = cache.medianHitRate.formatted(.percent.precision(.fractionLength(0...2)).locale(MobileStrings.locale))
+                detailRow(tr("历史缓存命中率"), tr("\(String(describing: hit)) · \(String(describing: cache.days)) 天中位数"))
             } else {
-                MeterMeta("暂无该模型的缓存记录")
+                MeterMeta(tr("暂无该模型的缓存记录"))
             }
             if let cachedTokens = allocation.cacheReadTokens {
-                detailRow("预计缓存读取", UsageText.tokens(cachedTokens) + " Token")
+                detailRow(tr("预计缓存读取"), UsageText.tokens(cachedTokens) + " Token")
             }
-            if let issue = allocation.issue, issue != "暂无可分配的 API 预算" || budgetMessage == nil {
+            if let issue = allocation.issue, issue != tr("暂无可分配的 API 预算") || budgetMessage == nil {
                 MeterMeta(issue, icon: "info.circle")
             }
         }
@@ -965,12 +1321,12 @@ private struct QuotaModelPlanReport: View {
 
     @ViewBuilder
     private func apiPrices(_ price: QuotaModelPlan.Allocation.APIPrice) -> some View {
-        let rates: [(String, Double?)] = [("输入", price.inputPerMTok), ("输出", price.outputPerMTok),
-                                           ("缓存读取", price.cacheReadPerMTok), ("缓存写入", price.cacheWritePerMTok)]
+        let rates: [(String, Double?)] = [(tr("输入"), price.inputPerMTok), (tr("输出"), price.outputPerMTok),
+                                           (tr("缓存读取"), price.cacheReadPerMTok), (tr("缓存写入"), price.cacheWritePerMTok)]
         if rates.contains(where: { $0.1 != nil }) {
             VStack(alignment: .leading, spacing: 5) {
                 MeterDivider()
-                detailRow("API 单价", "每 100 万 Token")
+                detailRow(tr("API 单价"), tr("每 100 万 Token"))
                 ForEach(rates, id: \.0) { name, rate in
                     if let rate { detailRow(name, priceLabel(rate)) }
                 }
@@ -995,9 +1351,75 @@ private struct QuotaModelPlanReport: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func priceLabel(_ value: Double) -> String {
-        let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...4))
-            .locale(Locale(identifier: "en_US_POSIX"))
-        return "US$" + value.formatted(style)
+}
+
+private func priceLabel(_ value: Double, fractionDigits: ClosedRange<Int> = 0...4) -> String {
+    let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(fractionDigits))
+        .locale(MobileStrings.locale)
+    return "$" + value.formatted(style)
+}
+
+private struct QuotaPlanPoolResult: View {
+    let plan: QuotaModelPlan
+    let target: QuotaPlanTarget
+    let entries: [LocalQuotaPlan.Entry]
+    let remaining: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                MeterDot(ink: target.pool == .thirdParty ? MeterColors.anthropic : MeterColors.provider(target.provider))
+                Text(target.pool?.title ?? target.windowTitle).font(.system(size: 12, weight: .bold)).lineLimit(1)
+                let remainder = remaining.flatMap { (0...100).contains($0) ? $0 : nil }.map { " · " + mobileText("剩 \(Int($0.rounded()))%", "\(Int($0.rounded()))% left") } ?? ""
+                if !target.isProviderOnly {
+                    Text(mobileText("参考 ", "Ref. ") + target.windowTitle + remainder)
+                        .font(.system(size: 9)).foregroundStyle(MeterColors.muted).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: 2)
+                MeterFigure(value: plan.totalTokens.map { UsageText.tokens($0, singleDay: $0 < 1_000_000_000) } ?? "—", ink: MeterColors.token, size: 11)
+                MeterFigure(value: plan.totalCostMicros.map { UsageText.estimate($0) } ?? "—", ink: MeterColors.cost, size: 10)
+            }
+            ForEach(plan.allocations) { allocation in
+                MeterDivider()
+                allocationRow(allocation)
+            }
+            DisclosureGroup(mobileText("估算明细", "Estimate Details")) {
+                QuotaModelPlanReport(plan: plan, hasReference: !target.isProviderOnly)
+            }
+            .font(.system(size: 9, weight: .medium)).tint(MeterColors.secondary)
+        }
+        .padding(10).modifier(MeterInset(radius: 12, outlined: true))
+    }
+
+    private func allocationRow(_ allocation: QuotaModelPlan.Allocation) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(allocation.label).font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .lineLimit(1).truncationMode(.middle)
+                if let entry = entries.first(where: { $0.modelId == allocation.modelId }),
+                   entry.mode == .share, let quantity = entry.quantity {
+                    MeterBadge(title: (Double(quantity) / 10_000).formatted(.percent), size: 8, radius: 4)
+                }
+                Spacer(minLength: 3)
+                MeterFigure(value: allocation.tokens.map { UsageText.tokens($0, singleDay: $0 < 1_000_000_000) } ?? "—", ink: MeterColors.token, size: 11)
+            }
+            HStack(spacing: 4) {
+                if let cache = allocation.promptCache {
+                    let hit = cache.medianHitRate.formatted(.percent.precision(.fractionLength(1)).locale(MobileStrings.locale))
+                    Text(mobileText("缓存命中 \(hit) · \(cache.days)天观测", "\(hit) cache hit · \(cache.days)d observed"))
+                        .foregroundStyle(MeterColors.success)
+                } else {
+                    Text(mobileText("缓存命中 —", "Cache hit —")).foregroundStyle(MeterColors.muted)
+                }
+                Spacer(minLength: 3)
+                if let rate = allocation.usdPerMillion {
+                    Text(priceLabel(rate, fractionDigits: 2...4) + " / 1M")
+                        .monospacedDigit().foregroundStyle(MeterColors.muted)
+                }
+            }.font(.system(size: 9)).lineLimit(1).minimumScaleFactor(0.78)
+            if let issue = allocation.issue {
+                Text(issue).font(.system(size: 9)).foregroundStyle(MeterColors.warning)
+            }
+        }
     }
 }

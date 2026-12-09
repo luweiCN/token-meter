@@ -4,33 +4,26 @@ struct DeviceDetail: View {
     let model: MobileModel
     let layout: MobileLayout
     let deviceID: String
-    let initialPeriod: DeviceUsagePeriod
-    @AppStorage private var savedPeriod: Data
+    @State private var period: DeviceUsagePeriod
     @State private var metric: UsageMetric = .tokens
 
     init(model: MobileModel, layout: MobileLayout, deviceID: String, period: DeviceUsagePeriod) {
         self.model = model
         self.layout = layout
         self.deviceID = deviceID
-        initialPeriod = period
-        _savedPeriod = AppStorage(wrappedValue: Data(), "mobile-device-detail-period-\(deviceID)")
-    }
-
-    private var period: Binding<DeviceUsagePeriod> {
-        Binding(get: { DeviceUsagePeriod.saved(in: savedPeriod) ?? initialPeriod },
-                set: { savedPeriod = $0.data })
+        _period = State(initialValue: period)
     }
 
     var body: some View {
         MeterScroll(layout: layout) {
             if let snapshot = model.snapshot,
                let device = snapshot.report.devices.first(where: { $0.id == deviceID }),
-               let range = period.wrappedValue.range(through: snapshot.day) {
+               let range = period.range(through: snapshot.day) {
                 MeterHeading(title: device.name)
                 HStack {
-                    Text(range.hasTime ? "统计范围" : range.title).font(.subheadline.weight(.medium)).foregroundStyle(MeterColors.muted)
+                    Text(range.hasTime ? tr("统计范围") : range.title).font(.subheadline.weight(.medium)).foregroundStyle(MeterColors.muted)
                     Spacer()
-                    UsagePeriodMenu(period: period, day: snapshot.day).accessibilityIdentifier("device-detail-period")
+                    UsagePeriodMenu(period: $period, day: snapshot.day, identifier: "device-detail-period")
                 }
                 if range.hasTime { MeterMeta(range.title) }
                 SourceNotice(model: model)
@@ -43,8 +36,8 @@ struct DeviceDetail: View {
                         : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
                     layout {
                         VStack(alignment: .leading, spacing: 8) {
-                            MeterSection(title: "模型用量") {
-                                MeterChoice(title: "模型排序", choices: UsageMetric.allCases,
+                            MeterSection(title: tr("模型用量")) {
+                                MeterChoice(title: tr("模型排序"), choices: UsageMetric.allCases,
                                             selection: $metric, label: \.label, compact: true)
                                     .accessibilityIdentifier("device-model-sort")
                             }
@@ -60,12 +53,12 @@ struct DeviceDetail: View {
                 MeterSkeleton(shape: .chart(104))
                 MeterSkeleton(shape: .rows(3))
             } else {
-                MeterHeading(title: "设备详情")
+                MeterHeading(title: tr("设备详情"))
                 SourceNotice(model: model)
-                MeterNotice("暂无设备用量", "此设备没有出现在当前来源的账本中。")
+                MeterNotice(tr("暂无设备用量"), tr("此设备没有出现在当前来源的账本中。"))
             }
         }
-        .navigationTitle("设备详情")
+        .navigationTitle(tr("设备详情"))
         .refreshable { await model.refresh() }
     }
 
@@ -74,9 +67,9 @@ struct DeviceDetail: View {
             UsageMetrics(UsageTotals(report), stacked: layout.stackMetrics, singleDay: range.isSingleDay)
             MeterDivider()
             DeviceActivityTotals(activity: activity, agents: Set(report.agents.map(\.agent)).count)
-            if stale { MeterMeta("缓存读数", icon: "clock") }
+            if stale { MeterMeta(tr("缓存读数"), icon: "clock") }
             if !report.hasUsageReadings {
-                MeterMeta("该区间已知零用量", icon: "checkmark.circle")
+                MeterMeta(tr("该区间已知零用量"), icon: "checkmark.circle")
             }
         }
         .modifier(MeterCard(hero: true))

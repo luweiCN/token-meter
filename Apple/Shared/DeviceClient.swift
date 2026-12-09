@@ -57,7 +57,7 @@ struct DeviceClient: Sendable {
             return payload
         }
         try Task.checkCancellation()
-        throw BridgeError("来源设备没有返回结果。")
+        throw BridgeError(tr("来源设备没有返回结果。"))
     }
 
     func events<Value: Sendable, Payload: Decodable>(
@@ -87,7 +87,7 @@ struct DeviceClient: Sendable {
     }
 
     static func data(from pointer: UnsafeMutablePointer<CChar>?) throws -> Data {
-        guard let pointer else { throw BridgeError("无法读取设备连接结果。") }
+        guard let pointer else { throw BridgeError(tr("无法读取设备连接结果。")) }
         defer { free(pointer) }
         return Data(bytes: pointer, count: strlen(pointer))
     }
@@ -148,7 +148,7 @@ private enum DeviceKey {
         switch status {
         case errSecSuccess:
             guard let saved = result as? Data, saved.count == 32 else {
-                throw BridgeError("无法读取设备身份。")
+                throw BridgeError(tr("无法读取设备身份。"))
             }
             data = saved
         case errSecItemNotFound where createIfMissing:
@@ -158,10 +158,10 @@ private enum DeviceKey {
                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             ]) { _, new in new }
             guard SecItemAdd(insert as CFDictionary, nil) == errSecSuccess else {
-                throw BridgeError("设备身份无法保存，请解锁设备后重试。")
+                throw BridgeError(tr("设备身份无法保存，请解锁设备后重试。"))
             }
         default:
-            throw BridgeError("设备身份无法读取，请解锁设备后重试。")
+            throw BridgeError(tr("设备身份无法读取，请解锁设备后重试。"))
         }
         return data.map { String(format: "%02x", $0) }.joined()
     }
