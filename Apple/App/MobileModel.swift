@@ -146,12 +146,18 @@ final class MobileModel {
                 let widgetReading = await Task.detached(priority: .utility) { widgetCache.read() }.value
                 try Task.checkCancellation()
                 guard generation == revision else { return }
+                var newestCached: UsageSnapshot?
                 if let previous = snapshot, previous.sourceID == source.id {
                     report.preserveNewerQuotaReadings(from: previous.report)
+                    newestCached = previous
                 }
                 if let widgetReading, widgetReading.sourceID == source.id {
                     report.preserveNewerQuotaReadings(from: widgetReading.report)
+                    if newestCached.map({ widgetReading.receivedAt > $0.receivedAt }) ?? true {
+                        newestCached = widgetReading
+                    }
                 }
+                report.reconcileCodexWeekReplicas(preservingFrom: newestCached?.report)
                 let history = savedInsights.flatMap { $0.sourceID == source.id && $0.day <= day ? $0 : nil }
                 let fresh = UsageSnapshot(
                     sourceID: source.id, sourceName: source.name, day: day,

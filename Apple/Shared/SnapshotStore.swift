@@ -27,14 +27,25 @@ struct SnapshotStore: Sendable {
     func readWithWidgetReading() -> UsageSnapshot? {
         guard var appReading = read() else { return nil }
         guard WidgetConnections.shared?.read(appReading.sourceID) != nil,
-              var reading = widgetReading.read(), reading.sourceID == appReading.sourceID else { return appReading }
+              var reading = widgetReading.read(), reading.sourceID == appReading.sourceID else {
+            if appReading.report.codexReplicaState == nil {
+                appReading.report.reconcileCodexWeekReplicas()
+            }
+            return appReading
+        }
         if reading.receivedAt > appReading.receivedAt {
-            reading.report.preserveNewerQuotaReadings(from: appReading.report)
+            let beforeMerge = reading.report
+            if reading.report.preserveNewerQuotaReadings(from: appReading.report) || reading.report.codexReplicaState == nil {
+                reading.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
+            }
             reading.dailyReadings = appReading.dailyReadings
             reading.historyReadAt = appReading.historyReadAt
             return reading
         }
-        appReading.report.preserveNewerQuotaReadings(from: reading.report)
+        let beforeMerge = appReading.report
+        if appReading.report.preserveNewerQuotaReadings(from: reading.report) || appReading.report.codexReplicaState == nil {
+            appReading.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
+        }
         return appReading
     }
 

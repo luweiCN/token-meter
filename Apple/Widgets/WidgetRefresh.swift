@@ -38,6 +38,7 @@ actor WidgetRefresh {
                   let previous = Self.cachedSnapshot(), previous.sourceID == source.id,
                   UsageDay.key(at: .now) == day else { return }
             report.preserveNewerQuotaReadings(from: previous.report)
+            report.reconcileCodexWeekReplicas(preservingFrom: previous.report)
             let fresh = UsageSnapshot(sourceID: source.id, sourceName: source.name, day: day,
                                       receivedAt: .now, report: report)
             do {

@@ -330,22 +330,105 @@ extension UsageReport.Quota {
 }
 
 private struct QuotaWindowReading {
+    static let legacyResetTolerance: TimeInterval = 2
+    // Matches Go windowusage.crossDeviceResetTolerance / zeroResetMinShift so 4s reset jitter stays in-window.
+    static let codexResetTolerance: TimeInterval = 59
+    static let codexNewWindowShift: TimeInterval = 60
+    static let weekDurationSeconds: Int64 = 7 * 86_400
+    static let percentTolerance = 0.000001
+
     let pool: String
     let reset: Date
     let remaining: Double
     let observed: Date?
 
-    init?(_ window: UsageReport.Quota.Window, pool: String, observed: Date?) {
-        guard let reset = window.resetDate, let remaining = window.remainingPercent else { return nil }
+    init(pool: String, reset: Date, remaining: Double, observed: Date?) {
         self.pool = pool
         self.reset = reset
         self.remaining = remaining
         self.observed = observed
     }
 
-    func hasSameReset(as other: Self) -> Bool {
-        pool == other.pool && abs(reset.timeIntervalSince(other.reset)) <= 2
+    init?(_ window: UsageReport.Quota.Window, pool: String, observed: Date?) {
+        guard let reset = window.resetDate, let remaining = window.remainingPercent else { return nil }
+        self.init(pool: pool, reset: reset, remaining: remaining, observed: observed)
     }
+
+    func hasSameReset(as other: Self) -> Bool {
+        pool == other.pool && abs(reset.timeIntervalSince(other.reset)) <= Self.legacyResetTolerance
+    }
+
+    func matchesReset(_ other: Date, tolerance: TimeInterval) -> Bool {
+        abs(reset.timeIntervalSince(other)) <= tolerance
+    }
+
+    static func wholeSecond(_ date: Date) -> Int64 {
+        Int64(floor(date.timeIntervalSince1970))
+    }
+
+    static func isInWeekWindow(_ observed: Date, reset: Date) -> Bool {
+        let obsSec = wholeSecond(observed), resetSec = wholeSecond(reset)
+        return obsSec >= resetSec - weekDurationSeconds && obsSec < resetSec
+    }
+
+    static func isMonotonicallyConsistent(
+        lhsSec: Int64, lhsRemaining: Double,
+        rhsSec: Int64, rhsRemaining: Double
+    ) -> Bool {
+        if abs(lhsRemaining - rhsRemaining) < percentTolerance { return true }
+        if lhsSec == rhsSec { return false }
+        return lhsSec > rhsSec ? lhsRemaining < rhsRemaining : rhsRemaining < lhsRemaining
+    }
+
+    func isExactSameReading(as other: Self) -> Bool {
+        guard let lhs = observed, let rhs = other.observed else { return false }
+        return Self.wholeSecond(lhs) == Self.wholeSecond(rhs) &&
+            Self.wholeSecond(reset) == Self.wholeSecond(other.reset) &&
+            abs(remaining - other.remaining) < Self.percentTolerance
+    }
+
+    func isMonotonicallyConsistent(with other: Self) -> Bool {
+        if abs(remaining - other.remaining) < Self.percentTolerance { return true }
+        guard let lhs = observed, let rhs = other.observed else { return false }
+        return Self.isMonotonicallyConsistent(
+            lhsSec: Self.wholeSecond(lhs), lhsRemaining: remaining,
+            rhsSec: Self.wholeSecond(rhs), rhsRemaining: other.remaining
+        )
+    }
+
+    func isEqualOrAhead(of mirror: Self) -> Bool {
+        if abs(remaining - mirror.remaining) < Self.percentTolerance { return true }
+        guard let lhs = observed, let rhs = mirror.observed else { return false }
+        return Self.wholeSecond(lhs) > Self.wholeSecond(rhs) && remaining < mirror.remaining
+    }
+
+    func matchesDisputedReading(_ disputed: Self) -> Bool {
+        guard Self.wholeSecond(reset) == Self.wholeSecond(disputed.reset) else { return false }
+        switch (observed, disputed.observed) {
+        case (let lhs?, let rhs?):
+            return Self.wholeSecond(lhs) <= Self.wholeSecond(rhs)
+        case (nil, nil):
+            return abs(remaining - disputed.remaining) < Self.percentTolerance
+        default:
+            return false
+        }
+    }
+}
+
+private struct CodexPrimaryWeek {
+    let quota: UsageReport.Quota
+    let window: UsageReport.Quota.Window
+    let isVerified: Bool
+    let reading: QuotaWindowReading
+}
+
+private enum OpenClawReplicaDecision {
+    case keep(retainedFingerprint: UsageReport.CodexWeekReplica?, conflicted: Bool)
+    case hide(fingerprint: UsageReport.CodexWeekReplica?)
+}
+
+private enum SameWindowEvidence {
+    case verified, unbracketed, conflicted
 }
 
 extension UsageReport {
@@ -393,28 +476,39 @@ extension UsageReport {
         return devices.first { $0.id == origin }?.name
     }
 
-    mutating func preserveNewerQuotaReadings(from previous: Self) {
+    @discardableResult
+    mutating func preserveNewerQuotaReadings(from previous: Self) -> Bool {
         let priorRows = previous.quotaDetails ?? previous.quotas
+        var changed = false
         let rows = (quotaDetails ?? quotas).map { current -> Quota in
             // A legacy device alias can name successive logins. Only the exact owner can carry a projection.
             guard let prior = priorRows.first(where: { current.id == $0.id }) else { return current }
             var row = current
             let older = (current.observation ?? .distantPast) < (prior.observation ?? .distantPast)
             if older {
+                changed = true
                 row.observedAt = prior.observedAt
                 row.balance = prior.balance
                 row.balanceUnit = prior.balanceUnit
                 row.balanceEstimate = prior.balanceEstimate
-            } else if quotaDetails == nil, current.observedAt == prior.observedAt,
+            } else if quotaDetails == nil, let currentObserved = current.observation,
+                      currentObserved == prior.observation,
                       current.balance == prior.balance, current.balanceUnit == prior.balanceUnit {
                 row.balanceEstimate = prior.balanceEstimate
             }
 
             var windows = current.windows?.map { received -> Quota.Window in
-                guard let saved = prior.windows?.first(where: { $0.id == received.id }) else { return received }
-                let receivedAt = current.observed(received) ?? .distantPast
-                let savedAt = prior.observed(saved) ?? .distantPast
+                guard let saved = prior.windows?.first(where: { $0.id == received.id }) else {
+                    var window = received
+                    window.observedAt = received.observedAt ?? current.observedAt
+                    return window
+                }
+                let receivedObserved = current.observed(received)
+                let savedObserved = prior.observed(saved)
+                let receivedAt = receivedObserved ?? .distantPast
+                let savedAt = savedObserved ?? .distantPast
                 if receivedAt < savedAt {
+                    changed = true
                     var newer = saved
                     newer.observedAt = saved.observedAt ?? prior.observedAt
                     return newer
@@ -427,9 +521,11 @@ extension UsageReport {
                    oldReset > (window.previousResetAt.flatMap(UsageDay.timestamp) ?? .distantPast) {
                     window.previousResetAt = saved.resetAt
                 }
-                if receivedAt == savedAt, quotaDetails == nil, received.resetAt == saved.resetAt,
+                if let receivedObserved, let savedObserved, receivedObserved == savedObserved,
+                   quotaDetails == nil, received.resetAt == saved.resetAt,
                    received.remainingPercent == saved.remainingPercent {
                     if received.estimate == nil, received.estimateStatus == nil, received.estimateContext == nil {
+                        if saved.basis != nil { changed = true }
                         window.estimate = saved.estimate
                         window.estimateContext = saved.estimateContext
                         window.estimateStatus = saved.estimateStatus
@@ -440,56 +536,521 @@ extension UsageReport {
                 return window
             } ?? []
             if older, let previousWindows = prior.windows {
-                windows += previousWindows.filter { saved in !windows.contains { $0.id == saved.id } }
+                let extra = previousWindows.filter { saved in !windows.contains { $0.id == saved.id } }.map { saved -> Quota.Window in
+                    var copy = saved
+                    copy.observedAt = saved.observedAt ?? prior.observedAt
+                    return copy
+                }
+                if !extra.isEmpty {
+                    changed = true
+                    windows += extra
+                }
             }
             row.windows = windows
             return row
         }
         if quotaDetails != nil { quotaDetails = rows } else { quotas = rows }
+        return changed
+    }
+
+    mutating func reconcileCodexWeekReplicas(preservingFrom newestPrior: Self? = nil) {
+        let authority = newestPrior ?? self
+        let priorFingerprints: [CodexWeekReplica]
+        if let state = authority.codexReplicaState {
+            priorFingerprints = state.fingerprints
+        } else if let newestPrior {
+            // Only an un-reconciled legacy cache (codexReplicaState == nil) may derive direct matches from itself.
+            priorFingerprints = newestPrior.evaluateCodexReplicas(priorFingerprints: [], priorConflicted: [:]).fingerprints
+        } else {
+            priorFingerprints = []
+        }
+        let priorConflicted = authority.conflictedOpenClawReadings()
+        codexReplicaState = evaluateCodexReplicas(priorFingerprints: priorFingerprints, priorConflicted: priorConflicted)
     }
 
     func displayQuotaAccounts() -> [Quota] {
-        let rows = (quotaDetails ?? quotas).sorted {
-            let a = $0.observation ?? .distantPast, b = $1.observation ?? .distantPast
-            return a == b ? $0.id < $1.id : a > b
-        }
+        applyDisplayQuotaFilter().accounts
+    }
+
+    func quotaAccount(matching id: String) -> Quota? {
+        let filtered = applyDisplayQuotaFilter()
+        if let visible = filtered.accounts.first(where: { $0.matches(id) }) { return visible }
+        guard let raw = (quotaDetails ?? quotas).first(where: { $0.matches(id) }),
+              !filtered.suppressedCodexReplicas.contains(raw.id) else { return nil }
+        return raw
+    }
+
+    private func applyDisplayQuotaFilter() -> (accounts: [Quota], suppressedCodexReplicas: Set<String>) {
+        let rows = sortedQuotaRows()
         let devicesByID = Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { name, _ in name })
-        let codexWeeks = rows.filter { $0.provider == "codex" }.flatMap { quota in
-            (quota.windows ?? []).compactMap { window in
-                quota.shortWindow(window) == "7d"
-                    ? QuotaWindowReading(window, pool: "week", observed: quota.observed(window)) : nil
-            }
-        }
+        let state = codexReplicaState ?? evaluateCodexReplicas(
+            priorFingerprints: [], priorConflicted: [:], rows: rows, devicesByID: devicesByID
+        )
+        let hiddenOpenClaw = Set(state.hiddenAccounts)
+        let conflictedOpenClaw = Set(state.conflictedAccounts)
+
         var legacyReadings: [QuotaWindowReading] = []
         var legacyBalances = Set<[String]>()
-        return rows.compactMap { input in
+        var suppressedCodexReplicas = Set<String>()
+
+        let accounts: [Quota] = rows.compactMap { input in
             var row = input
             let legacyDevice = devicesByID[row.account]
             if row.suppliedLabel == nil { row.suppliedLabel = legacyDevice }
-            guard legacyDevice != nil else { return row }
+            guard let legacyDevice else { return row }
             let original = row.windows ?? []
+            var suppressedByCodex = false
             row.windows = original.filter { window in
-                let observed = input.observed(window)
-                if row.provider == "openai", window.id == "168h", legacyDevice?.lowercased().contains("openclaw") == true,
-                   let replica = QuotaWindowReading(window, pool: "week", observed: observed),
-                   codexWeeks.contains(where: { paired in
-                       paired.hasSameReset(as: replica) && (paired.remaining == replica.remaining ||
-                           ((paired.observed ?? .distantPast) >= (replica.observed ?? .distantFuture) && paired.remaining < replica.remaining))
-                   }) { return false }
+                if row.provider == "openai", window.id == "168h", legacyDevice.lowercased().contains("openclaw") {
+                    if hiddenOpenClaw.contains(row.account) {
+                        suppressedByCodex = true
+                        return false
+                    }
+                    if conflictedOpenClaw.contains(row.account) {
+                        return true
+                    }
+                }
                 let pool = row.provider + "/" + window.id + "/" + row.displayName(for: window)
-                guard let replica = QuotaWindowReading(window, pool: pool, observed: observed) else { return true }
+                guard let replica = QuotaWindowReading(window, pool: pool, observed: input.observed(window)) else { return true }
                 if legacyReadings.contains(where: { $0.hasSameReset(as: replica) && $0.remaining == replica.remaining }) { return false }
                 legacyReadings.append(replica)
                 return true
             }
             let balanceKey = row.balance.map { [row.provider, row.balanceUnit ?? "", $0] }
-            let uniqueBalance = balanceKey.map { legacyBalances.insert($0).inserted } ?? false
-            if !original.isEmpty, row.windows?.isEmpty == true, !uniqueBalance { return nil }
+            let keepBalance = suppressedByCodex
+                ? (row.balance?.isEmpty == false)
+                : (balanceKey.map { legacyBalances.insert($0).inserted } ?? false)
+            if !original.isEmpty, row.windows?.isEmpty == true, !keepBalance {
+                if suppressedByCodex { suppressedCodexReplicas.insert(row.id) }
+                return nil
+            }
             return row
+        }
+        return (accounts, suppressedCodexReplicas)
+    }
+
+    private func sortedQuotaRows() -> [Quota] {
+        (quotaDetails ?? quotas).sorted {
+            let a = $0.observation ?? .distantPast, b = $1.observation ?? .distantPast
+            return a == b ? $0.id < $1.id : a > b
         }
     }
 
-    func quotaAccount(matching id: String) -> Quota? {
-        quotaAccounts.first(where: { $0.matches(id) }) ?? (quotaDetails ?? quotas).first(where: { $0.matches(id) })
+    private func conflictedOpenClawReadings() -> [String: QuotaWindowReading] {
+        guard let accounts = codexReplicaState?.conflictedAccounts, !accounts.isEmpty else { return [:] }
+        let wanted = Set(accounts)
+        var readings: [String: QuotaWindowReading] = [:]
+        for row in (quotaDetails ?? quotas) where row.provider == "openai" && wanted.contains(row.account) {
+            guard let window = (row.windows ?? []).first(where: { $0.id == "168h" }),
+                  let reading = QuotaWindowReading(window, pool: "week", observed: row.observed(window)) else { continue }
+            readings[row.account] = reading
+        }
+        return readings
+    }
+
+    private func evaluateCodexReplicas(
+        priorFingerprints: [CodexWeekReplica],
+        priorConflicted: [String: QuotaWindowReading],
+        rows inputRows: [Quota]? = nil,
+        devicesByID inputDevices: [String: String]? = nil
+    ) -> CodexReplicaState {
+        let rows = inputRows ?? sortedQuotaRows()
+        let devicesByID = inputDevices ?? Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { name, _ in name })
+        let priorByAccount = Self.indexCodexReplicaLinks(priorFingerprints)
+        let openClawRows = rows.filter {
+            $0.provider == "openai" && devicesByID[$0.account]?.lowercased().contains("openclaw") == true &&
+            ($0.windows ?? []).contains { $0.id == "168h" }
+        }
+        guard !openClawRows.isEmpty || !priorByAccount.isEmpty else {
+            return CodexReplicaState(hiddenAccounts: [], conflictedAccounts: [], fingerprints: [])
+        }
+
+        let codexWeeks = codexPrimaryWeeks(in: rows, devicesByID: devicesByID)
+        let allCodexReadings = allCodexPrimaryWeekReadings(codexWeeks: codexWeeks)
+        var hidden = Set<String>()
+        var conflicted = Set<String>()
+        var activeFingerprints: [String: CodexWeekReplica] = [:]
+        var presentOpenClaw = Set<String>()
+
+        for row in openClawRows {
+            guard let window = (row.windows ?? []).first(where: { $0.id == "168h" }),
+                  let replica = QuotaWindowReading(window, pool: "week", observed: row.observed(window)) else { continue }
+            presentOpenClaw.insert(row.account)
+            switch evaluateOpenClawReplica(
+                account: row.account, window: window, replica: replica, codexWeeks: codexWeeks,
+                allCodexReadings: allCodexReadings, priorLink: priorByAccount[row.account],
+                priorConflicted: priorConflicted[row.account]
+            ) {
+            case .hide(let fingerprint):
+                hidden.insert(row.account)
+                if let fingerprint { activeFingerprints[row.account] = fingerprint }
+            case .keep(let retained, let isConflicted):
+                if isConflicted { conflicted.insert(row.account) }
+                if let retained { activeFingerprints[row.account] = retained }
+            }
+        }
+
+        for (account, link) in priorByAccount where !presentOpenClaw.contains(account) && devicesByID[account] != nil {
+            if let retained = retainAbsentLink(link, codexWeeks: codexWeeks, allCodexReadings: allCodexReadings) {
+                activeFingerprints[account] = retained
+            }
+        }
+        return CodexReplicaState(
+            hiddenAccounts: hidden.sorted(),
+            conflictedAccounts: conflicted.sorted(),
+            fingerprints: activeFingerprints.values.sorted { $0.account < $1.account }
+        )
+    }
+
+    private func evaluateOpenClawReplica(
+        account: String,
+        window: Quota.Window,
+        replica: QuotaWindowReading,
+        codexWeeks: [CodexPrimaryWeek],
+        allCodexReadings: [QuotaWindowReading],
+        priorLink: CodexWeekReplica?,
+        priorConflicted: QuotaWindowReading?
+    ) -> OpenClawReplicaDecision {
+        // Keep a previously persisted rejection idempotent for the exact same (or older) disputed reading.
+        if let disputed = priorConflicted, replica.matchesDisputedReading(disputed) {
+            return .keep(retainedFingerprint: nil, conflicted: true)
+        }
+
+        let priorForWindow: (link: CodexWeekReplica, fp: QuotaWindowReading)? = priorLink.flatMap { link in
+            guard let fp = Self.fingerprintReading(link),
+                  replica.matchesReset(fp.reset, tolerance: QuotaWindowReading.legacyResetTolerance) else { return nil }
+            return (link, fp)
+        }
+
+        // Without quotaDetails: never create links or hide across resets; only hold valid prior evidence unless contradicted.
+        guard quotaDetails != nil else {
+            var priorConflictedNow = false
+            let retained: CodexWeekReplica? = priorForWindow.flatMap { prior in
+                let peers = allCodexReadings.filter {
+                    $0.matchesReset(prior.fp.reset, tolerance: QuotaWindowReading.codexResetTolerance) ||
+                    $0.matchesReset(replica.reset, tolerance: QuotaWindowReading.codexResetTolerance)
+                }
+                if Self.hasResetConflict(readings: [prior.fp, replica] + peers) {
+                    priorConflictedNow = true
+                    return nil
+                }
+                return prior.link
+            }
+            let matching = codexWeeks.filter { $0.reading.matchesReset(replica.reset, tolerance: QuotaWindowReading.legacyResetTolerance) }
+            guard !matching.isEmpty else { return .keep(retainedFingerprint: retained, conflicted: priorConflictedNow) }
+            let peers = allCodexReadings.filter { $0.matchesReset(replica.reset, tolerance: QuotaWindowReading.legacyResetTolerance) }
+            guard !priorConflictedNow, !Self.hasResetConflict(readings: [replica] + peers) else {
+                return .keep(retainedFingerprint: nil, conflicted: true)
+            }
+            return matching.contains { $0.reading.isEqualOrAhead(of: replica) }
+                ? .hide(fingerprint: retained)
+                : .keep(retainedFingerprint: retained, conflicted: false)
+        }
+
+        let sameWindow = codexWeeks.filter { $0.reading.matchesReset(replica.reset, tolerance: QuotaWindowReading.codexResetTolerance) }
+        if !sameWindow.isEmpty {
+            guard sameWindow.count == 1, let target = sameWindow.first, target.isVerified else {
+                return .keep(retainedFingerprint: nil, conflicted: true)
+            }
+            var retained: CodexWeekReplica? = nil
+            if let prior = priorForWindow {
+                guard prior.link.codexAccount == target.quota.account,
+                      prior.link.codexWindowID == target.window.id else {
+                    return .keep(retainedFingerprint: nil, conflicted: true)
+                }
+                var kept = prior.link
+                kept.supersededAt = nil
+                retained = kept
+            }
+            let peers = allCodexReadings.filter { $0.matchesReset(replica.reset, tolerance: QuotaWindowReading.codexResetTolerance) }
+            switch Self.verifySameWindowEvidence(
+                target: target, replica: replica, peers: peers, priorFingerprint: priorForWindow?.fp
+            ) {
+            case .conflicted:
+                return .keep(retainedFingerprint: nil, conflicted: true)
+            case .verified:
+                if let resetAt = window.resetAt, let observed = replica.observed {
+                    let link = CodexWeekReplica(
+                        account: account, codexAccount: target.quota.account, codexWindowID: target.window.id,
+                        matchedResetAt: resetAt, matchedObservedAt: Self.isoTimestamp(observed),
+                        matchedRemaining: replica.remaining
+                    )
+                    return target.reading.isEqualOrAhead(of: replica)
+                        ? .hide(fingerprint: link)
+                        : .keep(retainedFingerprint: link, conflicted: false)
+                }
+            case .unbracketed:
+                break
+            }
+            // Keep baseline 2s tolerance for unlinked same-window dedup; never widen initial pairing to 59s.
+            guard retained != nil || target.reading.matchesReset(replica.reset, tolerance: QuotaWindowReading.legacyResetTolerance) else {
+                return .keep(retainedFingerprint: nil, conflicted: false)
+            }
+            return target.reading.isEqualOrAhead(of: replica)
+                ? .hide(fingerprint: retained)
+                : .keep(retainedFingerprint: retained, conflicted: false)
+        }
+
+        // Cross-reset suppression requires an existing same-window fingerprint for this exact old window.
+        guard let observed = replica.observed, let prior = priorForWindow else {
+            return .keep(retainedFingerprint: nil, conflicted: false)
+        }
+        let targets = codexWeeks.filter {
+            $0.isVerified && $0.quota.account == prior.link.codexAccount && $0.window.id == prior.link.codexWindowID
+        }
+        guard targets.count == 1, let target = targets.first else {
+            return .keep(retainedFingerprint: nil, conflicted: true)
+        }
+        guard let targetObserved = target.reading.observed, targetObserved > observed,
+              target.reading.reset.timeIntervalSince(prior.fp.reset) >= QuotaWindowReading.codexNewWindowShift,
+              target.reading.reset.timeIntervalSince(replica.reset) >= QuotaWindowReading.codexNewWindowShift else {
+            return .keep(retainedFingerprint: nil, conflicted: false)
+        }
+        let peers = allCodexReadings.filter {
+            $0.matchesReset(prior.fp.reset, tolerance: QuotaWindowReading.codexResetTolerance) ||
+            $0.matchesReset(replica.reset, tolerance: QuotaWindowReading.codexResetTolerance)
+        }
+        guard !Self.hasResetConflict(readings: [prior.fp, replica] + peers) else {
+            return .keep(retainedFingerprint: nil, conflicted: true)
+        }
+        let start = Self.codexCycleStart(target.quota, target.window, recorded: prior.link.supersededAt.flatMap(UsageDay.timestamp))
+        guard let start, observed < start else { return .keep(retainedFingerprint: nil, conflicted: false) }
+        var updated = prior.link
+        updated.supersededAt = Self.isoTimestamp(start)
+        return .hide(fingerprint: updated)
+    }
+
+    private func codexPrimaryWeeks(in rows: [Quota], devicesByID: [String: String]) -> [CodexPrimaryWeek] {
+        rows.flatMap { quota -> [CodexPrimaryWeek] in
+            guard quota.provider == "codex" else { return [] }
+            let verified = quotaDetails != nil && Self.isLowercaseSHA256Hex(quota.account) &&
+                devicesByID[quota.account] == nil &&
+                !quotas.contains { $0.provider == "codex" && $0.account == quota.account }
+            return (quota.windows ?? []).compactMap { window in
+                guard Self.isCodexPrimaryWeekWindow(quota, window),
+                      let reading = QuotaWindowReading(window, pool: "week", observed: quota.observed(window)) else { return nil }
+                return CodexPrimaryWeek(quota: quota, window: window, isVerified: verified, reading: reading)
+            }
+        }
+    }
+
+    private func allCodexPrimaryWeekReadings(codexWeeks: [CodexPrimaryWeek]) -> [QuotaWindowReading] {
+        var readings = codexWeeks.map(\.reading)
+        guard quotaDetails != nil else { return readings }
+        for quota in quotas where quota.provider == "codex" {
+            for window in quota.windows ?? [] where Self.isCodexPrimaryWeekWindow(quota, window) {
+                if let reading = QuotaWindowReading(window, pool: "week", observed: quota.observed(window)) {
+                    readings.append(reading)
+                }
+            }
+        }
+        return readings
+    }
+
+    private func retainAbsentLink(
+        _ link: CodexWeekReplica,
+        codexWeeks: [CodexPrimaryWeek],
+        allCodexReadings: [QuotaWindowReading]
+    ) -> CodexWeekReplica? {
+        guard let fp = Self.fingerprintReading(link) else { return nil }
+        let peers = allCodexReadings.filter { $0.matchesReset(fp.reset, tolerance: QuotaWindowReading.codexResetTolerance) }
+        guard !Self.hasResetConflict(readings: [fp] + peers) else { return nil }
+        guard quotaDetails != nil else { return link }
+        let matching = codexWeeks.filter {
+            $0.isVerified && $0.quota.account == link.codexAccount && $0.window.id == link.codexWindowID
+        }
+        let competing = codexWeeks.contains {
+            ($0.quota.account != link.codexAccount || $0.window.id != link.codexWindowID) &&
+            $0.reading.matchesReset(fp.reset, tolerance: QuotaWindowReading.codexResetTolerance)
+        }
+        guard matching.count == 1, let target = matching.first, !competing,
+              target.reading.reset.timeIntervalSince(fp.reset) >= -QuotaWindowReading.legacyResetTolerance else { return nil }
+        var retained = link
+        if target.reading.reset.timeIntervalSince(fp.reset) >= QuotaWindowReading.codexNewWindowShift,
+           let start = Self.codexCycleStart(target.quota, target.window, recorded: link.supersededAt.flatMap(UsageDay.timestamp)) {
+            retained.supersededAt = Self.isoTimestamp(start)
+        }
+        return retained
+    }
+
+    // Unified same-window check: stream-merges sorted basis.current.readings with small sorted extra points
+    // (target, replica, raw peers, prior fingerprint). Raw peers and prior fingerprint only veto; only target
+    // and basis.current.readings can supply asynchronous before/after bracket evidence.
+    private static func verifySameWindowEvidence(
+        target: CodexPrimaryWeek,
+        replica: QuotaWindowReading,
+        peers: [QuotaWindowReading],
+        priorFingerprint: QuotaWindowReading?
+    ) -> SameWindowEvidence {
+        let vetoReadings = peers + (priorFingerprint.map { [$0] } ?? [])
+        guard target.reading.remaining.isFinite, (0...100).contains(target.reading.remaining),
+              replica.remaining.isFinite, (0...100).contains(replica.remaining) else {
+            return .conflicted
+        }
+        guard let targetObserved = target.reading.observed, let replicaObserved = replica.observed else {
+            return hasResetConflict(readings: [target.reading, replica] + vetoReadings) ? .conflicted : .unbracketed
+        }
+        let resetSec = QuotaWindowReading.wholeSecond(target.reading.reset)
+        let exactReset = resetSec == QuotaWindowReading.wholeSecond(replica.reset)
+        let inWindow = QuotaWindowReading.isInWeekWindow(targetObserved, reset: target.reading.reset) &&
+            QuotaWindowReading.isInWeekWindow(replicaObserved, reset: replica.reset)
+        let exactMainMatch = exactReset && inWindow && target.reading.isExactSameReading(as: replica)
+        let windowStartSec = resetSec - QuotaWindowReading.weekDurationSeconds
+        let basisLowerSec = windowStartSec - Int64(QuotaWindowReading.codexResetTolerance)
+        let targetSec = QuotaWindowReading.wholeSecond(targetObserved)
+        let replicaSec = QuotaWindowReading.wholeSecond(replicaObserved)
+        let eps = QuotaWindowReading.percentTolerance
+
+        var extras: [(sec: Int64, remaining: Double, canBracket: Bool)] = [
+            (targetSec, target.reading.remaining, true),
+            (replicaSec, replica.remaining, false)
+        ]
+        var untimedRemainings: [Double] = []
+        for r in vetoReadings {
+            guard r.remaining.isFinite, (0...100).contains(r.remaining) else { return .conflicted }
+            if let obs = r.observed {
+                extras.append((QuotaWindowReading.wholeSecond(obs), r.remaining, false))
+            } else {
+                untimedRemainings.append(r.remaining)
+            }
+        }
+        extras.sort { $0.sec < $1.sec }
+
+        let basisReadings = target.window.basis?.current.readings ?? []
+        var bi = 0
+        var ei = 0
+        var nextBasis: (sec: Int64, remaining: Double)? = nil
+        var allBasisValid = true
+        var isBasisOrdered = true
+        var prevBasisSec: Int64? = nil
+        var prevSec: Int64? = nil
+        var prevRemaining: Double = 0
+        var nearestBefore: (sec: Int64, remaining: Double)? = nil
+        var nearestAfter: (sec: Int64, remaining: Double)? = nil
+
+        func advanceBasis() {
+            nextBasis = nil
+            while bi < basisReadings.count {
+                let item = basisReadings[bi]
+                bi += 1
+                guard item.remainingPercent.isFinite, (0...100).contains(item.remainingPercent),
+                      let date = UsageDay.timestamp(item.at) else {
+                    allBasisValid = false
+                    continue
+                }
+                let sec = QuotaWindowReading.wholeSecond(date)
+                guard sec >= basisLowerSec && sec < resetSec else {
+                    allBasisValid = false
+                    continue
+                }
+                nextBasis = (sec, item.remainingPercent)
+                return
+            }
+        }
+
+        advanceBasis()
+        while nextBasis != nil || ei < extras.count {
+            let cur: (sec: Int64, remaining: Double, canBracket: Bool)
+            let fromBasis: Bool
+            if let b = nextBasis, ei >= extras.count || b.sec <= extras[ei].sec {
+                cur = (b.sec, b.remaining, true)
+                fromBasis = true
+                advanceBasis()
+            } else {
+                cur = extras[ei]
+                fromBasis = false
+                ei += 1
+            }
+
+            if fromBasis {
+                if let prevBasisSec, cur.sec < prevBasisSec { isBasisOrdered = false }
+                prevBasisSec = cur.sec
+            }
+            if untimedRemainings.contains(where: { abs($0 - cur.remaining) >= eps }) {
+                return .conflicted
+            }
+            if let prevSec {
+                if cur.sec < prevSec {
+                    if !QuotaWindowReading.isMonotonicallyConsistent(
+                        lhsSec: cur.sec, lhsRemaining: cur.remaining,
+                        rhsSec: prevSec, rhsRemaining: prevRemaining
+                    ) {
+                        return .conflicted
+                    }
+                } else if cur.sec == prevSec {
+                    if abs(cur.remaining - prevRemaining) >= eps { return .conflicted }
+                } else if cur.remaining > prevRemaining + eps {
+                    return .conflicted
+                }
+            }
+            if prevSec == nil || cur.sec >= prevSec! {
+                prevSec = cur.sec
+                prevRemaining = cur.remaining
+            }
+
+            if cur.canBracket, cur.sec >= windowStartSec && cur.sec < resetSec {
+                if cur.sec <= replicaSec, nearestBefore.map({ cur.sec >= $0.sec }) ?? true {
+                    nearestBefore = (cur.sec, cur.remaining)
+                }
+                if cur.sec >= replicaSec, nearestAfter.map({ cur.sec <= $0.sec }) ?? true {
+                    nearestAfter = (cur.sec, cur.remaining)
+                }
+            }
+        }
+
+        guard exactReset && inWindow && allBasisValid && isBasisOrdered else { return .unbracketed }
+        if exactMainMatch { return .verified }
+        guard !basisReadings.isEmpty, let before = nearestBefore, let after = nearestAfter else { return .unbracketed }
+        return abs(before.remaining - replica.remaining) < eps && abs(after.remaining - replica.remaining) < eps
+            ? .verified : .unbracketed
+    }
+
+    private static func isCodexPrimaryWeekWindow(_ quota: Quota, _ window: Quota.Window) -> Bool {
+        quota.provider == "codex" &&
+        (window.id == "codex-primary" || window.id == "codex-secondary") &&
+        quota.shortWindow(window) == "7d"
+    }
+
+    private static func isLowercaseSHA256Hex(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    private static func fingerprintReading(_ link: CodexWeekReplica) -> QuotaWindowReading? {
+        guard isLowercaseSHA256Hex(link.codexAccount),
+              link.codexWindowID == "codex-primary" || link.codexWindowID == "codex-secondary",
+              let reset = UsageDay.timestamp(link.matchedResetAt),
+              let observed = UsageDay.timestamp(link.matchedObservedAt) else { return nil }
+        return QuotaWindowReading(pool: "week", reset: reset, remaining: link.matchedRemaining, observed: observed)
+    }
+
+    private static func hasResetConflict(readings: [QuotaWindowReading]) -> Bool {
+        readings.indices.contains { i in
+            readings[(i + 1)...].contains { !readings[i].isMonotonicallyConsistent(with: $0) }
+        }
+    }
+
+    private static func codexCycleStart(_ quota: Quota, _ window: Quota.Window, recorded: Date? = nil) -> Date? {
+        let basisStart = window.basis?.current.readings.compactMap { UsageDay.timestamp($0.at) }.min()
+        return [basisStart, recorded, quota.observed(window)].compactMap { $0 }.min()
+    }
+
+    private static func isoTimestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    private static func indexCodexReplicaLinks(_ links: [CodexWeekReplica]) -> [String: CodexWeekReplica] {
+        var byAccount: [String: CodexWeekReplica] = [:]
+        var ambiguous = Set<String>()
+        for link in links where fingerprintReading(link) != nil {
+            if byAccount[link.account] != nil {
+                ambiguous.insert(link.account)
+            } else {
+                byAccount[link.account] = link
+            }
+        }
+        for account in ambiguous { byAccount.removeValue(forKey: account) }
+        return byAccount
     }
 }

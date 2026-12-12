@@ -112,6 +112,22 @@ struct UsageReport: Codable, Sendable {
         }
     }
 
+    struct CodexWeekReplica: Codable, Equatable, Sendable {
+        let account: String
+        let codexAccount: String
+        let codexWindowID: String
+        let matchedResetAt: String
+        let matchedObservedAt: String
+        let matchedRemaining: Double
+        var supersededAt: String? = nil
+    }
+
+    struct CodexReplicaState: Codable, Equatable, Sendable {
+        var hiddenAccounts: [String]
+        var conflictedAccounts: [String]
+        var fingerprints: [CodexWeekReplica]
+    }
+
     let devices: [Device]
     let agents: [Model]
     var quotas: [Quota]
@@ -122,6 +138,13 @@ struct UsageReport: Codable, Sendable {
     var quotaDetails: [Quota]? = nil
     var planningProviders: [String]? = nil
     var timePrecision: String? = nil
+    // Local-only decision & evidence carried by UsageSnapshot; omitted from UsageReport.CodingKeys so remote reports cannot set it.
+    var codexReplicaState: CodexReplicaState? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case devices, agents, quotas, tokens, costMicros, unknownCost, unknownTokens
+        case quotaDetails, planningProviders, timePrecision
+    }
 
     var quotaAccounts: [Quota] { displayQuotaAccounts() }
 
@@ -227,6 +250,11 @@ struct UsageSnapshot: Codable, Sendable {
     var dailyReadings: [UsageDayReading]? = nil
     var historyReadAt: Date? = nil
 
+    private enum CodingKeys: String, CodingKey {
+        case sourceID, sourceName, day, receivedAt, report, offlineSince, dailyReadings, historyReadAt
+        case codexReplicaState
+    }
+
     static let staleInterval: TimeInterval = 20 * 60
 
     func isToday(at time: Date) -> Bool { UsageDay.key(at: time) == day }
@@ -236,6 +264,37 @@ struct UsageSnapshot: Codable, Sendable {
     }
 
     var displayDay: String { UsageDay.display(day) }
+}
+
+extension UsageSnapshot {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sourceID = try container.decode(String.self, forKey: .sourceID)
+        sourceName = try container.decode(String.self, forKey: .sourceName)
+        day = try container.decode(String.self, forKey: .day)
+        receivedAt = try container.decode(Date.self, forKey: .receivedAt)
+        var decodedReport = try container.decode(UsageReport.self, forKey: .report)
+        decodedReport.codexReplicaState = try container.decodeIfPresent(
+            UsageReport.CodexReplicaState.self, forKey: .codexReplicaState
+        )
+        report = decodedReport
+        offlineSince = try container.decodeIfPresent(Date.self, forKey: .offlineSince)
+        dailyReadings = try container.decodeIfPresent([UsageDayReading].self, forKey: .dailyReadings)
+        historyReadAt = try container.decodeIfPresent(Date.self, forKey: .historyReadAt)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sourceID, forKey: .sourceID)
+        try container.encode(sourceName, forKey: .sourceName)
+        try container.encode(day, forKey: .day)
+        try container.encode(receivedAt, forKey: .receivedAt)
+        try container.encode(report, forKey: .report)
+        try container.encodeIfPresent(offlineSince, forKey: .offlineSince)
+        try container.encodeIfPresent(dailyReadings, forKey: .dailyReadings)
+        try container.encodeIfPresent(historyReadAt, forKey: .historyReadAt)
+        try container.encodeIfPresent(report.codexReplicaState, forKey: .codexReplicaState)
+    }
 }
 
 enum UsageDay {

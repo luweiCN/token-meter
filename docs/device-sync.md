@@ -129,6 +129,8 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 
 只有一个可识别的 Codex 账户时，未归属设备同窗口的读数早于该账户一天以上，且没有其他登录证据与独立余额，客户端摘要采用较新的账户读数。Antigravity 的读数归并和窗口估算沿用[账号归属规则](antigravity-quota.md#账号归属)。有可归属的分时记录时，`todayUsage` 提供此账户对应查询日的 Token 和费用汇总。
 
+OpenClaw 可将 Codex 周额度另报为 OpenAI 的 `168h` 窗口。移动端与小组件按[同来源的周额度记录](mobile/implementation.md#工程边界)处理重复展示。展示关联只保存在本地，不改变账号归属、同步记录或重置卡权限。
+
 Antigravity 额度详情和模型方案预览按本次请求取得的各设备签名快照核对读数。若同一账号、同一窗口的额度历史比快照更新，分段、已记录用量和估值均截至快照中可确认的最新读数，只计入该时刻已经结束的五分钟用量桶。窗口进度和过期状态按当前时间判断。桌面额度报告直接使用最新账本。
 
 为兼容旧客户端，来源已应用模型方案时，同一响应可携带 `modelPlan` 或 `balanceModelPlan`。在本地管理方案的客户端指定 `exclude=model-plans`，只读取额度详情。
