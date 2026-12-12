@@ -20,6 +20,6 @@ package enum PackagedResources {
     package static func checkCore() throws {
         try checkLocation(core)
         _ = ProviderConfigLoader.defaultConfig()
-        _ = try PricingSnapshot.loadBundled()
+        try PricingSnapshot.loadBundled().validate(minimumModelCount: PricingSnapshotUpdater.minimumRemoteModelCount)
     }
 }

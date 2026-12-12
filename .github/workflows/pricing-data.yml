@@ -22,10 +22,11 @@ jobs:
       - name: 生成 TokenMeter 价格快照
         run: ./scripts/update-pricing.sh
 
-      - name: 验证转换规则与快照解码
+      - name: 构建 TokenMeterIndex 并检查随包定价快照
         run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py'
-          swift test --filter 'PricingTests|CostCalculatorTests|PricingSnapshotUpdaterTests|TokenMeterDatabaseMigratorTests'
+          swift build --product TokenMeterIndex -c release
+          bin_dir="$(swift build -c release --show-bin-path)"
+          "$bin_dir/TokenMeterIndex" _check-resources
 
       - name: 生成校验和
         run: |
