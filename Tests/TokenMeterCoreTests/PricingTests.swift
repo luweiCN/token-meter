@@ -45,42 +45,40 @@ final class PricingTests: XCTestCase {
         }
     }
 
+    private let codexFastModels = ["gpt-5.6-sol", "gpt-5.6-luna", "gpt-6-astra", "gpt-6.3-astra"]
+
     func testBundledSnapshotIncludesCodexFastRates() throws {
         let snapshot = try PricingSnapshot.loadBundled()
-        let solFast = try XCTUnwrap(snapshot.models["gpt-5.6-sol-fast"], "缺 gpt-5.6-sol-fast，OpenCode/Codex Fast 会 unknown")
-        XCTAssertEqual(solFast.inputPerMTok, 8.0)
-        XCTAssertEqual(solFast.outputPerMTok, 40.0)
-        XCTAssertEqual(solFast.cacheReadPerMTok, 0.8)
-        XCTAssertEqual(solFast.cacheWrite5mPerMTok, 10.0)
-        XCTAssertEqual(solFast.cacheWrite1hPerMTok, 10.0)
-
-        let lunaFast = try XCTUnwrap(snapshot.models["gpt-5.6-luna-fast"])
-        XCTAssertEqual(lunaFast.inputPerMTok, 0.4)
-        XCTAssertEqual(lunaFast.outputPerMTok, 2.4)
-
-        let standard = try XCTUnwrap(snapshot.models["gpt-5.6-sol"])
-        XCTAssertNotEqual(standard.inputPerMTok, solFast.inputPerMTok)
+        for name in codexFastModels {
+            let standard = try XCTUnwrap(snapshot.models[name], name)
+            let fast = try XCTUnwrap(snapshot.models[name + "-fast"], name)
+            XCTAssertGreaterThan(fast.inputPerMTok, standard.inputPerMTok, name)
+            XCTAssertGreaterThan(fast.outputPerMTok, standard.outputPerMTok, name)
+            for price in [standard, fast] {
+                try price.validate()
+                for rate in [price.rate] + price.longContext.map(\.rate) {
+                    XCTAssertNotNil(rate.cacheReadPerMTok, name)
+                    XCTAssertNotNil(rate.cacheWrite5mPerMTok, name)
+                    XCTAssertNotNil(rate.cacheWrite1hPerMTok, name)
+                }
+            }
+        }
     }
 
-    func testBundledSnapshotIncludesGPT6StandardFastAndLongContextRates() throws {
+    func testBundledSnapshotIncludesStandardAndFastLongContextRates() throws {
         let snapshot = try PricingSnapshot.loadBundled()
-        let standard = try XCTUnwrap(snapshot.models["gpt-6-astra"])
-        XCTAssertEqual(standard.inputPerMTok, 10)
-        XCTAssertEqual(standard.outputPerMTok, 50)
-        XCTAssertEqual(standard.cacheReadPerMTok, 1)
-        XCTAssertEqual(standard.cacheWrite5mPerMTok, 12.5)
-        XCTAssertEqual(standard.longContext.first?.thresholdTokens, 272_000)
-        XCTAssertEqual(standard.longContext.first?.rate.inputPerMTok, 20)
-        XCTAssertEqual(standard.longContext.first?.rate.outputPerMTok, 75)
-
-        let fast = try XCTUnwrap(snapshot.models["gpt-6-astra-fast"])
-        XCTAssertEqual(fast.inputPerMTok, 20)
-        XCTAssertEqual(fast.outputPerMTok, 100)
-        XCTAssertEqual(fast.cacheReadPerMTok, 2)
-        XCTAssertEqual(fast.cacheWrite5mPerMTok, 25)
-        XCTAssertEqual(fast.longContext.first?.thresholdTokens, 272_000)
-        XCTAssertEqual(fast.longContext.first?.rate.inputPerMTok, 40)
-        XCTAssertEqual(fast.longContext.first?.rate.outputPerMTok, 150)
+        for name in codexFastModels {
+            let standard = try XCTUnwrap(snapshot.models[name], name)
+            let fast = try XCTUnwrap(snapshot.models[name + "-fast"], name)
+            XCTAssertFalse(standard.longContext.isEmpty, name)
+            XCTAssertEqual(standard.longContext.map(\.thresholdTokens), fast.longContext.map(\.thresholdTokens), name)
+            for (base, priority) in zip(standard.longContext, fast.longContext) {
+                XCTAssertNotEqual(base.rate, standard.rate, name)
+                XCTAssertNotEqual(priority.rate, fast.rate, name)
+                XCTAssertGreaterThan(priority.rate.inputPerMTok, base.rate.inputPerMTok, name)
+                XCTAssertGreaterThan(priority.rate.outputPerMTok, base.rate.outputPerMTok, name)
+            }
+        }
     }
 
     func testEveryBundledModelHasPositiveBasePrices() throws {

@@ -3,8 +3,7 @@
 
 跑法: python3 -m unittest discover -s scripts -p 'test_*.py'
 
-这些测试用合成数据，不依赖 LiteLLM 的真实内容。快照里的真实价格
-由 Swift 侧的 PricingTests 负责断言。
+固定输入验证精确价格转换，Swift 的 PricingTests 负责验证随包快照的模型和档位。
 """
 import json
 import pathlib
@@ -186,8 +185,13 @@ class ConvertModelTests(unittest.TestCase):
             "output_cost_per_token_above_272k_tokens": 7.5e-5,
             "cache_read_input_token_cost_above_272k_tokens": 2e-6,
             "cache_creation_input_token_cost_above_272k_tokens": 2.5e-5,
+            "cache_creation_input_token_cost_above_12hr_above_272k_tokens": 5e-5,
         })
 
+        self.assertEqual(out["inputPerMTok"], 10.0)
+        self.assertEqual(out["outputPerMTok"], 50.0)
+        self.assertEqual(out["cacheReadPerMTok"], 1.0)
+        self.assertEqual(out["cacheWrite5mPerMTok"], 12.5)
         self.assertEqual(out["longContext"][0]["thresholdTokens"], 272_000)
         self.assertEqual(out["longContext"][0]["rate"], {
             "inputPerMTok": 20.0,
@@ -233,6 +237,7 @@ class FastModelTests(unittest.TestCase):
             "output_cost_per_token_priority": 1e-4,
             "cache_read_input_token_cost_priority": 2e-6,
             "cache_creation_input_token_cost_priority": 2.5e-5,
+            "cache_creation_input_token_cost_above_12hr_priority": 5e-5,
             "input_cost_per_token_above_272k_tokens_priority": 4e-5,
             "output_cost_per_token_above_272k_tokens_priority": 1.5e-4,
             "cache_read_input_token_cost_above_272k_tokens_priority": 4e-6,
@@ -248,7 +253,30 @@ class FastModelTests(unittest.TestCase):
         self.assertEqual(fast["cacheWrite5mPerMTok"], 25.0)
         self.assertEqual(fast["cacheWrite1hPerMTok"], 25.0)
         self.assertEqual(fast["longContext"][0]["thresholdTokens"], 272_000)
+        self.assertEqual(fast["longContext"][0]["rate"]["inputPerMTok"], 40.0)
         self.assertEqual(fast["longContext"][0]["rate"]["outputPerMTok"], 150.0)
+
+    def test_fast_rates_use_model_specific_priority_fields(self):
+        base = {
+            "mode": "chat", "litellm_provider": "openai",
+            "input_cost_per_token": 5e-6, "output_cost_per_token": 3e-5,
+        }
+        models = add_fast_models({}, {
+            "gpt-5.6-sol": {
+                **base, "input_cost_per_token_priority": 8e-6, "output_cost_per_token_priority": 4e-5,
+                "cache_read_input_token_cost_priority": 8e-7,
+                "cache_creation_input_token_cost_priority": 1e-5,
+            },
+            "gpt-5.6-luna": {
+                **base, "input_cost_per_token_priority": 4e-7, "output_cost_per_token_priority": 2.4e-6,
+            },
+        })
+        self.assertEqual(models["gpt-5.6-sol-fast"], {
+            "inputPerMTok": 8.0, "outputPerMTok": 40.0, "cacheReadPerMTok": 0.8,
+            "cacheWrite5mPerMTok": 10.0, "cacheWrite1hPerMTok": 10.0,
+        })
+        self.assertEqual(models["gpt-5.6-luna-fast"]["inputPerMTok"], 0.4)
+        self.assertEqual(models["gpt-5.6-luna-fast"]["outputPerMTok"], 2.4)
 
     def test_dated_snapshot_puts_fast_before_date(self):
         self.assertEqual(fast_model_name("gpt-6-astra-20260907"), "gpt-6-astra-fast-20260907")

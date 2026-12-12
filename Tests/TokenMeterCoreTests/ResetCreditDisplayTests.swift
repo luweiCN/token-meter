@@ -81,14 +81,14 @@ final class ResetCreditDisplayTests: XCTestCase {
     func testRemainingTimeUsesDaysHoursAndMinutesAtTheirBoundaries() {
         let now = Date(timeIntervalSince1970: 0)
         let cases: [(seconds: TimeInterval, text: String)] = [
-            (29 * 86_400 + 23 * 3_600 + 59 * 60, "29 天 23 小时"),
-            (2 * 86_400 + 3_600, "2 天 1 小时"),
-            (86_400 + 3_600, "1 天 1 小时"),
-            (86_400 + 3_599, "1 天"),
+            (2_591_940, "29 天 23 小时"),
+            (176_400, "2 天 1 小时"),
+            (90_000, "1 天 1 小时"),
+            (89_999, "1 天"),
             (86_401, "1 天"),
             (86_400, "1 天"),
             (86_399, "23 小时 59 分"),
-            (18 * 3_600 + 4 * 60 + 59, "18 小时 4 分"),
+            (65_099, "18 小时 4 分"),
             (3_659, "1 小时"),
             (3_600, "1 小时"),
             (3_599.5, "59 分钟"),

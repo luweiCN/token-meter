@@ -77,6 +77,13 @@
       "inputPerMTok": 1.0,
       "outputPerMTok": 2.5
     },
+    "aiand/deepseek-ai/deepseek-v4-pro-0813": {
+      "cacheReadPerMTok": 0.25,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 2.5
+    },
     "aiand/deepseek-ai/deepseek-v4.1-flash": {
       "cacheReadPerMTok": 0.02,
       "cacheWrite1hPerMTok": null,
@@ -118,6 +125,13 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 3.0,
       "outputPerMTok": 12.5
+    },
+    "aiand/moonshotai/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0
     },
     "aiand/motif-technologies/motif-3": {
       "cacheReadPerMTok": 0.2,
@@ -703,42 +717,42 @@
     "amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": 0.075,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.3,
       "outputPerMTok": 2.5
     },
     "amazon.nova-2-pro-preview-20251202-v1:0": {
       "cacheReadPerMTok": 0.3125,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.25,
       "outputPerMTok": 10.0
     },
     "amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.015,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.06,
       "outputPerMTok": 0.24
     },
     "amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.00875,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.035,
       "outputPerMTok": 0.14
     },
     "amazon.nova-premier-v1:0": {
       "cacheReadPerMTok": 0.625,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 2.5,
       "outputPerMTok": 12.5
     },
     "amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.8,
       "outputPerMTok": 3.2
     },
@@ -1103,35 +1117,35 @@
     "apac.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": 0.099,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.396,
       "outputPerMTok": 3.311
     },
     "apac.amazon.nova-2-pro-preview-20251202-v1:0": {
       "cacheReadPerMTok": 0.34375,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.375,
       "outputPerMTok": 11.0
     },
     "apac.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01575,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.063,
       "outputPerMTok": 0.252
     },
     "apac.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.00925,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.037,
       "outputPerMTok": 0.148
     },
     "apac.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.21,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.84,
       "outputPerMTok": 3.36
     },
@@ -3761,6 +3775,13 @@
       "inputPerMTok": 0.2,
       "outputPerMTok": 1.2
     },
+    "azure_ai/MAI-Code-2-Flash": {
+      "cacheReadPerMTok": 0.005,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.05,
+      "outputPerMTok": 0.25
+    },
     "azure_ai/MAI-Cyber-1-Flash": {
       "cacheReadPerMTok": 0.06,
       "cacheWrite1hPerMTok": null,
@@ -4038,6 +4059,20 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.3,
       "outputPerMTok": 1.2
+    },
+    "azure_ai/eu/grok-4-1-fast-non-reasoning": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.22,
+      "outputPerMTok": 0.55
+    },
+    "azure_ai/eu/grok-4-1-fast-reasoning": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.22,
+      "outputPerMTok": 0.55
     },
     "azure_ai/gpt-5.4": {
       "cacheReadPerMTok": 0.25,
@@ -4371,6 +4406,44 @@
       ],
       "outputPerMTok": 5.0
     },
+    "azure_ai/gpt-6.2-astra": {
+      "cacheReadPerMTok": 0.4,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 10.0,
+      "inputPerMTok": 8.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.8,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 20.0,
+            "inputPerMTok": 16.0,
+            "outputPerMTok": 60.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 40.0
+    },
+    "azure_ai/gpt-6.2-sol": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 2.5,
+      "inputPerMTok": 2.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.2,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 5.0,
+            "inputPerMTok": 4.0,
+            "outputPerMTok": 15.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 10.0
+    },
     "azure_ai/gpt-chat-latest": {
       "cacheReadPerMTok": 0.5,
       "cacheWrite1hPerMTok": null,
@@ -4569,7 +4642,7 @@
       "outputPerMTok": 1.5
     },
     "azure_ai/mistral-large-4-latest": {
-      "cacheReadPerMTok": null,
+      "cacheReadPerMTok": 0.07,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.7,
@@ -4609,6 +4682,20 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.1,
       "outputPerMTok": 0.3
+    },
+    "azure_ai/us/grok-4-1-fast-non-reasoning": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.22,
+      "outputPerMTok": 0.55
+    },
+    "azure_ai/us/grok-4-1-fast-reasoning": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.22,
+      "outputPerMTok": 0.55
     },
     "baseten/MiniMaxAI/MiniMax-M2.5": {
       "cacheReadPerMTok": null,
@@ -4841,10 +4928,17 @@
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.5
     },
+    "baseten/zai-org/GLM-5.4": {
+      "cacheReadPerMTok": 0.18,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
     "bedrock/ap-east-2/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.36,
       "outputPerMTok": 3.01
     },
@@ -4858,21 +4952,21 @@
     "bedrock/ap-northeast-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.018,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.072,
       "outputPerMTok": 0.288
     },
     "bedrock/ap-northeast-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.0105,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.042,
       "outputPerMTok": 0.168
     },
     "bedrock/ap-northeast-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.24,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.96,
       "outputPerMTok": 3.84
     },
@@ -4900,14 +4994,14 @@
     "bedrock/ap-northeast-1/apac.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.018,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.072,
       "outputPerMTok": 0.288
     },
     "bedrock/ap-northeast-1/apac.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.24,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.96,
       "outputPerMTok": 3.84
     },
@@ -4928,7 +5022,7 @@
     "bedrock/ap-northeast-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.36,
       "outputPerMTok": 3.01
     },
@@ -5180,77 +5274,77 @@
     "bedrock/ap-northeast-2/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01775,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.071,
       "outputPerMTok": 0.284
     },
     "bedrock/ap-northeast-2/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.01025,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.041,
       "outputPerMTok": 0.164
     },
     "bedrock/ap-northeast-2/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2375,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.95,
       "outputPerMTok": 3.8
     },
     "bedrock/ap-northeast-2/apac.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01775,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.071,
       "outputPerMTok": 0.284
     },
     "bedrock/ap-northeast-2/apac.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2375,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.95,
       "outputPerMTok": 3.8
     },
     "bedrock/ap-northeast-2/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.36,
       "outputPerMTok": 2.96
     },
     "bedrock/ap-south-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01775,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.071,
       "outputPerMTok": 0.284
     },
     "bedrock/ap-south-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.01025,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.041,
       "outputPerMTok": 0.164
     },
     "bedrock/ap-south-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.235,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.94,
       "outputPerMTok": 3.76
     },
     "bedrock/ap-south-1/apac.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01775,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.071,
       "outputPerMTok": 0.284
     },
     "bedrock/ap-south-1/apac.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.235,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.94,
       "outputPerMTok": 3.76
     },
@@ -5271,7 +5365,7 @@
     "bedrock/ap-south-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.35,
       "outputPerMTok": 2.95
     },
@@ -5558,63 +5652,63 @@
     "bedrock/ap-southeast-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.02025,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.081,
       "outputPerMTok": 0.324
     },
     "bedrock/ap-southeast-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.01175,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.047,
       "outputPerMTok": 0.188
     },
     "bedrock/ap-southeast-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.27,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.08,
       "outputPerMTok": 4.32
     },
     "bedrock/ap-southeast-1/apac.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.02025,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.081,
       "outputPerMTok": 0.324
     },
     "bedrock/ap-southeast-1/apac.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.27,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.08,
       "outputPerMTok": 4.32
     },
     "bedrock/ap-southeast-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.41,
       "outputPerMTok": 3.39
     },
     "bedrock/ap-southeast-2/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01575,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.063,
       "outputPerMTok": 0.252
     },
     "bedrock/ap-southeast-2/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.00925,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.037,
       "outputPerMTok": 0.148
     },
     "bedrock/ap-southeast-2/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.21,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.84,
       "outputPerMTok": 3.36
     },
@@ -5628,7 +5722,7 @@
     "bedrock/ap-southeast-2/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.32,
       "outputPerMTok": 2.63
     },
@@ -5761,7 +5855,7 @@
     "bedrock/ap-southeast-3/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.32,
       "outputPerMTok": 2.64
     },
@@ -5894,28 +5988,28 @@
     "bedrock/ap-southeast-4/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.33,
       "outputPerMTok": 2.71
     },
     "bedrock/ap-southeast-5/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.018,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.072,
       "outputPerMTok": 0.288
     },
     "bedrock/ap-southeast-5/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.41,
       "outputPerMTok": 3.39
     },
     "bedrock/ap-southeast-6/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.32,
       "outputPerMTok": 2.63
     },
@@ -5929,7 +6023,7 @@
     "bedrock/ap-southeast-7/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.41,
       "outputPerMTok": 3.39
     },
@@ -5950,7 +6044,7 @@
     "bedrock/ca-central-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.32,
       "outputPerMTok": 2.67
     },
@@ -5999,7 +6093,7 @@
     "bedrock/ca-west-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.34,
       "outputPerMTok": 2.81
     },
@@ -6130,21 +6224,21 @@
     "bedrock/eu-central-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.0195,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.078,
       "outputPerMTok": 0.312
     },
     "bedrock/eu-central-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.0115,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.046,
       "outputPerMTok": 0.184
     },
     "bedrock/eu-central-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2625,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.05,
       "outputPerMTok": 4.2
     },
@@ -6179,7 +6273,7 @@
     "bedrock/eu-central-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.39,
       "outputPerMTok": 3.27
     },
@@ -6305,21 +6399,21 @@
     "bedrock/eu-north-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01625,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.065,
       "outputPerMTok": 0.26
     },
     "bedrock/eu-north-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.0095,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.038,
       "outputPerMTok": 0.152
     },
     "bedrock/eu-north-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2175,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.87,
       "outputPerMTok": 3.48
     },
@@ -6340,28 +6434,28 @@
     "bedrock/eu-north-1/eu.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01625,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.065,
       "outputPerMTok": 0.26
     },
     "bedrock/eu-north-1/eu.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.0095,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.038,
       "outputPerMTok": 0.152
     },
     "bedrock/eu-north-1/eu.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2175,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.87,
       "outputPerMTok": 3.48
     },
     "bedrock/eu-north-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.33,
       "outputPerMTok": 2.72
     },
@@ -6445,21 +6539,21 @@
     "bedrock/eu-south-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.024,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.096,
       "outputPerMTok": 0.384
     },
     "bedrock/eu-south-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.014,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.056,
       "outputPerMTok": 0.224
     },
     "bedrock/eu-south-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.32,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.28,
       "outputPerMTok": 5.21
     },
@@ -6480,28 +6574,28 @@
     "bedrock/eu-south-1/eu.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.024,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.096,
       "outputPerMTok": 0.384
     },
     "bedrock/eu-south-1/eu.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.014,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.056,
       "outputPerMTok": 0.224
     },
     "bedrock/eu-south-1/eu.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.32,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.28,
       "outputPerMTok": 5.21
     },
     "bedrock/eu-south-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.481,
       "outputPerMTok": 4.1
     },
@@ -6725,21 +6819,21 @@
     "bedrock/eu-south-2/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.0165,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.066,
       "outputPerMTok": 0.264
     },
     "bedrock/eu-south-2/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.00975,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.039,
       "outputPerMTok": 0.156
     },
     "bedrock/eu-south-2/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.22,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.88,
       "outputPerMTok": 3.52
     },
@@ -6753,28 +6847,28 @@
     "bedrock/eu-south-2/eu.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.0165,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.066,
       "outputPerMTok": 0.264
     },
     "bedrock/eu-south-2/eu.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.00975,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.039,
       "outputPerMTok": 0.156
     },
     "bedrock/eu-south-2/eu.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.22,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.88,
       "outputPerMTok": 3.52
     },
     "bedrock/eu-south-2/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.33,
       "outputPerMTok": 2.75
     },
@@ -6788,21 +6882,21 @@
     "bedrock/eu-west-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01725,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.069,
       "outputPerMTok": 0.276
     },
     "bedrock/eu-west-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.01,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.04,
       "outputPerMTok": 0.16
     },
     "bedrock/eu-west-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.23,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.92,
       "outputPerMTok": 3.68
     },
@@ -6823,21 +6917,21 @@
     "bedrock/eu-west-1/eu.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.01725,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.069,
       "outputPerMTok": 0.276
     },
     "bedrock/eu-west-1/eu.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.01,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.04,
       "outputPerMTok": 0.16
     },
     "bedrock/eu-west-1/eu.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.23,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.92,
       "outputPerMTok": 3.68
     },
@@ -6858,7 +6952,7 @@
     "bedrock/eu-west-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.34,
       "outputPerMTok": 2.87
     },
@@ -7124,21 +7218,21 @@
     "bedrock/eu-west-2/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.084,
       "outputPerMTok": 0.336
     },
     "bedrock/eu-west-2/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.049,
       "outputPerMTok": 0.196
     },
     "bedrock/eu-west-2/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.13,
       "outputPerMTok": 4.52
     },
@@ -7159,7 +7253,7 @@
     "bedrock/eu-west-2/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.42,
       "outputPerMTok": 3.52
     },
@@ -7432,21 +7526,21 @@
     "bedrock/eu-west-3/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.022,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.088,
       "outputPerMTok": 0.352
     },
     "bedrock/eu-west-3/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.013,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.052,
       "outputPerMTok": 0.208
     },
     "bedrock/eu-west-3/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.295,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.18,
       "outputPerMTok": 4.72
     },
@@ -7460,21 +7554,21 @@
     "bedrock/eu-west-3/eu.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.022,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.088,
       "outputPerMTok": 0.352
     },
     "bedrock/eu-west-3/eu.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.013,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.052,
       "outputPerMTok": 0.208
     },
     "bedrock/eu-west-3/eu.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.295,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.18,
       "outputPerMTok": 4.72
     },
@@ -7488,7 +7582,7 @@
     "bedrock/eu-west-3/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.44,
       "outputPerMTok": 3.69
     },
@@ -7565,7 +7659,7 @@
     "bedrock/il-central-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.38,
       "outputPerMTok": 3.13
     },
@@ -8153,7 +8247,7 @@
     "bedrock/us-gov-east-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.24,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.96,
       "outputPerMTok": 3.84
     },
@@ -8354,21 +8448,21 @@
     "bedrock/us-gov-west-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.018,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.072,
       "outputPerMTok": 0.288
     },
     "bedrock/us-gov-west-1/amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.0105,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.042,
       "outputPerMTok": 0.168
     },
     "bedrock/us-gov-west-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.24,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.96,
       "outputPerMTok": 3.84
     },
@@ -8576,21 +8670,21 @@
     "bedrock/us-west-1/amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.077,
       "outputPerMTok": 0.308
     },
     "bedrock/us-west-1/amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.03,
       "outputPerMTok": 4.12
     },
     "bedrock/us-west-1/global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.39,
       "outputPerMTok": 3.21
     },
@@ -8618,14 +8712,14 @@
     "bedrock/us-west-1/us.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.077,
       "outputPerMTok": 0.308
     },
     "bedrock/us-west-1/us.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.03,
       "outputPerMTok": 4.12
     },
@@ -12498,11 +12592,11 @@
       "outputPerMTok": 0.4
     },
     "dashscope/deepseek-v4-flash-0731": {
-      "cacheReadPerMTok": 0.04,
+      "cacheReadPerMTok": 0.044,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.2,
-      "outputPerMTok": 0.4
+      "inputPerMTok": 0.44,
+      "outputPerMTok": 1.32
     },
     "dashscope/deepseek-v4-pro": {
       "cacheReadPerMTok": 0.2,
@@ -12510,6 +12604,27 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 2.4,
       "outputPerMTok": 4.8
+    },
+    "dashscope/deepseek-v4-pro-0813": {
+      "cacheReadPerMTok": 0.132,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.32,
+      "outputPerMTok": 3.96
+    },
+    "dashscope/deepseek-v4.1-flash": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
+    "dashscope/deepseek-v4.1-flash-1017": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
     },
     "dashscope/glm-5.1": {
       "cacheReadPerMTok": 0.26,
@@ -12525,12 +12640,40 @@
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4
     },
+    "dashscope/glm-5.2-fast-preview": {
+      "cacheReadPerMTok": 0.56,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.8,
+      "outputPerMTok": 8.8
+    },
+    "dashscope/glm-5.3": {
+      "cacheReadPerMTok": 0.28,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
     "dashscope/kimi-k2.7-code": {
       "cacheReadPerMTok": 0.19,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.95,
       "outputPerMTok": 4.0
+    },
+    "dashscope/kimi-k3": {
+      "cacheReadPerMTok": 0.3,
+      "cacheWrite1hPerMTok": 6.0,
+      "cacheWrite5mPerMTok": 3.0,
+      "inputPerMTok": 3.0,
+      "outputPerMTok": 15.0
+    },
+    "dashscope/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": 4.0,
+      "cacheWrite5mPerMTok": 2.0,
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0
     },
     "dashscope/qwen-coder": {
       "cacheReadPerMTok": null,
@@ -12540,18 +12683,11 @@
       "outputPerMTok": 1.5
     },
     "dashscope/qwen-max": {
-      "cacheReadPerMTok": null,
+      "cacheReadPerMTok": 0.32,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 1.6,
       "outputPerMTok": 6.4
-    },
-    "dashscope/qwen-plus": {
-      "cacheReadPerMTok": null,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.4,
-      "outputPerMTok": 1.2
     },
     "dashscope/qwen-plus-2025-01-25": {
       "cacheReadPerMTok": null,
@@ -12644,7 +12780,35 @@
       "inputPerMTok": 0.16,
       "outputPerMTok": 2.87
     },
+    "dashscope/qwen3.5-flash": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.125,
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.4
+    },
+    "dashscope/qwen3.5-flash-2026-02-23": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.4
+    },
     "dashscope/qwen3.7-max": {
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 3.125,
+      "inputPerMTok": 2.5,
+      "outputPerMTok": 7.5
+    },
+    "dashscope/qwen3.7-max-2026-05-20": {
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 3.125,
+      "inputPerMTok": 2.5,
+      "outputPerMTok": 7.5
+    },
+    "dashscope/qwen3.7-max-2026-06-08": {
       "cacheReadPerMTok": 0.5,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": 3.125,
@@ -12977,18 +13141,18 @@
       "outputPerMTok": 15.00002
     },
     "databricks/databricks-gemini-4-argon": {
-      "cacheReadPerMTok": 0.12502,
+      "cacheReadPerMTok": 0.24997,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 2.49998,
-      "inputPerMTok": 2.49998,
-      "outputPerMTok": 12.49997
+      "cacheWrite5mPerMTok": 5.00003,
+      "inputPerMTok": 5.00003,
+      "outputPerMTok": 25.00001
     },
     "databricks/databricks-gemini-4-carbon": {
-      "cacheReadPerMTok": 0.12502,
+      "cacheReadPerMTok": 0.24997,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 2.49998,
-      "inputPerMTok": 2.49998,
-      "outputPerMTok": 12.49997
+      "cacheWrite5mPerMTok": 5.00003,
+      "inputPerMTok": 5.00003,
+      "outputPerMTok": 25.00001
     },
     "databricks/databricks-gemini-nano-banana-2-1": {
       "cacheReadPerMTok": 0.18753,
@@ -13024,6 +13188,13 @@
       "cacheWrite5mPerMTok": 0.15001,
       "inputPerMTok": 0.15001,
       "outputPerMTok": 0.50001
+    },
+    "databricks/databricks-glm-5-4": {
+      "cacheReadPerMTok": 0.25998,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.4,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.39999
     },
     "databricks/databricks-gpt-5": {
       "cacheReadPerMTok": 0.12502,
@@ -13099,23 +13270,23 @@
       "outputPerMTok": 1.20001
     },
     "databricks/databricks-gpt-5-6-sol": {
-      "cacheReadPerMTok": 0.39998,
+      "cacheReadPerMTok": 0.50001,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 5.00003,
-      "inputPerMTok": 4.00001,
+      "cacheWrite5mPerMTok": 6.25002,
+      "inputPerMTok": 5.00003,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.80003,
+            "cacheReadPerMTok": 1.00002,
             "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": 9.99999,
-            "inputPerMTok": 8.00002,
-            "outputPerMTok": 30.0
+            "cacheWrite5mPerMTok": 12.49997,
+            "inputPerMTok": 9.99999,
+            "outputPerMTok": 44.99999
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 19.99998
+      "outputPerMTok": 29.99997
     },
     "databricks/databricks-gpt-5-6-terra": {
       "cacheReadPerMTok": 0.19999,
@@ -13203,18 +13374,30 @@
       "outputPerMTok": 0.30002
     },
     "databricks/databricks-grok-4-6": {
-      "cacheReadPerMTok": 0.62503,
+      "cacheReadPerMTok": 0.50002,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 2.49998,
-      "inputPerMTok": 2.49998,
-      "outputPerMTok": 7.50001
+      "cacheWrite5mPerMTok": 1.99998,
+      "inputPerMTok": 1.99998,
+      "outputPerMTok": 6.00001
     },
     "databricks/databricks-grok-4-7": {
-      "cacheReadPerMTok": 0.62503,
+      "cacheReadPerMTok": 0.50002,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 2.49998,
-      "inputPerMTok": 2.49998,
-      "outputPerMTok": 7.50001
+      "cacheWrite5mPerMTok": 1.99998,
+      "inputPerMTok": 1.99998,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.99999,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 4.00002,
+            "inputPerMTok": 4.00002,
+            "outputPerMTok": 12.00002
+          },
+          "thresholdTokens": 200000
+        }
+      ],
+      "outputPerMTok": 6.00001
     },
     "databricks/databricks-inkling": {
       "cacheReadPerMTok": 0.17003,
@@ -13245,11 +13428,11 @@
       "outputPerMTok": 9.99999
     },
     "databricks/databricks-kimi-k3-1-pro-fast": {
-      "cacheReadPerMTok": 0.19999,
+      "cacheReadPerMTok": 0.39998,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 1.99997,
-      "inputPerMTok": 1.99997,
-      "outputPerMTok": 9.99999
+      "cacheWrite5mPerMTok": 3.99994,
+      "inputPerMTok": 3.99994,
+      "outputPerMTok": 19.99998
     },
     "databricks/databricks-llama-4-maverick": {
       "cacheReadPerMTok": 0.50001,
@@ -13294,25 +13477,25 @@
       "outputPerMTok": 40.00003
     },
     "databricks/system.ai.gemini-4-carbon": {
-      "cacheReadPerMTok": 0.12502,
+      "cacheReadPerMTok": 0.24997,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 2.49998,
-      "inputPerMTok": 2.49998,
-      "outputPerMTok": 12.49997
+      "cacheWrite5mPerMTok": 5.00003,
+      "inputPerMTok": 5.00003,
+      "outputPerMTok": 25.00001
     },
     "databricks/system.ai.gemini-4-hydrogen": {
       "cacheReadPerMTok": 0.09373,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 2.34374,
+      "cacheWrite5mPerMTok": 1.87502,
       "inputPerMTok": 1.87502,
       "outputPerMTok": 9.37503
     },
     "databricks/system.ai.gemini-4-neon": {
-      "cacheReadPerMTok": 0.15,
+      "cacheReadPerMTok": 0.18753,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 3.0,
-      "inputPerMTok": 3.0,
-      "outputPerMTok": 15.0
+      "cacheWrite5mPerMTok": 3.74997,
+      "inputPerMTok": 3.74997,
+      "outputPerMTok": 18.74999
     },
     "databricks/system.ai.gpt-6-2-astra": {
       "cacheReadPerMTok": 0.39998,
@@ -13333,24 +13516,31 @@
       ],
       "outputPerMTok": 40.00003
     },
+    "databricks/system.ai.kimi-k3": {
+      "cacheReadPerMTok": 0.30002,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 2.99999,
+      "inputPerMTok": 2.99999,
+      "outputPerMTok": 15.00002
+    },
     "daybreak-blue-latest": {
-      "cacheReadPerMTok": 0.4,
-      "cacheWrite1hPerMTok": 5.0,
-      "cacheWrite5mPerMTok": 5.0,
-      "inputPerMTok": 4.0,
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": 6.25,
+      "cacheWrite5mPerMTok": 6.25,
+      "inputPerMTok": 5.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.8,
-            "cacheWrite1hPerMTok": 10.0,
-            "cacheWrite5mPerMTok": 10.0,
-            "inputPerMTok": 8.0,
-            "outputPerMTok": 30.0
+            "cacheReadPerMTok": 1.0,
+            "cacheWrite1hPerMTok": 12.5,
+            "cacheWrite5mPerMTok": 12.5,
+            "inputPerMTok": 10.0,
+            "outputPerMTok": 45.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 20.0
+      "outputPerMTok": 30.0
     },
     "daybreak-red-latest": {
       "cacheReadPerMTok": 1.25,
@@ -16053,35 +16243,35 @@
     "eu.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": 0.10725,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.429,
       "outputPerMTok": 3.597
     },
     "eu.amazon.nova-2-pro-preview-20251202-v1:0": {
       "cacheReadPerMTok": 0.34375,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.375,
       "outputPerMTok": 11.0
     },
     "eu.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.0195,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.078,
       "outputPerMTok": 0.312
     },
     "eu.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.0115,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.046,
       "outputPerMTok": 0.184
     },
     "eu.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2625,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.05,
       "outputPerMTok": 4.2
     },
@@ -16988,6 +17178,13 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 1.0,
       "outputPerMTok": 4.05
+    },
+    "fireworks_ai/accounts/fireworks/models/inkling-2-mini": {
+      "cacheReadPerMTok": 0.015,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.15,
+      "outputPerMTok": 0.5
     },
     "fireworks_ai/accounts/fireworks/models/inkling-2-small": {
       "cacheReadPerMTok": 0.03,
@@ -18242,6 +18439,13 @@
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.6
     },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex-spot": {
+      "cacheReadPerMTok": 0.0015,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.075,
+      "outputPerMTok": 0.3
+    },
     "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot": {
       "cacheReadPerMTok": 0.003,
       "cacheWrite1hPerMTok": null,
@@ -18263,6 +18467,13 @@
       "inputPerMTok": 0.45,
       "outputPerMTok": 1.8
     },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-us-spot": {
+      "cacheReadPerMTok": 0.0045,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.225,
+      "outputPerMTok": 0.9
+    },
     "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-spot": {
       "cacheReadPerMTok": 0.003,
       "cacheWrite1hPerMTok": null,
@@ -18276,6 +18487,20 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.45,
       "outputPerMTok": 1.8
+    },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-us-spot": {
+      "cacheReadPerMTok": 0.0045,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.225,
+      "outputPerMTok": 0.9
+    },
+    "fireworks_ai/accounts/fireworks/routers/ember-1-spot": {
+      "cacheReadPerMTok": 0.15,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.5,
+      "outputPerMTok": 7.5
     },
     "fireworks_ai/accounts/fireworks/routers/glm-5p1-fast": {
       "cacheReadPerMTok": 0.52,
@@ -18312,6 +18537,20 @@
       "inputPerMTok": 0.075,
       "outputPerMTok": 0.25
     },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-flex-spot": {
+      "cacheReadPerMTok": 0.0075,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.0375,
+      "outputPerMTok": 0.125
+    },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-spot": {
+      "cacheReadPerMTok": 0.015,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.075,
+      "outputPerMTok": 0.25
+    },
     "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-us": {
       "cacheReadPerMTok": 0.045,
       "cacheWrite1hPerMTok": null,
@@ -18319,12 +18558,26 @@
       "inputPerMTok": 0.225,
       "outputPerMTok": 0.75
     },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-us-spot": {
+      "cacheReadPerMTok": 0.0225,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.1125,
+      "outputPerMTok": 0.375
+    },
     "fireworks_ai/accounts/fireworks/routers/glm-5p3-flex": {
       "cacheReadPerMTok": 0.13,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.7,
       "outputPerMTok": 2.2
+    },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-flex-spot": {
+      "cacheReadPerMTok": 0.065,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.35,
+      "outputPerMTok": 1.1
     },
     "fireworks_ai/accounts/fireworks/routers/glm-5p3-spot": {
       "cacheReadPerMTok": 0.13,
@@ -18339,6 +18592,13 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 2.1,
       "outputPerMTok": 6.6
+    },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-us-spot": {
+      "cacheReadPerMTok": 0.195,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.05,
+      "outputPerMTok": 3.3
     },
     "fireworks_ai/accounts/fireworks/routers/glm-fast-latest": {
       "cacheReadPerMTok": 0.39,
@@ -18360,6 +18620,20 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4
+    },
+    "fireworks_ai/accounts/fireworks/routers/hy4-flash-spot": {
+      "cacheReadPerMTok": 0.0015,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.035,
+      "outputPerMTok": 0.1405
+    },
+    "fireworks_ai/accounts/fireworks/routers/inkling-2-mini-spot": {
+      "cacheReadPerMTok": 0.0075,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.075,
+      "outputPerMTok": 0.25
     },
     "fireworks_ai/accounts/fireworks/routers/kimi-fast-latest": {
       "cacheReadPerMTok": 0.45,
@@ -18390,11 +18664,11 @@
       "outputPerMTok": 22.5
     },
     "fireworks_ai/accounts/fireworks/routers/kimi-k3-spot": {
-      "cacheReadPerMTok": 0.21,
+      "cacheReadPerMTok": 0.15,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.1,
-      "outputPerMTok": 10.5
+      "inputPerMTok": 1.5,
+      "outputPerMTok": 7.5
     },
     "fireworks_ai/accounts/fireworks/routers/kimi-k3-us": {
       "cacheReadPerMTok": 0.45,
@@ -18402,6 +18676,20 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 4.5,
       "outputPerMTok": 22.5
+    },
+    "fireworks_ai/accounts/fireworks/routers/kimi-k3-us-spot": {
+      "cacheReadPerMTok": 0.225,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.25,
+      "outputPerMTok": 11.25
+    },
+    "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-spot": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 5.0
     },
     "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-ultrafast": {
       "cacheReadPerMTok": 0.5,
@@ -18417,6 +18705,13 @@
       "inputPerMTok": 2.5,
       "outputPerMTok": 12.5
     },
+    "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-us-spot": {
+      "cacheReadPerMTok": 0.125,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.25,
+      "outputPerMTok": 6.25
+    },
     "fireworks_ai/accounts/fireworks/routers/kimi-latest": {
       "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
@@ -18431,12 +18726,40 @@
       "inputPerMTok": 0.3,
       "outputPerMTok": 1.2
     },
+    "fireworks_ai/accounts/fireworks/routers/muse-spark-open-spot": {
+      "cacheReadPerMTok": 0.075,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.625,
+      "outputPerMTok": 2.125
+    },
+    "fireworks_ai/accounts/fireworks/routers/nemotron-3-ultra-nvfp4-spot": {
+      "cacheReadPerMTok": 0.06,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
+    "fireworks_ai/accounts/fireworks/routers/nemotron-lightning-3p5-30b-a3b-spot": {
+      "cacheReadPerMTok": 0.005,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.025,
+      "outputPerMTok": 0.1
+    },
     "fireworks_ai/accounts/fireworks/routers/qwen-max-latest": {
       "cacheReadPerMTok": 0.25,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 2.0,
       "outputPerMTok": 6.0
+    },
+    "fireworks_ai/accounts/fireworks/routers/qwen4-max-spot": {
+      "cacheReadPerMTok": 0.0375,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.75,
+      "outputPerMTok": 2.25
     },
     "fireworks_ai/accounts/fireworks/routers/spot-deepseek-v4-flash": {
       "cacheReadPerMTok": 0.014,
@@ -19212,18 +19535,18 @@
       "outputPerMTok": 3.75
     },
     "gemini/gemini-4-argon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "gemini/gemini-4-carbon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "gemini/gemini-4-hydrogen": {
       "cacheReadPerMTok": 0.075,
@@ -19439,18 +19762,18 @@
       "outputPerMTok": 3.75
     },
     "github_copilot/gemini-4-argon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "github_copilot/gemini-4-carbon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "github_copilot/gemini-4-hydrogen": {
       "cacheReadPerMTok": 0.075,
@@ -19570,10 +19893,17 @@
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4
     },
+    "global.amazon.ergo-1.0": {
+      "cacheReadPerMTok": 0.03,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.25,
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 3.0
+    },
     "global.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": 0.075,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.3,
       "outputPerMTok": 2.5
     },
@@ -19818,23 +20148,23 @@
       "outputPerMTok": 1.2
     },
     "global.openai.gpt-5.6-sol": {
-      "cacheReadPerMTok": 0.4,
+      "cacheReadPerMTok": 0.5,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 5.0,
-      "inputPerMTok": 4.0,
+      "cacheWrite5mPerMTok": 6.25,
+      "inputPerMTok": 5.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.8,
+            "cacheReadPerMTok": 1.0,
             "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": 10.0,
-            "inputPerMTok": 8.0,
-            "outputPerMTok": 30.0
+            "cacheWrite5mPerMTok": 12.5,
+            "inputPerMTok": 10.0,
+            "outputPerMTok": 45.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 20.0
+      "outputPerMTok": 30.0
     },
     "global.openai.gpt-5.6-terra": {
       "cacheReadPerMTok": 0.2,
@@ -19873,6 +20203,25 @@
         }
       ],
       "outputPerMTok": 50.0
+    },
+    "global.openai.gpt-6-cyber": {
+      "cacheReadPerMTok": 2.0,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 25.0,
+      "inputPerMTok": 20.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 4.0,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 50.0,
+            "inputPerMTok": 40.0,
+            "outputPerMTok": 150.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 100.0
     },
     "global.openai.gpt-6-luna": {
       "cacheReadPerMTok": 0.01,
@@ -19988,6 +20337,25 @@
       ],
       "outputPerMTok": 10.0
     },
+    "global.openai.gpt-6.3-astra": {
+      "cacheReadPerMTok": 0.4,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 10.0,
+      "inputPerMTok": 8.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.8,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 20.0,
+            "inputPerMTok": 16.0,
+            "outputPerMTok": 60.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 40.0
+    },
     "global.openai.gpt-daybreak-blue-5.6-sol": {
       "cacheReadPerMTok": 0.4,
       "cacheWrite1hPerMTok": null,
@@ -20006,6 +20374,44 @@
         }
       ],
       "outputPerMTok": 20.0
+    },
+    "global.openai.gpt-daybreak-blue-6-luna": {
+      "cacheReadPerMTok": 0.01,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.125,
+      "inputPerMTok": 0.1,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.02,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 0.25,
+            "inputPerMTok": 0.2,
+            "outputPerMTok": 0.75
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 0.5
+    },
+    "global.openai.gpt-daybreak-blue-6-sol": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 2.5,
+      "inputPerMTok": 2.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.4,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 5.0,
+            "inputPerMTok": 4.0,
+            "outputPerMTok": 15.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 10.0
     },
     "global.xai.grok-4.6": {
       "cacheReadPerMTok": 0.5,
@@ -20027,6 +20433,13 @@
       "cacheWrite5mPerMTok": 2.1,
       "inputPerMTok": 1.68,
       "outputPerMTok": 5.28
+    },
+    "global.zai.glm-5.4": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.75,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
     },
     "gmi/MiniMaxAI/MiniMax-M2": {
       "cacheReadPerMTok": null,
@@ -20784,6 +21197,13 @@
       "inputPerMTok": 0.417,
       "outputPerMTok": 1.2505
     },
+    "gmi/tencent/hy4-flash": {
+      "cacheReadPerMTok": 0.003,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.07,
+      "outputPerMTok": 0.281
+    },
     "gmi/tencent/hy4-preview": {
       "cacheReadPerMTok": 0.042,
       "cacheWrite1hPerMTok": null,
@@ -21538,23 +21958,23 @@
       "outputPerMTok": 75.0
     },
     "gpt-5.6": {
-      "cacheReadPerMTok": 0.4,
-      "cacheWrite1hPerMTok": 5.0,
-      "cacheWrite5mPerMTok": 5.0,
-      "inputPerMTok": 4.0,
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": 6.25,
+      "cacheWrite5mPerMTok": 6.25,
+      "inputPerMTok": 5.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.8,
-            "cacheWrite1hPerMTok": 10.0,
-            "cacheWrite5mPerMTok": 10.0,
-            "inputPerMTok": 8.0,
-            "outputPerMTok": 30.0
+            "cacheReadPerMTok": 1.0,
+            "cacheWrite1hPerMTok": 12.5,
+            "cacheWrite5mPerMTok": 12.5,
+            "inputPerMTok": 10.0,
+            "outputPerMTok": 45.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 20.0
+      "outputPerMTok": 30.0
     },
     "gpt-5.6-cyber": {
       "cacheReadPerMTok": 1.25,
@@ -21576,23 +21996,23 @@
       "outputPerMTok": 75.0
     },
     "gpt-5.6-fast": {
-      "cacheReadPerMTok": 0.8,
-      "cacheWrite1hPerMTok": 10.0,
-      "cacheWrite5mPerMTok": 10.0,
-      "inputPerMTok": 8.0,
+      "cacheReadPerMTok": 1.0,
+      "cacheWrite1hPerMTok": 12.5,
+      "cacheWrite5mPerMTok": 12.5,
+      "inputPerMTok": 10.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 1.6,
-            "cacheWrite1hPerMTok": 20.0,
-            "cacheWrite5mPerMTok": 20.0,
-            "inputPerMTok": 16.0,
-            "outputPerMTok": 60.0
+            "cacheReadPerMTok": 2.0,
+            "cacheWrite1hPerMTok": 25.0,
+            "cacheWrite5mPerMTok": 25.0,
+            "inputPerMTok": 20.0,
+            "outputPerMTok": 90.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 40.0
+      "outputPerMTok": 60.0
     },
     "gpt-5.6-luna": {
       "cacheReadPerMTok": 0.02,
@@ -21633,61 +22053,61 @@
       "outputPerMTok": 2.4
     },
     "gpt-5.6-sol": {
-      "cacheReadPerMTok": 0.4,
-      "cacheWrite1hPerMTok": 5.0,
-      "cacheWrite5mPerMTok": 5.0,
-      "inputPerMTok": 4.0,
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": 6.25,
+      "cacheWrite5mPerMTok": 6.25,
+      "inputPerMTok": 5.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.8,
-            "cacheWrite1hPerMTok": 10.0,
-            "cacheWrite5mPerMTok": 10.0,
-            "inputPerMTok": 8.0,
-            "outputPerMTok": 30.0
+            "cacheReadPerMTok": 1.0,
+            "cacheWrite1hPerMTok": 12.5,
+            "cacheWrite5mPerMTok": 12.5,
+            "inputPerMTok": 10.0,
+            "outputPerMTok": 45.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 20.0
+      "outputPerMTok": 30.0
     },
     "gpt-5.6-sol-fast": {
-      "cacheReadPerMTok": 0.8,
-      "cacheWrite1hPerMTok": 10.0,
-      "cacheWrite5mPerMTok": 10.0,
-      "inputPerMTok": 8.0,
+      "cacheReadPerMTok": 1.0,
+      "cacheWrite1hPerMTok": 12.5,
+      "cacheWrite5mPerMTok": 12.5,
+      "inputPerMTok": 10.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 1.6,
-            "cacheWrite1hPerMTok": 20.0,
-            "cacheWrite5mPerMTok": 20.0,
-            "inputPerMTok": 16.0,
-            "outputPerMTok": 60.0
+            "cacheReadPerMTok": 2.0,
+            "cacheWrite1hPerMTok": 25.0,
+            "cacheWrite5mPerMTok": 25.0,
+            "inputPerMTok": 20.0,
+            "outputPerMTok": 90.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 40.0
+      "outputPerMTok": 60.0
     },
     "gpt-5.6-sol-pro": {
-      "cacheReadPerMTok": 0.4,
-      "cacheWrite1hPerMTok": 5.0,
-      "cacheWrite5mPerMTok": 5.0,
-      "inputPerMTok": 4.0,
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": 6.25,
+      "cacheWrite5mPerMTok": 6.25,
+      "inputPerMTok": 5.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.8,
-            "cacheWrite1hPerMTok": 10.0,
-            "cacheWrite5mPerMTok": 10.0,
-            "inputPerMTok": 8.0,
-            "outputPerMTok": 30.0
+            "cacheReadPerMTok": 1.0,
+            "cacheWrite1hPerMTok": 12.5,
+            "cacheWrite5mPerMTok": 12.5,
+            "inputPerMTok": 10.0,
+            "outputPerMTok": 45.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 20.0
+      "outputPerMTok": 30.0
     },
     "gpt-5.6-terra": {
       "cacheReadPerMTok": 0.2,
@@ -21793,8 +22213,8 @@
         {
           "rate": {
             "cacheReadPerMTok": 4.0,
-            "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": null,
+            "cacheWrite1hPerMTok": 50.0,
+            "cacheWrite5mPerMTok": 50.0,
             "inputPerMTok": 40.0,
             "outputPerMTok": 150.0
           },
@@ -22069,6 +22489,44 @@
       ],
       "outputPerMTok": 20.0
     },
+    "gpt-6.3-astra": {
+      "cacheReadPerMTok": 0.4,
+      "cacheWrite1hPerMTok": 10.0,
+      "cacheWrite5mPerMTok": 10.0,
+      "inputPerMTok": 8.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.8,
+            "cacheWrite1hPerMTok": 20.0,
+            "cacheWrite5mPerMTok": 20.0,
+            "inputPerMTok": 16.0,
+            "outputPerMTok": 60.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 40.0
+    },
+    "gpt-6.3-astra-fast": {
+      "cacheReadPerMTok": 0.8,
+      "cacheWrite1hPerMTok": 20.0,
+      "cacheWrite5mPerMTok": 20.0,
+      "inputPerMTok": 16.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 1.6,
+            "cacheWrite1hPerMTok": 40.0,
+            "cacheWrite5mPerMTok": 40.0,
+            "inputPerMTok": 32.0,
+            "outputPerMTok": 120.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 80.0
+    },
     "gpt-audio": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
@@ -22243,25 +22701,25 @@
       "outputPerMTok": 0.04
     },
     "groq/openai/gpt-oss-120b": {
-      "cacheReadPerMTok": 0.075,
+      "cacheReadPerMTok": 0.165,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.15,
-      "outputPerMTok": 0.6
+      "inputPerMTok": 0.33,
+      "outputPerMTok": 0.71
     },
     "groq/openai/gpt-oss-20b": {
-      "cacheReadPerMTok": 0.0375,
+      "cacheReadPerMTok": 0.09,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.075,
-      "outputPerMTok": 0.3
+      "inputPerMTok": 0.17,
+      "outputPerMTok": 0.36
     },
     "groq/openai/gpt-oss-safeguard-20b": {
-      "cacheReadPerMTok": 0.0375,
+      "cacheReadPerMTok": 0.09,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.075,
-      "outputPerMTok": 0.3
+      "inputPerMTok": 0.17,
+      "outputPerMTok": 0.36
     },
     "groq/qwen/qwen3.8-27b": {
       "cacheReadPerMTok": null,
@@ -22375,6 +22833,48 @@
       "inputPerMTok": 0.4,
       "outputPerMTok": 0.4
     },
+    "hyperbolic/deepseek-v4-flash-0731": {
+      "cacheReadPerMTok": 0.015,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.06,
+      "outputPerMTok": 0.18
+    },
+    "hyperbolic/deepseek-v4.1-flash": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
+    "hyperbolic/glm-5.3": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
+    "hyperbolic/glm-5.3-flash": {
+      "cacheReadPerMTok": 0.03,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.15,
+      "outputPerMTok": 0.5
+    },
+    "hyperbolic/hy4-preview": {
+      "cacheReadPerMTok": 0.042,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.834,
+      "outputPerMTok": 2.501
+    },
+    "hyperbolic/kimi-k3": {
+      "cacheReadPerMTok": 0.3,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 3.0,
+      "outputPerMTok": 15.0
+    },
     "hyperbolic/meta-llama/Llama-3.2-3B-Instruct": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
@@ -22417,12 +22917,40 @@
       "inputPerMTok": 0.12,
       "outputPerMTok": 0.3
     },
+    "hyperbolic/mimo-v2.6-flash": {
+      "cacheReadPerMTok": 0.0028,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.14,
+      "outputPerMTok": 0.28
+    },
+    "hyperbolic/minimax-m3": {
+      "cacheReadPerMTok": 0.06,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
     "hyperbolic/moonshotai/Kimi-K2-Instruct": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 2.0,
       "outputPerMTok": 2.0
+    },
+    "hyperbolic/nemotron-3-ultra-550b-a55b": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.5,
+      "outputPerMTok": 2.2
+    },
+    "hyperbolic/step-5-preview": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 2.7
     },
     "in.anthropic.claude-opus-5": {
       "cacheReadPerMTok": 0.55,
@@ -22812,7 +23340,7 @@
     "jp.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": 0.099,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.396,
       "outputPerMTok": 3.311
     },
@@ -23919,6 +24447,97 @@
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.55
     },
+    "lyceum/deepseek/deepseek-v4-flash-0731": {
+      "cacheReadPerMTok": 0.06,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.25,
+      "outputPerMTok": 0.3
+    },
+    "lyceum/deepseek/deepseek-v4.1-flash": {
+      "cacheReadPerMTok": 0.033,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.33,
+      "outputPerMTok": 1.3
+    },
+    "lyceum/deepseek/deepseek-v4.1-flash-1017": {
+      "cacheReadPerMTok": 0.033,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.33,
+      "outputPerMTok": 1.3
+    },
+    "lyceum/minimax/minimax-m3.1-flash": {
+      "cacheReadPerMTok": 0.075,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
+    "lyceum/moonshotai/kimi-k2.7-code": {
+      "cacheReadPerMTok": 0.31,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.25,
+      "outputPerMTok": 4.5
+    },
+    "lyceum/moonshotai/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0
+    },
+    "lyceum/qwen/qwen3.8-2.4t-a95b": {
+      "cacheReadPerMTok": 0.63,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.5,
+      "outputPerMTok": 6.0
+    },
+    "lyceum/qwen/qwen3.8-27b": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.4,
+      "outputPerMTok": 2.4
+    },
+    "lyceum/qwen/qwen3.8-27b-instant": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.4,
+      "outputPerMTok": 2.4
+    },
+    "lyceum/z-ai/glm-5.3": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
+    "lyceum/z-ai/glm-5.3-flash": {
+      "cacheReadPerMTok": 0.05,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.2,
+      "outputPerMTok": 0.5
+    },
+    "lyceum/z-ai/glm-5.3-flash-instant": {
+      "cacheReadPerMTok": 0.05,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.2,
+      "outputPerMTok": 0.5
+    },
+    "lyceum/z-ai/glm-5.3-instant": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
     "meta.llama2-13b-chat-v1": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
@@ -24342,6 +24961,13 @@
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4
     },
+    "mistral/glm-5-latest": {
+      "cacheReadPerMTok": 0.14,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
     "mistral/magistral-medium-latest": {
       "cacheReadPerMTok": 0.15,
       "cacheWrite1hPerMTok": null,
@@ -24585,14 +25211,14 @@
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.1,
-      "outputPerMTok": 0.4
+      "outputPerMTok": 0.3
     },
     "mistral/voxtral-small-latest": {
       "cacheReadPerMTok": 0.01,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.1,
-      "outputPerMTok": 0.4
+      "outputPerMTok": 0.3
     },
     "mistral/zai-glm-5": {
       "cacheReadPerMTok": 0.14,
@@ -24621,6 +25247,13 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.5
+    },
+    "mistral/zai-glm-5-4": {
+      "cacheReadPerMTok": 0.14,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
     },
     "mistral/zai-glm-latest": {
       "cacheReadPerMTok": 0.14,
@@ -25056,6 +25689,13 @@
       "inputPerMTok": 0.3,
       "outputPerMTok": 1.2
     },
+    "nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": {
+      "cacheReadPerMTok": 0.012,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.6,
+      "outputPerMTok": 2.4
+    },
     "nebius/google/gemma-3-27b-it": {
       "cacheReadPerMTok": 0.04,
       "cacheWrite1hPerMTok": null,
@@ -25265,6 +25905,13 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.5
+    },
+    "nebius/zai-org/GLM-5.4": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
     },
     "novita/Sao10K/L3-8B-Stheno-v3.2": {
       "cacheReadPerMTok": null,
@@ -26847,18 +27494,11 @@
       "outputPerMTok": 1.2
     },
     "opencode_go/gemini-4-argon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
-    },
-    "opencode_go/glm-5.2": {
-      "cacheReadPerMTok": 0.26,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 1.4,
-      "outputPerMTok": 4.4
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "opencode_go/glm-5.3": {
       "cacheReadPerMTok": 0.26,
@@ -26874,26 +27514,26 @@
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.5
     },
-    "opencode_go/hy3": {
-      "cacheReadPerMTok": 0.035,
+    "opencode_go/glm-5.4": {
+      "cacheReadPerMTok": 0.26,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.14,
-      "outputPerMTok": 0.58
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
     },
-    "opencode_go/hy4-preview": {
+    "opencode_go/hy4": {
       "cacheReadPerMTok": 0.042,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.834,
       "outputPerMTok": 2.501
     },
-    "opencode_go/kimi-k2.7-code": {
-      "cacheReadPerMTok": 0.19,
+    "opencode_go/hy4-flash": {
+      "cacheReadPerMTok": 0.003,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.95,
-      "outputPerMTok": 4.0
+      "inputPerMTok": 0.07,
+      "outputPerMTok": 0.281
     },
     "opencode_go/kimi-k3": {
       "cacheReadPerMTok": 0.3,
@@ -26909,26 +27549,12 @@
       "inputPerMTok": 2.0,
       "outputPerMTok": 10.0
     },
-    "opencode_go/longcat-2.0": {
+    "opencode_go/longcat-2.5": {
       "cacheReadPerMTok": 0.006,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.3,
       "outputPerMTok": 1.2
-    },
-    "opencode_go/mimo-v2.5": {
-      "cacheReadPerMTok": 0.0028,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.14,
-      "outputPerMTok": 0.28
-    },
-    "opencode_go/mimo-v2.5-pro": {
-      "cacheReadPerMTok": 0.003625,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.435,
-      "outputPerMTok": 0.87
     },
     "opencode_go/mimo-v2.6-flash": {
       "cacheReadPerMTok": 0.0028,
@@ -26958,6 +27584,13 @@
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.6
     },
+    "opencode_go/minimax-m4": {
+      "cacheReadPerMTok": 0.05,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.8,
+      "outputPerMTok": 3.1
+    },
     "opencode_go/qwen3.7-plus": {
       "cacheReadPerMTok": 0.04,
       "cacheWrite1hPerMTok": null,
@@ -26979,7 +27612,14 @@
       "inputPerMTok": 2.0,
       "outputPerMTok": 6.0
     },
-    "opencode_go/step-5-preview": {
+    "opencode_go/qwen4-max": {
+      "cacheReadPerMTok": 0.075,
+      "cacheWrite1hPerMTok": 3.0,
+      "cacheWrite5mPerMTok": 1.875,
+      "inputPerMTok": 1.5,
+      "outputPerMTok": 4.5
+    },
+    "opencode_go/step-5": {
       "cacheReadPerMTok": 0.1,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
@@ -27290,6 +27930,13 @@
       "inputPerMTok": 0.07,
       "outputPerMTok": 0.28
     },
+    "perplexity_orchestrator/amazon/ergo-1.0": {
+      "cacheReadPerMTok": 0.03,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.25,
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 3.0
+    },
     "perplexity_orchestrator/anthropic/claude-fable-5": {
       "cacheReadPerMTok": 1.0,
       "cacheWrite1hPerMTok": 20.0,
@@ -27442,6 +28089,27 @@
       "inputPerMTok": 0.75,
       "outputPerMTok": 3.75
     },
+    "perplexity_orchestrator/google/gemini-4-carbon": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
+    },
+    "perplexity_orchestrator/google/gemini-4-hydrogen": {
+      "cacheReadPerMTok": 0.075,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.5,
+      "outputPerMTok": 7.5
+    },
+    "perplexity_orchestrator/google/gemini-4-neon": {
+      "cacheReadPerMTok": 0.15,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 3.0,
+      "outputPerMTok": 15.0
+    },
     "perplexity_orchestrator/openai/gpt-5": {
       "cacheReadPerMTok": 0.125,
       "cacheWrite1hPerMTok": null,
@@ -27556,23 +28224,23 @@
       "outputPerMTok": 1.2
     },
     "perplexity_orchestrator/openai/gpt-5.6-sol": {
-      "cacheReadPerMTok": 0.4,
+      "cacheReadPerMTok": 0.5,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 5.0,
-      "inputPerMTok": 4.0,
+      "cacheWrite5mPerMTok": 6.25,
+      "inputPerMTok": 5.0,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.8,
+            "cacheReadPerMTok": 1.0,
             "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": 10.0,
-            "inputPerMTok": 8.0,
-            "outputPerMTok": 30.0
+            "cacheWrite5mPerMTok": 12.5,
+            "inputPerMTok": 10.0,
+            "outputPerMTok": 45.0
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 20.0
+      "outputPerMTok": 30.0
     },
     "perplexity_orchestrator/openai/gpt-5.6-terra": {
       "cacheReadPerMTok": 0.2,
@@ -27740,13 +28408,6 @@
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4
     },
-    "perplexity_orchestrator/perplexity/glm-5.3-flash": {
-      "cacheReadPerMTok": 0.03,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.15,
-      "outputPerMTok": 0.5
-    },
     "perplexity_orchestrator/perplexity/kimi-k3": {
       "cacheReadPerMTok": 0.3,
       "cacheWrite1hPerMTok": null,
@@ -27906,7 +28567,7 @@
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.15,
+      "inputPerMTok": 0.14,
       "outputPerMTok": 1.2
     },
     "qwen.qwen3-vl-235b-a22b": {
@@ -27953,11 +28614,11 @@
       "outputPerMTok": 0.4
     },
     "qwen_ai_platform/deepseek-v4-flash-0731": {
-      "cacheReadPerMTok": 0.04,
+      "cacheReadPerMTok": 0.0424,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.2,
-      "outputPerMTok": 0.4
+      "inputPerMTok": 0.424,
+      "outputPerMTok": 1.272
     },
     "qwen_ai_platform/deepseek-v4-pro": {
       "cacheReadPerMTok": 0.2,
@@ -27966,26 +28627,82 @@
       "inputPerMTok": 2.4,
       "outputPerMTok": 4.8
     },
-    "qwen_ai_platform/glm-5.1": {
-      "cacheReadPerMTok": 0.26,
+    "qwen_ai_platform/deepseek-v4-pro-0813": {
+      "cacheReadPerMTok": 0.1272,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 1.4,
-      "outputPerMTok": 4.4
+      "inputPerMTok": 1.272,
+      "outputPerMTok": 3.816
+    },
+    "qwen_ai_platform/deepseek-v4.1-flash": {
+      "cacheReadPerMTok": 0.00566,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.283,
+      "outputPerMTok": 1.131
+    },
+    "qwen_ai_platform/deepseek-v4.1-flash-1017": {
+      "cacheReadPerMTok": 0.00566,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.283,
+      "outputPerMTok": 1.131
     },
     "qwen_ai_platform/glm-5.2": {
-      "cacheReadPerMTok": 0.28,
+      "cacheReadPerMTok": 0.275,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 1.4,
-      "outputPerMTok": 4.4
+      "inputPerMTok": 1.1,
+      "outputPerMTok": 3.851
+    },
+    "qwen_ai_platform/glm-5.2-fast-preview": {
+      "cacheReadPerMTok": 0.55,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.2,
+      "outputPerMTok": 7.702
+    },
+    "qwen_ai_platform/glm-5.3": {
+      "cacheReadPerMTok": 0.28275,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.131,
+      "outputPerMTok": 3.957
+    },
+    "qwen_ai_platform/kimi-k2.5": {
+      "cacheReadPerMTok": 0.1148,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.7175,
+      "inputPerMTok": 0.574,
+      "outputPerMTok": 3.011
+    },
+    "qwen_ai_platform/kimi-k2.6": {
+      "cacheReadPerMTok": 0.17878,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.11738,
+      "inputPerMTok": 0.8939,
+      "outputPerMTok": 3.7131
     },
     "qwen_ai_platform/kimi-k2.7-code": {
-      "cacheReadPerMTok": 0.19,
+      "cacheReadPerMTok": 0.1788,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.95,
-      "outputPerMTok": 4.0
+      "cacheWrite5mPerMTok": 1.1175,
+      "inputPerMTok": 0.894,
+      "outputPerMTok": 3.713
+    },
+    "qwen_ai_platform/kimi-k3": {
+      "cacheReadPerMTok": 0.2827,
+      "cacheWrite1hPerMTok": 5.654,
+      "cacheWrite5mPerMTok": 2.827,
+      "inputPerMTok": 2.827,
+      "outputPerMTok": 14.133
+    },
+    "qwen_ai_platform/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.184,
+      "cacheWrite1hPerMTok": 3.674,
+      "cacheWrite5mPerMTok": 1.837,
+      "inputPerMTok": 1.837,
+      "outputPerMTok": 9.611
     },
     "qwen_ai_platform/qwen-coder": {
       "cacheReadPerMTok": null,
@@ -27995,39 +28712,32 @@
       "outputPerMTok": 1.5
     },
     "qwen_ai_platform/qwen-max": {
-      "cacheReadPerMTok": null,
+      "cacheReadPerMTok": 0.069,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 1.6,
-      "outputPerMTok": 6.4
-    },
-    "qwen_ai_platform/qwen-plus": {
-      "cacheReadPerMTok": null,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.4,
-      "outputPerMTok": 1.2
+      "inputPerMTok": 0.345,
+      "outputPerMTok": 1.377
     },
     "qwen_ai_platform/qwen-plus-2025-01-25": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.4,
-      "outputPerMTok": 1.2
+      "inputPerMTok": 0.115,
+      "outputPerMTok": 0.287
     },
     "qwen_ai_platform/qwen-plus-2025-04-28": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.4,
-      "outputPerMTok": 1.2
+      "inputPerMTok": 0.115,
+      "outputPerMTok": 0.287
     },
     "qwen_ai_platform/qwen-plus-2025-07-14": {
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.4,
-      "outputPerMTok": 1.2
+      "inputPerMTok": 0.115,
+      "outputPerMTok": 0.287
     },
     "qwen_ai_platform/qwen-turbo": {
       "cacheReadPerMTok": null,
@@ -28100,11 +28810,25 @@
       "outputPerMTok": 2.87
     },
     "qwen_ai_platform/qwen3.7-max": {
-      "cacheReadPerMTok": 0.5,
+      "cacheReadPerMTok": 0.33,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 3.125,
-      "inputPerMTok": 2.5,
-      "outputPerMTok": 7.5
+      "cacheWrite5mPerMTok": 2.0625,
+      "inputPerMTok": 1.65,
+      "outputPerMTok": 4.951
+    },
+    "qwen_ai_platform/qwen3.7-max-2026-05-20": {
+      "cacheReadPerMTok": 0.33,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 2.0625,
+      "inputPerMTok": 1.65,
+      "outputPerMTok": 4.951
+    },
+    "qwen_ai_platform/qwen3.7-max-2026-06-08": {
+      "cacheReadPerMTok": 0.33,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 2.0625,
+      "inputPerMTok": 1.65,
+      "outputPerMTok": 4.951
     },
     "qwen_ai_platform/qwen3.8-flash": {
       "cacheReadPerMTok": 0.016,
@@ -28121,11 +28845,11 @@
       "outputPerMTok": 6.0
     },
     "qwen_ai_platform/qwen3.8-omni-flash": {
-      "cacheReadPerMTok": 0.016,
+      "cacheReadPerMTok": 0.014,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.15,
-      "outputPerMTok": 0.47
+      "inputPerMTok": 0.113,
+      "outputPerMTok": 0.382
     },
     "qwen_ai_platform/qwq-plus": {
       "cacheReadPerMTok": null,
@@ -28142,11 +28866,11 @@
       "outputPerMTok": 0.4
     },
     "qwencloud/deepseek-v4-flash-0731": {
-      "cacheReadPerMTok": 0.04,
+      "cacheReadPerMTok": 0.044,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.2,
-      "outputPerMTok": 0.4
+      "inputPerMTok": 0.44,
+      "outputPerMTok": 1.32
     },
     "qwencloud/deepseek-v4-pro": {
       "cacheReadPerMTok": 0.2,
@@ -28154,6 +28878,27 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 2.4,
       "outputPerMTok": 4.8
+    },
+    "qwencloud/deepseek-v4-pro-0813": {
+      "cacheReadPerMTok": 0.132,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.32,
+      "outputPerMTok": 3.96
+    },
+    "qwencloud/deepseek-v4.1-flash": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
+    "qwencloud/deepseek-v4.1-flash-1017": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
     },
     "qwencloud/glm-5.1": {
       "cacheReadPerMTok": 0.26,
@@ -28169,12 +28914,40 @@
       "inputPerMTok": 1.4,
       "outputPerMTok": 4.4
     },
+    "qwencloud/glm-5.2-fast-preview": {
+      "cacheReadPerMTok": 0.56,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 2.8,
+      "outputPerMTok": 8.8
+    },
+    "qwencloud/glm-5.3": {
+      "cacheReadPerMTok": 0.28,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
     "qwencloud/kimi-k2.7-code": {
       "cacheReadPerMTok": 0.19,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.95,
       "outputPerMTok": 4.0
+    },
+    "qwencloud/kimi-k3": {
+      "cacheReadPerMTok": 0.3,
+      "cacheWrite1hPerMTok": 6.0,
+      "cacheWrite5mPerMTok": 3.0,
+      "inputPerMTok": 3.0,
+      "outputPerMTok": 15.0
+    },
+    "qwencloud/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": 4.0,
+      "cacheWrite5mPerMTok": 2.0,
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0
     },
     "qwencloud/qwen-coder": {
       "cacheReadPerMTok": null,
@@ -28184,18 +28957,11 @@
       "outputPerMTok": 1.5
     },
     "qwencloud/qwen-max": {
-      "cacheReadPerMTok": null,
+      "cacheReadPerMTok": 0.32,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 1.6,
       "outputPerMTok": 6.4
-    },
-    "qwencloud/qwen-plus": {
-      "cacheReadPerMTok": null,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 0.4,
-      "outputPerMTok": 1.2
     },
     "qwencloud/qwen-plus-2025-01-25": {
       "cacheReadPerMTok": null,
@@ -28288,7 +29054,35 @@
       "inputPerMTok": 0.16,
       "outputPerMTok": 2.87
     },
+    "qwencloud/qwen3.5-flash": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.125,
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.4
+    },
+    "qwencloud/qwen3.5-flash-2026-02-23": {
+      "cacheReadPerMTok": null,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.1,
+      "outputPerMTok": 0.4
+    },
     "qwencloud/qwen3.7-max": {
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 3.125,
+      "inputPerMTok": 2.5,
+      "outputPerMTok": 7.5
+    },
+    "qwencloud/qwen3.7-max-2026-05-20": {
+      "cacheReadPerMTok": 0.5,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 3.125,
+      "inputPerMTok": 2.5,
+      "outputPerMTok": 7.5
+    },
+    "qwencloud/qwen3.7-max-2026-06-08": {
       "cacheReadPerMTok": 0.5,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": 3.125,
@@ -28519,8 +29313,8 @@
       "cacheReadPerMTok": null,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "replicate/ibm-granite/granite-20b-code-instruct-8k": {
       "cacheReadPerMTok": null,
@@ -29164,6 +29958,13 @@
       "inputPerMTok": 0.143617,
       "outputPerMTok": 0.478723
     },
+    "sarvam/qwen38-27b": {
+      "cacheReadPerMTok": 0.053191,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.191489,
+      "outputPerMTok": 2.446809
+    },
     "sarvam/sarvam-105b": {
       "cacheReadPerMTok": 0.00266,
       "cacheWrite1hPerMTok": null,
@@ -29282,6 +30083,13 @@
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.98,
       "outputPerMTok": 3.08
+    },
+    "scx-ai/GLM-5.4": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
     },
     "scx-ai/Kimi-K3": {
       "cacheReadPerMTok": 0.28,
@@ -29708,12 +30516,110 @@
       "inputPerMTok": 0.5,
       "outputPerMTok": 3.0
     },
+    "tencent/ap-guangzhou/deepseek-v3.2": {
+      "cacheReadPerMTok": 0.056,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.28,
+      "outputPerMTok": 0.42
+    },
+    "tencent/ap-guangzhou/glm-5.2": {
+      "cacheReadPerMTok": 0.28,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 1.12,
+      "outputPerMTok": 3.92
+    },
+    "tencent/ap-guangzhou/glm-5.3": {
+      "cacheReadPerMTok": 0.2779,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 1.1116,
+      "outputPerMTok": 3.8907
+    },
+    "tencent/ap-guangzhou/glm-5.3-flash": {
+      "cacheReadPerMTok": 0.03196,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.11116,
+      "outputPerMTok": 0.38907
+    },
+    "tencent/ap-guangzhou/glm-5.3-flashx": {
+      "cacheReadPerMTok": 0.079,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.28,
+      "outputPerMTok": 0.97
+    },
+    "tencent/ap-guangzhou/glm-5.4": {
+      "cacheReadPerMTok": 0.2779,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 1.1116,
+      "outputPerMTok": 3.8907
+    },
+    "tencent/ap-guangzhou/kimi-k2.5": {
+      "cacheReadPerMTok": 0.098,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.56,
+      "outputPerMTok": 2.94
+    },
+    "tencent/ap-guangzhou/kimi-k3": {
+      "cacheReadPerMTok": 0.2731,
+      "cacheWrite1hPerMTok": 5.461,
+      "cacheWrite5mPerMTok": 2.731,
+      "inputPerMTok": 2.731,
+      "outputPerMTok": 13.653
+    },
+    "tencent/ap-guangzhou/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.177,
+      "cacheWrite1hPerMTok": 3.55,
+      "cacheWrite5mPerMTok": 1.775,
+      "inputPerMTok": 1.775,
+      "outputPerMTok": 9.284
+    },
+    "tencent/ap-guangzhou/kimi-k3.1-pro-highspeed": {
+      "cacheReadPerMTok": 0.177,
+      "cacheWrite1hPerMTok": 7.099,
+      "cacheWrite5mPerMTok": 3.55,
+      "inputPerMTok": 3.55,
+      "outputPerMTok": 18.567
+    },
+    "tencent/ap-guangzhou/minimax-m3.1-flash": {
+      "cacheReadPerMTok": 0.014,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.139,
+      "outputPerMTok": 0.556
+    },
+    "tencent/ap-guangzhou/minimax-m4": {
+      "cacheReadPerMTok": 0.042,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.695,
+      "outputPerMTok": 2.779
+    },
+    "tencent/deepseek-v3.2": {
+      "cacheReadPerMTok": 0.114,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.57,
+      "outputPerMTok": 1.71
+    },
     "tencent/deepseek-v4-flash": {
       "cacheReadPerMTok": 0.0028,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.14,
       "outputPerMTok": 0.28
+    },
+    "tencent/deepseek-v4-flash-202605": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
     },
     "tencent/deepseek-v4-pro": {
       "cacheReadPerMTok": 0.145,
@@ -29729,7 +30635,21 @@
       "inputPerMTok": 1.32,
       "outputPerMTok": 3.96
     },
+    "tencent/deepseek-v4-pro-202606": {
+      "cacheReadPerMTok": 0.044,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 1.32,
+      "outputPerMTok": 3.96
+    },
     "tencent/deepseek-v4.1-flash": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
+    "tencent/deepseek-v4.1-flash-1017": {
       "cacheReadPerMTok": 0.006,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": 0.0,
@@ -29764,6 +30684,20 @@
       "inputPerMTok": 0.37,
       "outputPerMTok": 1.25
     },
+    "tencent/glm-5.4": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
+    "tencent/hy3": {
+      "cacheReadPerMTok": 0.033,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.132,
+      "outputPerMTok": 0.528
+    },
     "tencent/hy4": {
       "cacheReadPerMTok": 0.021,
       "cacheWrite1hPerMTok": null,
@@ -29771,12 +30705,33 @@
       "inputPerMTok": 0.417,
       "outputPerMTok": 1.2505
     },
+    "tencent/hy4-flash": {
+      "cacheReadPerMTok": 0.003,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.07,
+      "outputPerMTok": 0.281
+    },
     "tencent/hy4-preview": {
       "cacheReadPerMTok": 0.021,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.417,
       "outputPerMTok": 1.2505
+    },
+    "tencent/kimi-k2.5": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.6,
+      "outputPerMTok": 3.0
+    },
+    "tencent/kimi-k2.6": {
+      "cacheReadPerMTok": 0.145,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.858,
+      "outputPerMTok": 3.566
     },
     "tencent/kimi-k2.7-code": {
       "cacheReadPerMTok": 0.19,
@@ -29801,17 +30756,57 @@
     },
     "tencent/kimi-k3": {
       "cacheReadPerMTok": 0.3,
-      "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 0.0,
+      "cacheWrite1hPerMTok": 6.0,
+      "cacheWrite5mPerMTok": 3.0,
       "inputPerMTok": 3.0,
       "outputPerMTok": 15.0
+    },
+    "tencent/kimi-k3.1-pro": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": 4.0,
+      "cacheWrite5mPerMTok": 2.0,
+      "inputPerMTok": 2.0,
+      "outputPerMTok": 10.0
+    },
+    "tencent/kimi-k3.1-pro-highspeed": {
+      "cacheReadPerMTok": 0.2,
+      "cacheWrite1hPerMTok": 8.0,
+      "cacheWrite5mPerMTok": 4.0,
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "tencent/minimax-m3": {
       "cacheReadPerMTok": 0.06,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.3,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.12,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": null,
+            "inputPerMTok": 0.6,
+            "outputPerMTok": 2.4
+          },
+          "thresholdTokens": 512000
+        }
+      ],
       "outputPerMTok": 1.2
+    },
+    "tencent/minimax-m3.1-flash": {
+      "cacheReadPerMTok": 0.015,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.15,
+      "outputPerMTok": 0.6
+    },
+    "tencent/minimax-m4": {
+      "cacheReadPerMTok": 0.05,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
+      "inputPerMTok": 0.8,
+      "outputPerMTok": 3.1
     },
     "tensormesh/MiniMaxAI/MiniMax-M2.5": {
       "cacheReadPerMTok": 0,
@@ -30156,6 +31151,13 @@
       "inputPerMTok": 0.6,
       "outputPerMTok": 2.4
     },
+    "together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1017-spot": {
+      "cacheReadPerMTok": 0.004,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.2,
+      "outputPerMTok": 0.8
+    },
     "together_ai/elorian-labs/glimpse-1.0": {
       "cacheReadPerMTok": 0.06,
       "cacheWrite1hPerMTok": null,
@@ -30359,6 +31361,13 @@
       "inputPerMTok": 0.2,
       "outputPerMTok": 0.6
     },
+    "together_ai/stepfun-ai/Step-5": {
+      "cacheReadPerMTok": 0.1,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 1.0,
+      "outputPerMTok": 2.7
+    },
     "together_ai/tencent/Hy4": {
       "cacheReadPerMTok": 0.042,
       "cacheWrite1hPerMTok": null,
@@ -30430,11 +31439,11 @@
       "outputPerMTok": 4.4
     },
     "together_ai/zai-org/GLM-5.3": {
-      "cacheReadPerMTok": 0.26,
+      "cacheReadPerMTok": 0.234,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 1.4,
-      "outputPerMTok": 4.4
+      "inputPerMTok": 1.26,
+      "outputPerMTok": 3.96
     },
     "together_ai/zai-org/GLM-5.3-Flash": {
       "cacheReadPerMTok": 0.03,
@@ -30566,11 +31575,11 @@
       "outputPerMTok": 0.78
     },
     "us-gov.openai.gpt-5.4": {
-      "cacheReadPerMTok": 0.33,
+      "cacheReadPerMTok": 0.3375,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 3.3,
-      "outputPerMTok": 19.8
+      "inputPerMTok": 3.375,
+      "outputPerMTok": 20.25
     },
     "us-gov.openai.gpt-5.6-cyber": {
       "cacheReadPerMTok": 1.6875,
@@ -30580,42 +31589,42 @@
       "outputPerMTok": 101.25
     },
     "us-gov.openai.gpt-5.6-luna": {
-      "cacheReadPerMTok": 0.0264,
+      "cacheReadPerMTok": 0.027,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 0.33,
-      "inputPerMTok": 0.264,
+      "cacheWrite5mPerMTok": 0.3375,
+      "inputPerMTok": 0.27,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.0528,
+            "cacheReadPerMTok": 0.054,
             "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": 0.66,
-            "inputPerMTok": 0.528,
-            "outputPerMTok": 2.376
+            "cacheWrite5mPerMTok": 0.675,
+            "inputPerMTok": 0.54,
+            "outputPerMTok": 2.43
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 1.584
+      "outputPerMTok": 1.62
     },
     "us-gov.openai.gpt-5.6-terra": {
-      "cacheReadPerMTok": 0.264,
+      "cacheReadPerMTok": 0.27,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 3.3,
-      "inputPerMTok": 2.64,
+      "cacheWrite5mPerMTok": 3.375,
+      "inputPerMTok": 2.7,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.528,
+            "cacheReadPerMTok": 0.54,
             "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": 6.6,
-            "inputPerMTok": 5.28,
-            "outputPerMTok": 23.76
+            "cacheWrite5mPerMTok": 6.75,
+            "inputPerMTok": 5.4,
+            "outputPerMTok": 24.3
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 15.84
+      "outputPerMTok": 16.2
     },
     "us-gov.openai.gpt-oss-120b-1:0": {
       "cacheReadPerMTok": null,
@@ -30645,38 +31654,45 @@
       "inputPerMTok": 2.64,
       "outputPerMTok": 7.92
     },
+    "us.amazon.ergo-1.0": {
+      "cacheReadPerMTok": 0.033,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.375,
+      "inputPerMTok": 1.1,
+      "outputPerMTok": 3.3
+    },
     "us.amazon.nova-2-lite-v1:0": {
       "cacheReadPerMTok": 0.0825,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.33,
       "outputPerMTok": 2.75
     },
     "us.amazon.nova-2-pro-preview-20251202-v1:0": {
       "cacheReadPerMTok": 0.34375,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 1.375,
       "outputPerMTok": 11.0
     },
     "us.amazon.nova-lite-v1:0": {
       "cacheReadPerMTok": 0.015,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.06,
       "outputPerMTok": 0.24
     },
     "us.amazon.nova-micro-v1:0": {
       "cacheReadPerMTok": 0.00875,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.035,
       "outputPerMTok": 0.14
     },
     "us.amazon.nova-pro-v1:0": {
       "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": null,
+      "cacheWrite5mPerMTok": 0.0,
       "inputPerMTok": 0.8,
       "outputPerMTok": 3.2
     },
@@ -31075,23 +32091,23 @@
       "outputPerMTok": 1.32
     },
     "us.openai.gpt-5.6-sol": {
-      "cacheReadPerMTok": 0.44,
+      "cacheReadPerMTok": 0.55,
       "cacheWrite1hPerMTok": null,
-      "cacheWrite5mPerMTok": 5.5,
-      "inputPerMTok": 4.4,
+      "cacheWrite5mPerMTok": 6.875,
+      "inputPerMTok": 5.5,
       "longContext": [
         {
           "rate": {
-            "cacheReadPerMTok": 0.88,
+            "cacheReadPerMTok": 1.1,
             "cacheWrite1hPerMTok": null,
-            "cacheWrite5mPerMTok": 11.0,
-            "inputPerMTok": 8.8,
-            "outputPerMTok": 33.0
+            "cacheWrite5mPerMTok": 13.75,
+            "inputPerMTok": 11.0,
+            "outputPerMTok": 49.5
           },
           "thresholdTokens": 272000
         }
       ],
-      "outputPerMTok": 22.0
+      "outputPerMTok": 33.0
     },
     "us.openai.gpt-5.6-terra": {
       "cacheReadPerMTok": 0.22,
@@ -31130,6 +32146,25 @@
         }
       ],
       "outputPerMTok": 55.0
+    },
+    "us.openai.gpt-6-cyber": {
+      "cacheReadPerMTok": 2.2,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 27.5,
+      "inputPerMTok": 22.0,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 4.4,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 55.0,
+            "inputPerMTok": 44.0,
+            "outputPerMTok": 165.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 110.0
     },
     "us.openai.gpt-6-luna": {
       "cacheReadPerMTok": 0.011,
@@ -31245,6 +32280,25 @@
       ],
       "outputPerMTok": 11.0
     },
+    "us.openai.gpt-6.3-astra": {
+      "cacheReadPerMTok": 0.44,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 11.0,
+      "inputPerMTok": 8.8,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.88,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 22.0,
+            "inputPerMTok": 17.6,
+            "outputPerMTok": 66.0
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 44.0
+    },
     "us.openai.gpt-daybreak-blue-5.6-sol": {
       "cacheReadPerMTok": 0.44,
       "cacheWrite1hPerMTok": null,
@@ -31263,6 +32317,44 @@
         }
       ],
       "outputPerMTok": 22.0
+    },
+    "us.openai.gpt-daybreak-blue-6-luna": {
+      "cacheReadPerMTok": 0.011,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0.1375,
+      "inputPerMTok": 0.11,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.022,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 0.275,
+            "inputPerMTok": 0.22,
+            "outputPerMTok": 0.825
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 0.55
+    },
+    "us.openai.gpt-daybreak-blue-6-sol": {
+      "cacheReadPerMTok": 0.22,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 2.75,
+      "inputPerMTok": 2.2,
+      "longContext": [
+        {
+          "rate": {
+            "cacheReadPerMTok": 0.44,
+            "cacheWrite1hPerMTok": null,
+            "cacheWrite5mPerMTok": 5.5,
+            "inputPerMTok": 4.4,
+            "outputPerMTok": 16.5
+          },
+          "thresholdTokens": 272000
+        }
+      ],
+      "outputPerMTok": 11.0
     },
     "us.writer.palmyra-x4-v1:0": {
       "cacheReadPerMTok": null,
@@ -31298,6 +32390,13 @@
       "cacheWrite5mPerMTok": 2.31,
       "inputPerMTok": 1.848,
       "outputPerMTok": 5.808
+    },
+    "us.zai.glm-5.4": {
+      "cacheReadPerMTok": 0.286,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 1.925,
+      "inputPerMTok": 1.54,
+      "outputPerMTok": 4.84
     },
     "v0/v0-1.0-md": {
       "cacheReadPerMTok": null,
@@ -32353,6 +33452,13 @@
       "inputPerMTok": 0.56,
       "outputPerMTok": 1.68
     },
+    "vertex_ai/deepseek-ai/deepseek-v4.1-flash-1017-maas": {
+      "cacheReadPerMTok": 0.006,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": null,
+      "inputPerMTok": 0.3,
+      "outputPerMTok": 1.2
+    },
     "vertex_ai/deepseek-ai/deepseek-v4.1-flash-maas": {
       "cacheReadPerMTok": 0.03,
       "cacheWrite1hPerMTok": null,
@@ -32361,14 +33467,14 @@
       "outputPerMTok": 1.2
     },
     "vertex_ai/gemini-2.0-flash": {
-      "cacheReadPerMTok": null,
+      "cacheReadPerMTok": 0.0375,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.6
     },
     "vertex_ai/gemini-2.0-flash-lite": {
-      "cacheReadPerMTok": null,
+      "cacheReadPerMTok": 0.01875,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.075,
@@ -32495,11 +33601,11 @@
       "outputPerMTok": 7.5
     },
     "vertex_ai/gemini-4-argon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "vertex_ai/gemini-4-argon-cyber-permissive": {
       "cacheReadPerMTok": 0.2,
@@ -32509,11 +33615,11 @@
       "outputPerMTok": 20.0
     },
     "vertex_ai/gemini-4-carbon": {
-      "cacheReadPerMTok": 0.1,
+      "cacheReadPerMTok": 0.2,
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
-      "inputPerMTok": 2.0,
-      "outputPerMTok": 10.0
+      "inputPerMTok": 4.0,
+      "outputPerMTok": 20.0
     },
     "vertex_ai/gemini-4-carbon-cyber-permissive": {
       "cacheReadPerMTok": 0.2,
@@ -33161,7 +34267,7 @@
       "cacheWrite1hPerMTok": null,
       "cacheWrite5mPerMTok": null,
       "inputPerMTok": 0.13,
-      "outputPerMTok": 0.65
+      "outputPerMTok": 0.59
     },
     "wandb/deepseek-ai/DeepSeek-V4.1-Flash-1017": {
       "cacheReadPerMTok": 0.006,
@@ -34389,6 +35495,13 @@
       "inputPerMTok": 0.15,
       "outputPerMTok": 0.5
     },
+    "zai/glm-5.4": {
+      "cacheReadPerMTok": 0.26,
+      "cacheWrite1hPerMTok": null,
+      "cacheWrite5mPerMTok": 0,
+      "inputPerMTok": 1.4,
+      "outputPerMTok": 4.4
+    },
     "zai/glm-5v-turbo": {
       "cacheReadPerMTok": 0.24,
       "cacheWrite1hPerMTok": null,
@@ -34489,6 +35602,6 @@
     }
   },
   "schemaVersion": 2,
-  "snapshotVersion": "5c31343b4a22",
+  "snapshotVersion": "e89856d9912c",
   "source": "litellm"
 }

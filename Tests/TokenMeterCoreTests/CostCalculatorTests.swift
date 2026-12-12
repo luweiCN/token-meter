@@ -249,6 +249,28 @@ final class CostCalculatorTests: XCTestCase {
         XCTAssertEqual(result.micros, 33_500_000)
     }
 
+    func testGPT63AstraPricesTheWholeRequestAcrossTheContextBoundary() {
+        func price(_ factor: Double) -> ModelPricing {
+            let long = RateCard(inputPerMTok: 16 * factor, outputPerMTok: 60 * factor,
+                                cacheReadPerMTok: 0.8 * factor, cacheWrite5mPerMTok: 20 * factor,
+                                cacheWrite1hPerMTok: 20 * factor)
+            return ModelPricing(inputPerMTok: 8 * factor, outputPerMTok: 40 * factor,
+                                cacheReadPerMTok: 0.4 * factor, cacheWrite5mPerMTok: 10 * factor,
+                                cacheWrite1hPerMTok: 10 * factor,
+                                longContext: [LongContextPricing(thresholdTokens: 272_000, rate: long)])
+        }
+        let calculator = CostCalculator(snapshot: PricingSnapshot(
+            snapshotVersion: "test", source: "litellm",
+            models: ["gpt-6.3-astra": price(1), "gpt-6.3-astra-fast": price(2)]
+        ))
+        for (model, multiplier) in [("gpt-6.3-astra", Int64(1)), ("openai-codex/gpt-6.3-astra-fast", 2)] {
+            let atLimit = event(model: model, input: 22_000, output: 100, cacheRead: 250_000)
+            let above = event(model: model, input: 22_001, output: 100, cacheRead: 250_000)
+            XCTAssertEqual(calculator.cost(for: atLimit).micros, 280_000 * multiplier, model)
+            XCTAssertEqual(calculator.cost(for: above).micros, 558_016 * multiplier, model)
+        }
+    }
+
     func testLongContextUsesCompleteInputAndSwitchesOnlyAboveThreshold() {
         let calculator = longContextCalculator()
 
