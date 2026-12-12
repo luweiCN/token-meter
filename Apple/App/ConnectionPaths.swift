@@ -143,12 +143,15 @@ final class MobilePaths {
         latestRead = latestRead.filter { allowed.contains($0.key) }
     }
 
-    func allowReselection() {
-        for id in Array(states.keys) { states[id]?.selectedAt = nil }
+    func allowReselection(for sources: [PairedSource]) {
+        for source in sources {
+            revisions[source.id, default: 0] += 1
+            states[source.id]?.selectedAt = nil
+        }
     }
 
     nonisolated static func networkChanges() -> AsyncStream<Bool> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { updates in
+        AsyncStream { updates in
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { path in
                 updates.yield(path.status == .satisfied)

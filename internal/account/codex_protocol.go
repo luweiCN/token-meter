@@ -25,6 +25,7 @@ var (
 	errCodexChanged      = errors.New("Codex 登录账户已变化，已停止本次自动使用")
 	errCodexIneligible   = errors.New("目标卡片已不在可使用的时间范围内")
 	errCodexQuotaChanged = errors.New("Codex 额度已变化")
+	errCodexNotSent      = errors.New("未发送重置卡请求")
 )
 
 type codexProgram struct {
@@ -78,16 +79,33 @@ func codexIdentity(home string) string {
 }
 
 type codexSession struct {
-	writer *json.Encoder
-	reader *bufio.Scanner
-	id     int
-	login  codexLoginInfo
-	ctx    context.Context
+	writer      io.Writer
+	reader      *bufio.Scanner
+	id          int
+	login       codexLoginInfo
+	ctx         context.Context
+	consumeSent bool
 }
 
 func (s *codexSession) request(method string, params, result any) error {
+	return s.send(method, params, result, nil)
+}
+
+func (s *codexSession) send(method string, params, result any, beforeConsume func() bool) error {
 	s.id++
-	if err := s.writer.Encode(map[string]any{"id": s.id, "method": method, "params": params}); err != nil {
+	payload, err := json.Marshal(map[string]any{"id": s.id, "method": method, "params": params})
+	if err != nil {
+		return errCodexRead
+	}
+	payload = append(payload, '\n')
+	if beforeConsume != nil && (!beforeConsume() || s.ctx.Err() != nil) {
+		return context.Canceled
+	}
+	n, err := s.writer.Write(payload)
+	if beforeConsume != nil {
+		s.consumeSent = n > 0
+	}
+	if err != nil || n != len(payload) {
 		return errCodexRead
 	}
 	for s.reader.Scan() {
@@ -104,7 +122,7 @@ func (s *codexSession) request(method string, params, result any) error {
 			if len(m.ID) > 0 && string(m.ID) != "null" {
 				// External auth refresh requests require an interactive client. The
 				// collector supplies no credentials to the app-server.
-				if err := s.writer.Encode(map[string]any{"id": m.ID, "error": map[string]any{"code": -32601, "message": "Unsupported client method"}}); err != nil {
+				if err := json.NewEncoder(s.writer).Encode(map[string]any{"id": m.ID, "error": map[string]any{"code": -32601, "message": "Unsupported client method"}}); err != nil {
 					return errCodexRead
 				}
 			}
@@ -155,12 +173,12 @@ func (p codexProgram) session(ctx context.Context, fn func(*codexSession) error)
 	}()
 	reader := bufio.NewScanner(out)
 	reader.Buffer(make([]byte, 32<<10), 8<<20)
-	s := codexSession{writer: json.NewEncoder(stdin), reader: reader, login: login, ctx: scoped}
+	s := codexSession{writer: stdin, reader: reader, login: login, ctx: scoped}
 	info := map[string]string{"name": "token_meter", "title": "TokenMeter", "version": ClientVersion}
 	if err = s.request("initialize", map[string]any{"clientInfo": info, "capabilities": map[string]bool{"experimentalApi": true}}, nil); err != nil {
 		return err
 	}
-	if err = s.writer.Encode(map[string]any{"method": "initialized", "params": struct{}{}}); err != nil {
+	if err = json.NewEncoder(s.writer).Encode(map[string]any{"method": "initialized", "params": struct{}{}}); err != nil {
 		return errCodexRead
 	}
 	return fn(&s)
@@ -225,37 +243,48 @@ func (p codexProgram) verifyCreditSelection(ctx context.Context) error {
 	return nil
 }
 
-func (p codexProgram) consume(ctx context.Context, identity, credit, key string, enabled func() bool) (string, error) {
-	if identity == "" || credit == "" || key == "" {
+// A key alone is not permission to start a second session. Only the session
+// that completed the bound selection can write the consume request.
+func (p codexProgram) consume(ctx context.Context, identity, credit, key string, enabled func() bool, selected ...*codexSession) (string, error) {
+	if len(selected) != 1 || identity == "" || selected[0].login.hash != identity || credit == "" || key == "" {
 		return "", errCodexIneligible
 	}
-	target := resetTarget{account: identity, credit: accountHash([]byte(credit)), mode: automaticReset}
-	return p.consumeSelected(ctx, target, func(_ codexState, check func() error) (string, error) {
-		if !enabled() {
-			return "", context.Canceled
-		}
-		if err := check(); err != nil {
-			return "", err
-		}
-		return key, nil
+	var reply struct{ Outcome string }
+	err := selected[0].send("account/rateLimitResetCredit/consume", map[string]string{"creditId": credit, "idempotencyKey": key}, &reply, func() bool {
+		return ctx.Err() == nil && enabled()
 	})
+	if err != nil {
+		return "", err
+	}
+	return reply.Outcome, nil
 }
 
 type resetTarget struct {
 	account, credit, quota string
 	expires                float64
 	mode                   resetMode
+	policy                 CodexAutoPolicy
+}
+
+func (t resetTarget) accepts(c codexCredit, now time.Time) bool {
+	if c.ExpiresAt != t.expires || accountHash([]byte(c.ID)) != t.credit || !c.eligible(now) {
+		return false
+	}
+	return t.mode == manualReset || (t.mode == automaticReset && t.policy.Enabled && t.policy.valid() &&
+		t.policy.Account == t.account && t.expires-float64(now.UnixNano())/1e9 <= float64(t.policy.LeadMinutes*60))
 }
 
 type resetAuthorization func(codexState, func() error) (string, error)
 
-// Both modes commit the claim only after this session's final read.
-// The supplied check must run after acquiring any database locks.
-func (p codexProgram) consumeSelected(ctx context.Context, target resetTarget, authorize resetAuthorization) (string, error) {
+// A replacement is returned only before authorization, for a new automatic
+// preflight. A manual confirmation can only authorize the original credit.
+func (p codexProgram) consumeSelected(ctx context.Context, target resetTarget, authorize resetAuthorization, beforeSend func(context.Context) error) (string, *codexCredit, error) {
 	if err := p.verifyCreditSelection(ctx); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var outcome string
+	var replacement *codexCredit
+	var sent bool
 	err := p.session(ctx, func(s *codexSession) error {
 		state, err := p.readInSession(s)
 		if err != nil {
@@ -274,37 +303,50 @@ func (p codexProgram) consumeSelected(ctx context.Context, target resetTarget, a
 				return resetRejection("missingReading")
 			}
 		}
-		for _, c := range state.limits.ResetCredits.available(time.Now(), target.mode) {
-			if accountHash([]byte(c.ID)) != target.credit || (target.mode == manualReset && c.ExpiresAt != target.expires) {
+		now := time.Now()
+		for _, c := range state.limits.ResetCredits.available(now) {
+			if !target.accepts(c, now) {
+				if target.mode == automaticReset {
+					replacement = &c
+					return errCodexIneligible
+				}
 				continue
 			}
-			key, err := authorize(state, func() error {
+			check := func() error {
 				if codexIdentity(p.home) != target.account {
 					return errCodexChanged
 				}
-				if !c.eligible(time.Now(), target.mode) || time.Since(state.fetched).Abs() > time.Minute {
+				if !target.accepts(c, time.Now()) || time.Since(state.fetched).Abs() > time.Minute {
 					return errCodexIneligible
 				}
 				if target.mode == manualReset && state.resetQuota() != target.quota {
 					return errCodexQuotaChanged
 				}
 				return s.ctx.Err()
-			})
+			}
+			key, err := authorize(state, check)
 			if err != nil {
 				return err
 			}
-			if key == "" {
-				return errCodexIneligible
+			var denied error
+			outcome, err = p.consume(s.ctx, target.account, c.ID, key, func() bool {
+				denied = beforeSend(s.ctx)
+				if denied == nil {
+					denied = check()
+				}
+				return denied == nil
+			}, s)
+			sent = s.consumeSent
+			if denied != nil {
+				return denied
 			}
-			var reply struct{ Outcome string }
-			if err := s.request("account/rateLimitResetCredit/consume", map[string]string{"creditId": c.ID, "idempotencyKey": key}, &reply); err != nil {
-				return err
-			}
-			outcome = reply.Outcome
-			return nil
+			return err
 		}
 		return errCodexIneligible
 	})
+	if !sent {
+		return "", replacement, errors.Join(err, errCodexNotSent)
+	}
 	switch outcome {
 	case "reset", "alreadyRedeemed", "nothingToReset", "noCredit":
 	default:
@@ -312,5 +354,5 @@ func (p codexProgram) consumeSelected(ctx context.Context, target resetTarget, a
 			err = errCodexRead
 		}
 	}
-	return outcome, err
+	return outcome, nil, err
 }

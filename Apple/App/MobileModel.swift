@@ -30,6 +30,13 @@ final class MobileModel {
     let client = DeviceClient()
     let paths = MobilePaths()
     let codexResets = CodexResets()
+    let codexAuto = CodexAutoSettings()
+
+    var autoSource: PairedSource? {
+        guard !isRemoving, pendingSourceID == nil || pendingSourceID == snapshot?.sourceID else { return nil }
+        if let id = snapshot?.sourceID { return sources.first { $0.id == id } }
+        return sources.count == 1 ? sources.first : nil
+    }
 
     private let cache = SnapshotStore.application
     private let insightFile = URL.applicationSupportDirectory.appending(path: "usage-insights.json")
@@ -64,6 +71,8 @@ final class MobileModel {
         guard !isRemoving, preferred != nil || !isRefreshing else { return }
         if let preferred, preferred != snapshot?.sourceID {
             codexResets.invalidate(in: self, reason: .sourceChanged)
+            codexAuto.invalidate()
+            codexAuto.entry = nil
         }
         generation += 1
         let revision = generation
@@ -77,7 +86,7 @@ final class MobileModel {
                 pendingSourceID = nil
                 if received {
                     codexResets.refresh(in: self, official: refreshResetCards)
-                } else {
+                } else if !Task.isCancelled {
                     codexResets.invalidate(in: self, reason: .disconnected)
                 }
             }
@@ -99,6 +108,10 @@ final class MobileModel {
             paths.retain(allowed)
             if let savedInsights, !allowed.contains(savedInsights.sourceID) { try clearInsights() }
             if let snapshot, !allowed.contains(snapshot.sourceID) {
+                codexResets.invalidate(in: self, reason: .sourceChanged)
+                codexAuto.invalidate()
+                codexAuto.remove(source: snapshot.sourceID)
+                codexAuto.entry = nil
                 try WidgetConnections.shared?.remove(snapshot.sourceID)
                 self.snapshot = nil
                 try clearSnapshot()
@@ -181,6 +194,8 @@ final class MobileModel {
     func remove(_ source: PairedSource) async {
         guard !isRemoving else { return }
         codexResets.invalidate(in: self, reason: .sourceChanged)
+        codexAuto.invalidate()
+        codexAuto.entry = nil
         isRemoving = true
         generation += 1
         isRefreshing = false
@@ -198,6 +213,7 @@ final class MobileModel {
             }
             try await client.remove(source.id)
             codexResets.removeReadings(for: source.id)
+            codexAuto.remove(source: source.id)
             sources.removeAll { $0.id == source.id }
             paths.retain(Set(sources.map(\.id)))
             lastReads[source.id] = nil

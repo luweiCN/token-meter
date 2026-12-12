@@ -15,6 +15,7 @@ type CodexResetService struct {
 	Node                    *sql.DB
 	Permission              func(context.Context) string
 	Publish                 func() error
+	AutoPolicy              func(context.Context) (CodexAutoPolicy, error)
 }
 
 type CodexResetQuery struct {
@@ -144,7 +145,10 @@ func (s codexState) resetEvidence() resetEvidence {
 }
 
 func (s codexState) resetQuota() string {
-	evidence := s.resetEvidence()
+	return s.resetEvidence().fingerprint()
+}
+
+func (evidence resetEvidence) fingerprint() string {
 	if evidence.Journal == "" {
 		return ""
 	}
@@ -162,7 +166,7 @@ func (op resetOperation) readingsUpdated(state codexState) bool {
 		if card.Status == "available" && accountHash([]byte(card.ID)) == op.credit {
 			return false
 		}
-		if !card.eligible(state.fetched, manualReset) {
+		if !card.eligible(state.fetched) {
 			continue
 		}
 		seen[card.ID] = true
@@ -475,6 +479,26 @@ func (r CodexResetService) fresh(ctx context.Context, db *sql.DB, expected strin
 	return state, &snapshot, nil
 }
 
+// RefreshPending runs after the minute check, including while automatic use
+// is off. It can only refresh a confirmed receipt for this source and login.
+func (r CodexResetService) RefreshPending(ctx context.Context) error {
+	_, _, login, status := r.access(ctx, "")
+	if status != "" {
+		return nil
+	}
+	db, err := r.ledger(ctx, false)
+	if err != nil || db == nil {
+		return err
+	}
+	defer r.closeLedger(db)
+	op, err := r.currentReset(ctx, db, login)
+	if err != nil || op.state != "succeeded" || !op.refreshPending {
+		return err
+	}
+	_, _, err = r.fresh(ctx, db, login.hash, true, &op)
+	return err
+}
+
 func (r CodexResetService) Query(ctx context.Context, q CodexResetQuery) CodexResetResponse {
 	if q.Action == "status" {
 		return r.status(ctx, q)
@@ -530,8 +554,8 @@ func (r CodexResetService) Query(ctx context.Context, q CodexResetQuery) CodexRe
 	if !prepare || status != "ready" {
 		return result.withStatus(status)
 	}
-	cards := state.limits.ResetCredits.available(state.fetched, manualReset)
-	if len(cards) == 0 || !cards[0].eligible(time.Now(), manualReset) {
+	cards := state.limits.ResetCredits.available(state.fetched)
+	if len(cards) == 0 || !cards[0].eligible(time.Now()) {
 		return result.withStatus("noCredit")
 	}
 	target := resetTarget{account: login.hash, credit: accountHash([]byte(cards[0].ID)), expires: cards[0].ExpiresAt,
@@ -566,14 +590,14 @@ func (r CodexResetService) Submit(ctx context.Context, request CodexResetSubmiss
 	unknown.OperationID, unknown.ExpiresAt = op.id, ccEpoch(op.expires)
 	claim, outcome, err := r.redeem(ctx, db, op)
 	status := redemptionState(outcome)
-	if claim == nil {
+	if claim == nil || claim.unsent {
 		status = resetFailure(err)
 	} else if status == "pending" {
 		return unknown
 	}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if op.finish(save, db, claim, outcome, status) != nil {
+	if op.finish(save, db, claim, status) != nil {
 		return r.status(save, CodexResetQuery{Account: op.account, OperationID: op.id})
 	}
 	if status != "succeeded" {
@@ -593,7 +617,16 @@ func (r CodexResetService) redeem(ctx context.Context, db *sql.DB, op resetOpera
 		return nil, "", err
 	}
 	var claim *codexResetClaim
-	outcome, err := p.consumeSelected(ctx, op.resetTarget, func(latest codexState, check func() error) (string, error) {
+	permission := func(ctx context.Context) error {
+		if _, _, _, status := r.access(ctx, op.account); status != "" {
+			return resetRejection(status)
+		}
+		if time.Now().Unix() >= op.validUntil {
+			return resetRejection("expired")
+		}
+		return ctx.Err()
+	}
+	outcome, _, err := p.consumeSelected(ctx, op.resetTarget, func(latest codexState, check func() error) (string, error) {
 		// A reduction before this send cannot prove that the later reading
 		// reflects this redemption. Require a new confirmation instead.
 		if *latest.limits.ResetCredits.AvailableCount != op.availableCount {
@@ -606,17 +639,18 @@ func (r CodexResetService) redeem(ctx context.Context, db *sql.DB, op resetOpera
 		if op.quota == "" {
 			return "", resetRejection("missingReading")
 		}
-		claim, err = op.claim(ctx, db, login.legacyHash, func() error {
-			if _, _, _, status := r.access(ctx, op.account); status != "" {
-				return resetRejection(status)
-			}
-			return check()
-		})
+		if err = permission(ctx); err != nil {
+			return "", err
+		}
+		claim, err = op.claim(ctx, db, login.legacyHash, check)
 		if err != nil {
 			return "", err
 		}
 		return claim.key, nil
-	})
+	}, permission)
+	if claim != nil {
+		claim.unsent = errors.Is(err, errCodexNotSent)
+	}
 	return claim, outcome, err
 }
 
@@ -639,7 +673,7 @@ func (r CodexResetService) status(ctx context.Context, q CodexResetQuery) CodexR
 
 func (r CodexResetService) operationResponse(v CodexResetResponse, op resetOperation) CodexResetResponse {
 	v.Account, v.Status, v.RefreshPending = op.account, op.state, op.refreshPending
-	if op.id != "" && op.requester == r.Requester {
+	if op.mode == manualReset && op.id != "" && op.requester == r.Requester {
 		v.OperationID, v.ExpiresAt = op.id, ccEpoch(op.expires)
 	}
 	if op.state == "checking" || op.state == "prepared" {

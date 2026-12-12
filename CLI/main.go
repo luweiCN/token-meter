@@ -30,6 +30,13 @@ token-meter [--state DIR] [--home DIR] COMMAND
   identity                        Print this device's public pairing ID
   config NAME VALUE               name, listen, openclaw, hermes, auto-update
   account PROVIDER ALIAS          Group readings from the same billing account
+  codex-auto status|on|off        Read or change shared Codex automatic resets
+  codex-auto lead 5|10|15|30|60   Set minutes before reset credit expiry
+  codex-auto identity --json      Local provisioning IDs for the current login
+  codex-auto bind|export          Local executor only, JSON via stdin or stdout
+  codex-auto import EXECUTOR_ID   Install a signed binding via stdin
+  codex-auto revoke ID            Remove a member and turn off automatic resets
+  codex-auto leave                Disable shared settings on this non-executor only
   peer add ID HOST:PORT           Trust this peer; repeat on the other device
   peer viewer ID                  Allow usage queries and Codex reset card use
   peer list | peer remove ID
@@ -124,6 +131,12 @@ func (s *Store) command(ctx context.Context, args []string) error {
 		return s.usage(ctx, args[1:])
 	case "windows", "_quota-report":
 		return s.windowsCommand(args[1:], args[0] == "_quota-report")
+	case "codex-auto":
+		return s.codexAutoCommand(ctx, args[1:])
+	case "_codex-auto":
+		if len(args) == 1 {
+			return printJSON(s.codexAutoRequest(ctx, "", os.Stdin))
+		}
 	case "_codex-reset-query", "_codex-reset-submit":
 		if len(args) == 1 {
 			return printJSON(s.resetRequest(ctx, "", args[0] == "_codex-reset-submit", os.Stdin))

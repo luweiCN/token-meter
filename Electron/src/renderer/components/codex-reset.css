@@ -8,8 +8,6 @@
 .qp-reset .qp-card-head h3 { flex: none; line-height: 19.5px; }
 .reset-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-secondary); }
 .reset-full-account, .reset-fields dd, .reset-consequence { overflow-wrap: anywhere; }
-.qp-reset > .detail-row { border-top: 1px solid var(--border); }
-.qp-reset > .detail-row > div { overflow-wrap: anywhere; }
 .qp-reset [data-slot="switch"] { width: 32px; height: 18.4px; }
 .qp-reset [data-slot="switch-thumb"] { width: 16px; height: 16px; }
 
@@ -82,7 +80,7 @@
 
 .reset-details { display: grid; gap: 4px; color: var(--fg-secondary); }
 .reset-item { display: flex; align-items: center; flex-wrap: wrap; column-gap: 8px; }
-.reset-item > :first-child { font-size: 11px; color: var(--fg-muted); }
+.reset-item > :first-child { font-family: var(--mono); font-size: 11px; color: var(--fg-muted); }
 .reset-item > :nth-child(2) { color: var(--fg); overflow-wrap: anywhere; }
 .reset-item > :last-child { margin-left: auto; font-weight: 500; }
 .reset-date-long { display: none; }
@@ -91,8 +89,9 @@
   .reset-row { row-gap: 8px; }
   .reset-summary { display: contents; }
   .reset-note { grid-column: 1 / -1; grid-row: 2; }
-  .reset-row .reset-action { grid-column: 2; grid-row: 1; }
+  .reset-row .reset-action { grid-column: 2; grid-row: 1; min-width: 104px; }
   .reset-expiry-label { display: block; }
+  .reset-note .reset-times { flex-direction: column; }
   .reset-date-short { display: none; }
   .reset-date-long { display: inline; }
   .reset-row:has(.reset-count[data-tone]) { display: flex; flex-wrap: wrap; gap: 8px 12px; }
@@ -142,4 +141,109 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .qp-reset *, .reset-dialog * { animation: none !important; transition: none !important; }
+}
+
+.qp-detail > .qp-reset + .qp-card { margin-top: 0; }
+.auto-section, .auto-unavailable, .auto-loading { border-top: 1px solid var(--border); padding-top: 8px; }
+.auto-loading .reset-skeleton { height: 56px; }
+.auto-unavailable { display: grid; gap: 10px; }
+.auto-settings, .auto-unavailable { overflow-wrap: anywhere; }
+.auto-settings { scroll-margin-block: 4px; }
+.auto-controls, .auto-title, .auto-lead, .auto-identity, .auto-identity > div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.auto-controls { gap: 6px 12px; margin-bottom: 6px; }
+.auto-title { flex: 1; gap: 2px 8px; flex-wrap: wrap; }
+.auto-title > :last-child { color: var(--fg-secondary); font-size: 11px; line-height: 16.5px; }
+.auto-lead { gap: 8px; justify-content: space-between; }
+.auto-controls [aria-disabled="true"] { opacity: .5; pointer-events: none; }
+.auto-controls [data-slot="switch"] { border-radius: 10px; box-shadow: none; transition-duration: 150ms; }
+.auto-controls [data-slot="switch"][data-state="unchecked"] { background: var(--border-strong); }
+.auto-controls [data-slot="switch-thumb"][data-state="unchecked"] { background: var(--fg); }
+:root[data-theme="light"] .auto-controls [data-slot="switch-thumb"][data-state="unchecked"] { background: var(--bg); }
+.auto-controls [data-slot="switch-thumb"][data-state="checked"] { background: var(--on-accent); }
+.auto-controls .auto-choice {
+  flex: none;
+  width: 128px;
+  height: 32px;
+  padding: 0 10px;
+  gap: 7px;
+  font: 500 12px/18px var(--font);
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: none;
+  transition-duration: 150ms;
+}
+.auto-choice svg { color: var(--fg-muted); width: 12px; height: 12px; opacity: 1; }
+.auto-controls .auto-choice[data-state="open"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 .5px var(--accent);
+}
+.auto-menu.tm-select-menu {
+  width: 128px;
+  max-height: min(168px, var(--radix-select-content-available-height));
+  min-width: 0;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--reset-shadow);
+  animation-duration: 150ms;
+}
+.auto-menu.auto-positioned { translate: none; animation: none; }
+.auto-menu [data-radix-select-viewport] { padding: 4px; height: auto; min-height: 0; }
+.auto-menu [data-slot="select-item"] {
+  padding: 0 8px;
+  height: 32px;
+  border-radius: 6px;
+  font: 500 12px/18px var(--font);
+  white-space: nowrap;
+}
+.auto-menu [data-slot="select-item"]:hover,
+.auto-menu [data-slot="select-item"]:focus { background: var(--surface-hover); outline: none; }
+.auto-menu [data-slot="select-item-indicator"] { width: 16px; height: 16px; right: 8px; }
+.auto-menu [data-slot="select-item-indicator"] svg { color: var(--fg); width: 16px; height: 16px; }
+.auto-identity { flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; }
+.auto-identity > div { gap: 0 7px; flex-wrap: wrap; }
+.auto-identity > div > :first-child, .auto-status, .auto-unavailable [role="status"] { color: var(--fg-secondary); }
+.auto-identity > :last-child { margin-left: auto; }
+.auto-identity > :last-child > :last-child, .auto-identity strong { font-weight: 500; }
+.auto-identity strong, .auto-warning { color: var(--warn); }
+.auto-status > div { padding-top: 4px; }
+.auto-settings[data-compact="true"] .auto-controls { flex-wrap: wrap; }
+.auto-settings[data-compact="true"] :is(.auto-lead, .auto-identity > div) { flex-basis: 100%; }
+.auto-settings[data-compact="true"] .auto-identity > div > :nth-child(2) { margin-left: auto; }
+@container reset (width < 350px) {
+  .auto-title:lang(en) > :last-child { flex-basis: 100%; }
+}
+@container reset (width < 210px) {
+  .auto-lead { flex-wrap: wrap; }
+}
+
+.detail-dialog-wide:has(.qp-layout) { inset: 0; height: fit-content; margin: auto; transform: none; }
+@media (max-height: 320px) {
+  .detail-dialog-wide:has(.auto-warning) {
+    max-height: calc(100vh - 8px);
+    overflow-y: auto;
+  }
+  .detail-dialog-wide:has(.auto-warning) > .detail-content {
+    flex: none;
+    overflow: visible;
+  }
+}
+.toast[data-surface="reset"]:has(button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 16px;
+  pointer-events: auto;
+}
+.toast[data-surface="reset"] button {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: inherit;
+  transition-duration: 180ms;
 }

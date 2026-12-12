@@ -24,6 +24,11 @@ struct CodexResetReply: Decodable, Sendable {
     }
 
     struct Snapshot: Decodable, Sendable {
+        struct Group: Decodable, Sendable {
+            struct Item: Decodable, Sendable { let resetAt: String? }
+            let id: String
+            let items: [Item]?
+        }
         struct Credits: Decodable, Sendable {
             struct Card: Decodable, Sendable { let expiresAt: String? }
             let availableCount: Int
@@ -31,6 +36,7 @@ struct CodexResetReply: Decodable, Sendable {
         }
         let providerId: String
         let fetchedAt: String
+        let groups: [Group]?
         let resetCredits: Credits?
     }
 
@@ -46,6 +52,12 @@ struct CodexResetReply: Decodable, Sendable {
 }
 
 extension DeviceClient {
+    func codexAuto(_ request: CodexAutoRequest, source: String, paths: PathPlan) async throws -> CodexAutoReply {
+        let input = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        let plan = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        return try await result(start: { seed in TMStartCodexAuto(directory, seed, source, input, plan) })
+    }
+
     func queryCodexReset(_ query: CodexResetQuery, source: String, paths: PathPlan) async throws -> CodexResetReply {
         let input = String(decoding: try JSONEncoder().encode(query), as: UTF8.self)
         let plan = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)

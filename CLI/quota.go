@@ -187,19 +187,22 @@ func (s *Store) publishQuotas() error {
 }
 
 func (s *Store) checkResetCards(ctx context.Context) error {
-	result, err := s.resetService("").CheckAutomatic(ctx)
+	policy, err := s.codexAutoPolicy(ctx)
+	if err != nil {
+		policy = account.CodexAutoPolicy{}
+	}
+	service := s.resetService("")
+	service.AutoPolicy = s.codexAutoPolicy
+	result, checkErr := service.CheckAutomatic(ctx, policy)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	err = errors.Join(err, checkErr)
+	if policy.Account != "" && policy.Version != "" {
+		err = errors.Join(err, s.recordAutoCheck(ctx, policy, result))
+	}
 	path := filepath.Join(s.dir, "codex-reset-status.json")
-	var old account.CodexResetResult
-	if readErr := loadOptional(path, &old); readErr != nil || old.Status != result.Status || old.Message != result.Message {
-		err = errors.Join(err, atomicJSON(path, result))
-	}
-	if result.Consumed {
-		err = errors.Join(err, s.refreshAccounts(ctx, "codex", true))
-	}
-	return err
+	return errors.Join(err, atomicJSON(path, result), service.RefreshPending(ctx))
 }
 
 type limitedBuffer struct {

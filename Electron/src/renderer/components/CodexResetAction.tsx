@@ -2,14 +2,14 @@ import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { resetPending, resetUnsupported } from '../../shared/codexReset.js';
-import { useCodexReset } from '../hooks/useCodexReset.js';
+import type { useCodexReset } from '../hooks/useCodexReset.js';
 import { useI18n, type Locale } from '../i18n/index.js';
 import { DetailDialog } from './DetailDialog.js';
 import { Button } from './ui/button.js';
 import { ControlTooltip } from './ui/tooltip.js';
 import './codex-reset.css';
 
-function dateLabel(value: number, now: number, locale: Locale, style: 'short' | 'long' | 'confirmation') {
+export function resetDateLabel(value: number, now: number, locale: Locale, style: 'short' | 'long' | 'confirmation') {
   const date = new Date(value);
   const year = date.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric';
   if (locale === 'en') {
@@ -30,13 +30,13 @@ function TimeParts({ children, remaining }: { children: ReactNode; remaining: st
   </span>;
 }
 
-export function CodexResetAction({ providerEnabled, busy, onReadingsChanged }: {
+export function CodexResetAction({ providerEnabled, busy, reset }: {
   providerEnabled: boolean;
   busy: boolean;
-  onReadingsChanged?: () => Promise<void>;
+  reset: ReturnType<typeof useCodexReset>;
 }) {
   const { locale, t } = useI18n();
-  const { view, selection, phase, online, start, cancel, confirm } = useCodexReset(providerEnabled, busy, onReadingsChanged);
+  const { view, selection, phase, online, start, cancel, confirm } = reset;
   const [now, setNow] = useState(Date.now);
   const [expanded, setExpanded] = useState(false);
   const action = useRef<HTMLButtonElement>(null);
@@ -57,7 +57,7 @@ export function CodexResetAction({ providerEnabled, busy, onReadingsChanged }: {
   const retry = !!view && !pending && !unsupported && !offline && !canUse
     && status !== 'empty' && status !== 'missingDetails' && status !== 'disabled' && status !== 'paused';
   const disabled = !providerEnabled || busy || offline || !!phase || (!pending && !retry && !canUse);
-  const label = accountLabel ? t('localDevice') + ' · ' + accountLabel : t('localDevice');
+  const label = accountLabel ? t('autoManualAccount', { account: accountLabel }) : t('localDevice');
 
   useEffect(() => { setExpanded(false); }, [scope?.source, scope?.account]);
   useEffect(() => {
@@ -66,7 +66,7 @@ export function CodexResetAction({ providerEnabled, busy, onReadingsChanged }: {
     return () => window.clearTimeout(timer);
   }, [now, earliest]);
 
-  const date = (at: number, style: 'short' | 'long' | 'confirmation' = 'short') => dateLabel(at, now, locale, style);
+  const date = (at: number, style: 'short' | 'long' | 'confirmation' = 'short') => resetDateLabel(at, now, locale, style);
   function remaining(at: number, summary = true) {
     const minutes = Math.floor((at - now) / 60_000);
     if (minutes < 1) return t('resetLessMinute');

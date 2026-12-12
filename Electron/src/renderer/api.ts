@@ -4,6 +4,7 @@ import type { SessionAction } from '../shared/liveSession.js';
 export type { AppLanguage } from '../shared/appLanguage.js';
 import type { PairingAPI } from '../shared/pairing.js';
 import type { CodexResetAPI } from '../shared/codexReset.js';
+import type { CodexAutoAPI, LegacyResetSnapshot } from '../shared/codexAuto.js';
 import type { DayModelRow, DayProjectRow, OverviewPayload, SubagentRow } from '../main/overviewRepository.js';
 import type { ProviderConfigOverride } from '../main/settingsRepository.js';
 export type { ProviderConfigOverride } from '../main/settingsRepository.js';
@@ -61,7 +62,7 @@ export interface MenubarAppearance {
   pinnedBalanceProviderId?: string;
 }
 
-export interface SettingsSnapshot {
+export interface SettingsSnapshot extends LegacyResetSnapshot {
   version: number;
   menuBarPrimaryProviderId?: string;
   autoRefreshSeconds: number;
@@ -69,8 +70,6 @@ export interface SettingsSnapshot {
   providerOverrides: ProviderConfigOverride[];
   /// 额度用量告警阈值（usedPercent 达到即通知）。0 = 关闭，有效值 50~100。
   quotaUsedThresholdPercent: number;
-  codexResetAutoRedeemEnabled: boolean;
-  codexResetAutoRedeemStatus?: string;
   menubarAppearance: MenubarAppearance;
   /// 金额显示币种（美元存储，人民币只在显示层换算）。
   appLanguage: AppLanguage;
@@ -87,7 +86,6 @@ export interface SettingsPatch {
   providerDisplayNames?: Record<string, string>;
   /// 0 = 关闭告警，50~100 = 用量达该百分比时通知。
   quotaUsedThresholdPercent?: number;
-  codexResetAutoRedeemEnabled?: boolean;
   /// providerId → 启停(设置页额度供应商行开关;主进程 settingsRepository 同名字段)。
   providerEnabled?: Record<string, boolean>;
   menubarStyle?: MenubarStyleId;
@@ -615,6 +613,7 @@ declare global {
       devices: { query(host: string, from: string, to?: string): Promise<DeviceReport> };
       pairing: PairingAPI;
       codexReset: CodexResetAPI;
+      codexAuto: CodexAutoAPI;
       settings: {
         takeOpenRequest(): Promise<boolean>;
         onChanged?(callback: () => void): () => void;

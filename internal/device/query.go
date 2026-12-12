@@ -53,6 +53,7 @@ func PeerClient(key ed25519.PrivateKey, p Route, timeout time.Duration) (*http.C
 			return DialPeer(ctx, key, p, config)
 		},
 		MaxResponseHeaderBytes: 16 << 10,
+		ExpectContinueTimeout:  timeout,
 		IdleConnTimeout:        25 * time.Second,
 	}
 	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -125,22 +126,30 @@ func FetchQuotaPlan(ctx context.Context, client *http.Client, route Route, body 
 }
 
 func fetchJSON(c *http.Client, req *http.Request, limit int64, v any) error {
+	data, err := fetchBody(c, req, limit)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func fetchBody(c *http.Client, req *http.Request, limit int64) ([]byte, error) {
 	res, e := c.Do(req)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return HTTPStatusError(res.StatusCode)
+		return nil, HTTPStatusError(res.StatusCode)
 	}
 	data, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if e != nil {
-		return e
+		return nil, e
 	}
 	if int64(len(data)) > limit {
-		return errors.New("response exceeds size limit")
+		return nil, errors.New("response exceeds size limit")
 	}
-	return json.Unmarshal(data, v)
+	return data, nil
 }
 
 func ValidRange(from, to string) bool {

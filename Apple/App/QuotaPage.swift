@@ -340,12 +340,14 @@ private struct QuotaAccountCard: View {
             }
             if quota.provider == "codex" {
                 let key = CodexResetKey(source: sourceID, account: quota.account)
-                MeterDivider()
-                CodexResetCard(model: model, key: key, accountName: accountTitle(quota, label: label), now: date)
-                    .id(key)
+                VStack(spacing: 4) {
+                    MeterDivider()
+                    CodexResetCard(model: model, key: key, accountName: accountTitle(quota, label: label), now: date)
+                        .id(key)
+                }.padding(.horizontal, 1)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 13)
+        .padding(.horizontal, 13).padding(.top, 11).padding(.bottom, quota.provider == "codex" ? 0 : 11)
         .modifier(MeterCard(padding: 0))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("quota-account-" + quota.id)

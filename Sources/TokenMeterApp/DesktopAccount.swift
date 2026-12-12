@@ -13,12 +13,6 @@ struct DesktopAccountFeed {
     var snapshotURL: URL { TokenMeterPaths.accountSnapshotsURL(homeDirectory: home) }
     var resetReceiptsURL: URL { directory.appendingPathComponent("menubar-reset", isDirectory: true) }
 
-    func resetStatusMessage() -> String {
-        struct Status: Decodable { let message: String }
-        let file = directory.appendingPathComponent("node/codex-reset-status.json")
-        return (try? JSONDecoder().decode(Status.self, from: Data(contentsOf: file)))?.message ?? "自动使用暂不可用"
-    }
-
     func queryReset(_ query: CodexResetQuery) async -> CodexResetReply {
         do {
             let input = try Self.resetInput(query)

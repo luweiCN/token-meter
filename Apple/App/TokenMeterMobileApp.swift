@@ -122,12 +122,12 @@ struct MobileHome: View {
     @State private var trendMetric: UsageMetric = .tokens
     @State private var calendarDay: String?
     @State private var deviceMetric: UsageMetric = .tokens
+    @State private var needsNetworkRefresh = false
 
     private var rankingPeriod: Binding<DeviceUsagePeriod> { periodPreference($savedRankingPeriod) }
     private var devicePeriod: Binding<DeviceUsagePeriod> { periodPreference($savedDevicePeriod) }
     private var viewingQuotas: Bool {
-        phase == .active && tab == .quotas && quotaSection == .readings && path.isEmpty &&
-            !showsQuotaOrder && quotaWindow == nil
+        tab == .quotas && quotaSection == .readings && path.isEmpty && !showsQuotaOrder && quotaWindow == nil
     }
 
     private func periodPreference(_ value: Binding<Data>) -> Binding<DeviceUsagePeriod> {
@@ -142,6 +142,8 @@ struct MobileHome: View {
                 .onOpenURL { open($0, layout: layout) }
         }
         .modifier(CodexResetOverlay(model: model))
+        .modifier(CodexAutoPresentation(model: model, visible: phase == .active && path.isEmpty &&
+            (tab == .settings || (tab == .quotas && quotaSection == .readings))))
         .onChange(of: viewingQuotas, initial: true) { _, visible in
             model.codexResets.setVisible(visible, in: model)
         }
@@ -151,15 +153,30 @@ struct MobileHome: View {
         }
         .task(id: phase) {
             guard phase == .active else { return }
-            let updates = MobilePaths.networkChanges()
             await model.refresh()
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
             var isFirst = true
-            for await available in updates {
+            for await available in MobilePaths.networkChanges() {
                 guard !Task.isCancelled else { return }
+                let changed = model.codexAuto.networkAvailable != available
                 model.codexResets.networkChanged(available: available, in: model)
+                if changed {
+                    model.codexAuto.invalidate(network: available)
+                }
                 defer { isFirst = false }
-                guard available, !isFirst else { continue }
-                model.paths.allowReselection()
+                guard available else { needsNetworkRefresh = false; continue }
+                guard !isFirst || changed else { continue }
+                model.paths.allowReselection(for: model.sources)
+                needsNetworkRefresh = true
+            }
+        }
+        .onChange(of: needsNetworkRefresh && phase == .active && !model.isRefreshing && !model.isRemoving) { _, ready in
+            guard ready else { return }
+            Task {
+                guard needsNetworkRefresh, phase == .active, !model.isRefreshing, !model.isRemoving else { return }
+                needsNetworkRefresh = false
                 if !model.sources.isEmpty { await model.refresh() }
             }
         }

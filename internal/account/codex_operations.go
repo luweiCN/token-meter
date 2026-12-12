@@ -25,11 +25,15 @@ const resetOperations = `CREATE TABLE IF NOT EXISTS codex_reset_operations (
 	expires_at REAL NOT NULL, valid_until INTEGER NOT NULL, confirmation_hash TEXT NOT NULL,
 	state TEXT NOT NULL, refresh_pending INTEGER NOT NULL DEFAULT 0)`
 
+// Desktop requests use "" and paired devices use hexadecimal public keys.
+const automaticRequester = "automatic"
+
 type resetOperation struct {
 	resetTarget
-	id, requester, state string
-	availableCount       int
-	refreshPending       bool
+	id, source, requester, state string
+	availableCount               int
+	refreshPending               bool
+	validUntil                   int64
 }
 
 func desktopResetDB(home string) (*sql.DB, error) {
@@ -149,14 +153,16 @@ func hasResetOperations(ctx context.Context, tx *sql.Tx) (bool, error) {
 	return exists, err
 }
 
-const operationColumns = `operation_id, requester, account_hash, credit_hash, quota_hash, available_count,
-	expires_at, state, refresh_pending`
+const operationColumns = `operation_id, source_id, requester, account_hash, credit_hash, quota_hash, available_count,
+	expires_at, state, refresh_pending, valid_until`
 
 func scanOperation(row *sql.Row) (resetOperation, error) {
 	var op resetOperation
-	op.mode = manualReset
-	err := row.Scan(&op.id, &op.requester, &op.account, &op.credit, &op.quota, &op.availableCount,
-		&op.expires, &op.state, &op.refreshPending)
+	err := row.Scan(&op.id, &op.source, &op.requester, &op.account, &op.credit, &op.quota, &op.availableCount,
+		&op.expires, &op.state, &op.refreshPending, &op.validUntil)
+	if op.requester != automaticRequester {
+		op.mode = manualReset
+	}
 	return op, err
 }
 
@@ -170,11 +176,11 @@ func expireSelections(ctx context.Context, tx *sql.Tx, account string, now int64
 
 // A source can have several unconfirmed selections. Only one may advance
 // through checking, provider submission and the subsequent official refresh.
-func activeOperation(ctx context.Context, tx *sql.Tx, source, account, except string, now int64) (resetOperation, error) {
+func activeOperation(ctx context.Context, tx *sql.Tx, source, account, except string, now int64, includePrepared bool) (resetOperation, error) {
 	op, err := scanOperation(tx.QueryRowContext(ctx, `SELECT `+operationColumns+` FROM codex_reset_operations
 		WHERE account_hash=? AND (?='' OR source_id=?) AND operation_id<>?
-		AND ((state='checking' AND valid_until>?) OR state='uncertain' OR (state='succeeded' AND refresh_pending=1))
-		ORDER BY state='succeeded' LIMIT 1`, account, source, source, except, now))
+		AND (((state='checking' OR (? AND state='prepared')) AND valid_until>?) OR state='uncertain' OR (state='succeeded' AND refresh_pending=1))
+		ORDER BY state='succeeded' LIMIT 1`, account, source, source, except, includePrepared, now))
 	if errors.Is(err, sql.ErrNoRows) {
 		return resetOperation{}, nil
 	}
@@ -187,7 +193,7 @@ func (r CodexResetService) blocker(ctx context.Context, tx *sql.Tx, login codexL
 		return resetOperation{}, err
 	}
 	if exists {
-		op, err := activeOperation(ctx, tx, r.Source, login.hash, "", time.Now().Unix())
+		op, err := activeOperation(ctx, tx, r.Source, login.hash, "", time.Now().Unix(), false)
 		if err != nil || op.id != "" {
 			return op, err
 		}
@@ -359,7 +365,7 @@ func (op resetOperation) claim(ctx context.Context, db *sql.DB, legacy string, c
 	return claim, nil
 }
 
-func (op resetOperation) finish(ctx context.Context, db *sql.DB, claim *codexResetClaim, outcome, status string) error {
+func (op resetOperation) finish(ctx context.Context, db *sql.DB, claim *codexResetClaim, status string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -368,12 +374,26 @@ func (op resetOperation) finish(ctx context.Context, db *sql.DB, claim *codexRes
 	expected := "checking"
 	if claim != nil {
 		expected = "uncertain"
-		if err := finishCodex(ctx, tx, claim, outcome, time.Now()); err != nil {
+		if err := finishCodex(ctx, tx, claim, status, time.Now()); err != nil {
 			return err
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE codex_reset_operations SET state=?, refresh_pending=?
-		WHERE operation_id=? AND state=?`, status, status == "succeeded", op.id, expected)
+	var result sql.Result
+	if op.mode == manualReset || claim == nil {
+		result, err = tx.ExecContext(ctx, `UPDATE codex_reset_operations SET state=?, refresh_pending=?
+			WHERE operation_id=? AND state=?`, status, status == "succeeded", op.id, expected)
+	} else {
+		// Pending automatic attempts retry via the existing journal and key.
+		// Only an acknowledged use needs a durable, account-wide refresh gate.
+		if claim.unsent || status != "succeeded" {
+			return tx.Commit()
+		}
+		result, err = tx.ExecContext(ctx, `INSERT INTO codex_reset_operations
+			(operation_id, source_id, requester, account_hash, credit_hash, quota_hash, available_count,
+			 expires_at, valid_until, confirmation_hash, state, refresh_pending)
+			VALUES (?,?,?,?,?,?,?,?,0,'','succeeded',1)`, claim.owner, op.source, op.requester,
+			claim.account, claim.credit, op.quota, op.availableCount, op.expires)
+	}
 	if err != nil {
 		return err
 	}

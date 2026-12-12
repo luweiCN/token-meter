@@ -31,7 +31,7 @@ struct MobileSettings: View {
     let showConnection: () -> Void
 
     var body: some View {
-        MeterScroll(layout: layout) {
+        MeterScroll(layout: layout, spacing: 14) {
             VStack(alignment: .leading, spacing: 7) {
                 section(tr("外观与语言"))
                 VStack(alignment: .leading, spacing: 11) {
@@ -66,6 +66,11 @@ struct MobileSettings: View {
                 Text(mobileText("点按来源或路径可测速、切换直连与中继优先级。",
                                 "Tap source or paths to test latency and switch routes."))
                     .font(.system(size: 11)).foregroundStyle(MeterColors.muted)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                section(tr("额度"))
+                CodexAutoEntry(model: model, entry: .settings)
+                    .modifier(MeterCard(padding: 0))
             }
             VStack(alignment: .leading, spacing: 7) {
                 section(tr("小组件"))
@@ -118,7 +123,7 @@ struct MobileSettings: View {
     private var divider: some View { MeterDivider().padding(.horizontal, 13) }
 
     private func section(_ title: String) -> some View {
-        Text(title).font(.system(size: 12, weight: .medium))
+        Text(title).font(.system(size: 12, weight: .semibold))
             .foregroundStyle(MeterColors.secondary).accessibilityAddTraits(.isHeader)
     }
 

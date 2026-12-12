@@ -231,6 +231,9 @@ func openStore(dir, home string) (*Store, error) {
 	if _, e = db.Exec(meshSchema); e != nil {
 		return fail(e)
 	}
+	if _, e = db.Exec(codexAutoSchema); e != nil {
+		return fail(e)
+	}
 	var stored string
 	if e = db.QueryRow("SELECT v FROM settings WHERE k='identity'").Scan(&stored); e != nil {
 		return fail(e)

@@ -36,14 +36,8 @@ export function registerIpcHandlers() {
   ipcMain.handle('settings:takeOpenRequest', () => takeSettingsOpen());
   ipcMain.handle('settings:get', async () => {
     const snapshot = settings.get();
-    const status = snapshot.codexResetAutoRedeemEnabled
-      ? await notifySwift('codex.resetCredits.status').catch(() => null)
-      : null;
     return {
       ...snapshot,
-      codexResetAutoRedeemStatus: snapshot.codexResetAutoRedeemEnabled
-        ? status?.result?.message ?? '菜单栏应用未运行，暂时无法自动使用'
-        : '自动使用已关闭',
       exchangeRateUsdToCny: readUsdToCnyRate()
     };
   });

@@ -148,15 +148,20 @@ func TMStartQuotaPlan(directory, key, source, input, pathPlan *C.char) C.uint64_
 
 //export TMStartCodexResetQuery
 func TMStartCodexResetQuery(directory, key, source, input, pathPlan *C.char) C.uint64_t {
-	return startCodexReset(directory, key, source, input, pathPlan, mobile.Sources.QueryCodexReset)
+	return startCodex(directory, key, source, input, pathPlan, mobile.Sources.QueryCodexReset)
 }
 
 //export TMStartCodexResetSubmit
 func TMStartCodexResetSubmit(directory, key, source, input, pathPlan *C.char) C.uint64_t {
-	return startCodexReset(directory, key, source, input, pathPlan, mobile.Sources.SubmitCodexReset)
+	return startCodex(directory, key, source, input, pathPlan, mobile.Sources.SubmitCodexReset)
 }
 
-func startCodexReset(directory, key, source, input, pathPlan *C.char,
+//export TMStartCodexAuto
+func TMStartCodexAuto(directory, seed, source, input, pathPlan *C.char) C.uint64_t {
+	return startCodex(directory, seed, source, input, pathPlan, mobile.Sources.CodexAuto)
+}
+
+func startCodex(directory, key, source, input, pathPlan *C.char,
 	run func(mobile.Sources, context.Context, ed25519.PrivateKey, string, []byte, mobile.PathPlan) json.RawMessage) C.uint64_t {
 	sources := mobile.Sources(C.GoString(directory))
 	privateKey, keyErr := keyFromSeed(key)

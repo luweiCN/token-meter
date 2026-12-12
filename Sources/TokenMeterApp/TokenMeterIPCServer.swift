@@ -186,7 +186,8 @@ final class TokenMeterIPCServer {
         case "ping":
             return IPCResponse(id: request.id, ok: true, result: ["status": "ok"], error: nil)
         case "codex.resetCredits.status":
-            return IPCResponse(id: request.id, ok: true, result: ["message": await store.codexResetAutomationMessage()], error: nil)
+            let message = store.menuBarStrings("自动使用状态暂不可用", "Automatic use status unavailable")
+            return IPCResponse(id: request.id, ok: true, result: ["message": message], error: nil)
         case "settingsChanged":
             guard let versionText = request.params?["version"], let version = Int(versionText), version > 0 else {
                 return IPCResponse(id: request.id, ok: false, result: nil, error: "invalid settings version")

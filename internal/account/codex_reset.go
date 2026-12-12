@@ -16,15 +16,66 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// Only the bound executor can supply a confirmed, versioned policy.
+type CodexAutoPolicy struct {
+	Account, Version string
+	Enabled          bool
+	LeadMinutes      int
+}
+
+func (p CodexAutoPolicy) valid() bool {
+	switch p.LeadMinutes {
+	case 5, 10, 15, 30, 60:
+		return p.Account != "" && strings.TrimSpace(p.Version) != ""
+	}
+	return false
+}
+
+func CodexAutoLogin(home string) (string, string) {
+	hash, email := CodexLogin(home)
+	if hash == "" {
+		return "", ""
+	}
+	return hash, maskedCodexLabel(email)
+}
+
+// LegacyCodexAutoEnabled is for migration only. It never authorizes a claim.
+func LegacyCodexAutoEnabled(ctx context.Context, home string) (bool, error) {
+	path := filepath.Join(home, ".token-meter", "tokenmeter.sqlite")
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	db, err := sql.Open("sqlite", sqliteFile(path)+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2500)")
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var exists bool
+	if err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings')").Scan(&exists); err != nil || !exists {
+		return false, err
+	}
+	var value string
+	err = db.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key='codex.resetCredits.autoRedeemEnabled'").Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return value == "1" || value == "true", err
+}
+
 type CodexResetResult struct {
-	Status   string `json:"status"`
-	Message  string `json:"message"`
-	Consumed bool   `json:"-"`
+	Status           string `json:"status"`
+	Message          string `json:"message"`
+	ExpiresAt        string `json:"expiresAt,omitempty"`
+	WaitingForExpiry bool   `json:"waitingForExpiry,omitempty"`
+	Consumed         bool   `json:"-"`
 }
 
 func resetResult(status string) CodexResetResult {
 	messages := map[string]string{
-		"disabled": "自动使用已关闭", "paused": "已暂停自动使用", "waiting": "等待重置卡进入到期前 1 小时",
+		"disabled": "自动使用已关闭", "paused": "已暂停自动使用", "waiting": "等待下次检查",
 		"checking": "正在检查重置卡", "needsLogin": "需要有效的本机 Codex 登录状态", "missingDetails": "无法取得卡片明细，请更新 Codex CLI",
 		"succeeded": "已自动使用重置卡", "nothingToReset": "当前用量暂时无需重置", "noCredit": "目标重置卡已不可用",
 		"uncertain": "使用结果待确认，将核对同一次请求", "unavailable": "暂时无法检查，请确认网络与登录状态", "unsupportedCLI": "请更新 Codex CLI，当前版本不支持指定重置卡",
@@ -56,6 +107,17 @@ func resetUUID() string {
 
 type codexResetClaim struct {
 	account, credit, owner, key string
+	previous                    redemptionRecord
+	unsent                      bool
+}
+
+type redemptionRecord struct {
+	account, state, key, quota, owner string
+	lease, updated                    float64
+}
+
+func (r redemptionRecord) busy(now float64) bool {
+	return r.lease > now || (r.state != "" && r.owner != unsubmittedAuto && r.updated+60 > now)
 }
 
 const manualOwner = "manual:"
@@ -68,9 +130,15 @@ func claimCodex(ctx context.Context, db *sql.DB, identity, credit, quota string,
 	}
 	defer tx.Rollback()
 	target := resetTarget{account: identity, credit: accountHash([]byte(credit)), quota: quota, mode: automaticReset}
-	claim, _, err := claimResetTx(ctx, tx, target, "", resetUUID(), now)
-	if err != nil || claim == nil {
+	claim, status, err := claimResetTx(ctx, tx, target, "", resetUUID(), now)
+	if err != nil {
 		return nil, err
+	}
+	if claim == nil {
+		if status == "nothingToReset" {
+			return nil, resetRejection(status)
+		}
+		return nil, nil
 	}
 	for _, verify := range check {
 		if err = verify(); err != nil {
@@ -105,7 +173,7 @@ func claimResetTx(ctx context.Context, tx *sql.Tx, target resetTarget, legacy, o
 		return nil, "", err
 	}
 	if exists {
-		op, err := activeOperation(ctx, tx, "", target.account, except, now.Unix())
+		op, err := activeOperation(ctx, tx, "", target.account, except, now.Unix(), target.mode == automaticReset)
 		if err != nil || op.state != "" {
 			return nil, "quotaChanged", err
 		}
@@ -114,25 +182,25 @@ func claimResetTx(ctx context.Context, tx *sql.Tx, target resetTarget, legacy, o
 	if err != nil || blocked {
 		return nil, "quotaChanged", err
 	}
-	var state, oldKey, oldQuota, oldOwner string
-	var lease, updated float64
-	err = tx.QueryRowContext(ctx, `SELECT state, idempotency_key, quota_hash, owner, lease_until, updated_at
+	var old redemptionRecord
+	err = tx.QueryRowContext(ctx, `SELECT account_hash, state, idempotency_key, quota_hash, owner, lease_until, updated_at
 		FROM codex_reset_redemptions WHERE account_hash IN (?,?) AND credit_hash=?
-		ORDER BY account_hash=? DESC LIMIT 1`, target.account, legacy, target.credit, target.account).Scan(&state, &oldKey, &oldQuota, &oldOwner, &lease, &updated)
+		ORDER BY account_hash=? DESC LIMIT 1`, target.account, legacy, target.credit, target.account).Scan(
+		&old.account, &old.state, &old.key, &old.quota, &old.owner, &old.lease, &old.updated)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", err
 	}
 	t := float64(now.UnixNano()) / 1e9
 	switch {
-	case state == "succeeded" || state == "noCredit":
+	case old.state == "succeeded" || old.state == "noCredit":
 		return nil, "noCredit", nil
-	case state == "nothingToReset" && oldQuota == target.quota:
+	case old.state == "nothingToReset" && old.quota == target.quota:
 		return nil, "nothingToReset", nil
-	case lease > t || (state != "" && oldOwner != unsubmittedAuto && updated+60 > t):
+	case old.busy(t):
 		return nil, "quotaChanged", nil
 	}
-	key := oldKey
-	if state != "pending" || key == "" {
+	key := old.key
+	if old.state != "pending" || key == "" {
 		key = resetUUID()
 	}
 	if exists {
@@ -146,7 +214,7 @@ func claimResetTx(ctx context.Context, tx *sql.Tx, target resetTarget, legacy, o
 			return nil, "", err
 		}
 	}
-	claim := &codexResetClaim{account: target.account, credit: target.credit, owner: owner, key: key}
+	claim := &codexResetClaim{account: target.account, credit: target.credit, owner: owner, key: key, previous: old}
 	_, err = tx.ExecContext(ctx, `INSERT INTO codex_reset_redemptions(account_hash,credit_hash,idempotency_key,state,quota_hash,owner,lease_until,updated_at)
 		VALUES(?,?,?,'pending',?,?,?,?) ON CONFLICT(account_hash,credit_hash) DO UPDATE SET
 		idempotency_key=excluded.idempotency_key,state='pending',quota_hash=excluded.quota_hash,owner=excluded.owner,lease_until=excluded.lease_until,updated_at=excluded.updated_at`, claim.account, claim.credit, key, target.quota, claim.owner, t+120, t)
@@ -164,11 +232,24 @@ func redemptionState(outcome string) string {
 	}
 }
 
-func finishCodex(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, claim *codexResetClaim, outcome string, now time.Time) error {
-	state := redemptionState(outcome)
-	result, err := db.ExecContext(ctx, "UPDATE codex_reset_redemptions SET state=?, lease_until=0, updated_at=? WHERE account_hash=? AND credit_hash=? AND idempotency_key=? AND owner=?", state, float64(now.UnixNano())/1e9, claim.account, claim.credit, claim.key, claim.owner)
+func finishCodex(ctx context.Context, tx *sql.Tx, claim *codexResetClaim, status string, now time.Time) error {
+	// A failed pre-write check cannot resolve a previous ambiguous attempt.
+	// Restore exactly that row, or release just this new, provably unsent claim.
+	const owned = " WHERE account_hash=? AND credit_hash=? AND idempotency_key=? AND owner=? AND state='pending'"
+	var result sql.Result
+	var err error
+	old := claim.previous
+	switch {
+	case !claim.unsent:
+		result, err = tx.ExecContext(ctx, "UPDATE codex_reset_redemptions SET state=?, lease_until=0, updated_at=?"+owned,
+			status, float64(now.UnixNano())/1e9, claim.account, claim.credit, claim.key, claim.owner)
+	case old.account == claim.account:
+		result, err = tx.ExecContext(ctx, `UPDATE codex_reset_redemptions SET
+			state=?, idempotency_key=?, quota_hash=?, owner=?, lease_until=?, updated_at=?`+owned,
+			old.state, old.key, old.quota, old.owner, old.lease, old.updated, claim.account, claim.credit, claim.key, claim.owner)
+	default:
+		result, err = tx.ExecContext(ctx, "DELETE FROM codex_reset_redemptions"+owned, claim.account, claim.credit, claim.key, claim.owner)
+	}
 	if err != nil {
 		return err
 	}
@@ -179,18 +260,83 @@ func finishCodex(ctx context.Context, db interface {
 	return err
 }
 
+// During the initial read only a retry of a prior automatic attempt is
+// possible. While waiting, any pending request precludes expiry evidence.
+// After claiming, the sole pending row must still be ours.
+func automaticBlocked(ctx context.Context, db *sql.DB, account, waitingCredit string, held *codexResetClaim, now time.Time) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	op, err := activeOperation(ctx, tx, "", account, "", now.Unix(), true)
+	if err != nil || op.state != "" {
+		return true, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT credit_hash, state, owner, idempotency_key, lease_until, updated_at
+		FROM codex_reset_redemptions WHERE account_hash=? AND owner<>? AND
+		(state='pending' OR credit_hash=?) LIMIT 2`, account, unsubmittedAuto, waitingCredit)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	t := float64(now.UnixNano()) / 1e9
+	var found bool
+	for rows.Next() {
+		var record redemptionRecord
+		var credit string
+		if err = rows.Scan(&credit, &record.state, &record.owner, &record.key, &record.lease, &record.updated); err != nil {
+			return false, err
+		}
+		if found || waitingCredit != "" || strings.HasPrefix(record.owner, manualOwner) {
+			return true, nil
+		}
+		found = true
+		if held == nil {
+			if record.busy(t) {
+				return true, nil
+			}
+		} else if credit != held.credit || record.owner != held.owner || record.key != held.key || record.lease <= t {
+			return true, nil
+		}
+	}
+	return held != nil && !found, rows.Err()
+}
+
 type resetAccountClient interface {
 	read(context.Context) (codexState, error)
-	consume(ctx context.Context, identity, credit, key string, enabled func() bool) (string, error)
+}
+
+type automaticExecutor struct {
+	codexProgram
+	source string
+	policy CodexAutoPolicy
+}
+
+func (p automaticExecutor) target(c codexCredit) resetTarget {
+	return resetTarget{account: p.policy.Account, credit: accountHash([]byte(c.ID)), expires: c.ExpiresAt, mode: automaticReset, policy: p.policy}
 }
 
 func runCodexReset(ctx context.Context, db *sql.DB, client resetAccountClient, allowed func() bool, clock func() time.Time) (CodexResetResult, error) {
+	p, ok := client.(automaticExecutor)
+	if !ok || p.source == "" || !p.policy.valid() || !p.policy.Enabled {
+		return resetResult("paused"), nil
+	}
+	policy := p.policy
+	if blocked, err := automaticBlocked(ctx, db, policy.Account, "", nil, clock()); err != nil {
+		return resetResult("unavailable"), err
+	} else if blocked {
+		return resetResult("waiting"), nil
+	}
 	if !allowed() || ctx.Err() != nil {
 		return resetResult("paused"), nil
 	}
 	state, err := client.read(ctx)
 	if err != nil {
 		return resetResult("unavailable"), err
+	}
+	if state.identity != policy.Account {
+		return resetResult("needsLogin"), nil
 	}
 	if !allowed() || ctx.Err() != nil {
 		return resetResult("paused"), nil
@@ -199,84 +345,111 @@ func runCodexReset(ctx context.Context, db *sql.DB, client resetAccountClient, a
 	if now.Sub(state.fetched).Abs() > time.Minute {
 		return resetResult("unavailable"), nil
 	}
-	if state.identity == "" {
-		return resetResult("needsLogin"), nil
-	}
 	cs := state.limits.ResetCredits
-	if cs == nil || cs.Credits == nil {
+	if cs == nil || cs.AvailableCount == nil || *cs.AvailableCount < 0 || (*cs.AvailableCount > 0 && len(cs.Credits) == 0) {
 		return resetResult("missingDetails"), nil
 	}
-	cards := cs.available(now, automaticReset)
+	cards := cs.available(now)
 	if len(cards) == 0 {
-		var last, owner string
-		err = db.QueryRowContext(ctx, "SELECT state,owner FROM codex_reset_redemptions WHERE account_hash=? ORDER BY updated_at DESC LIMIT 1", state.identity).Scan(&last, &owner)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return resetResult("unavailable"), err
-		}
-		if last == "succeeded" && !strings.HasPrefix(owner, manualOwner) {
-			return resetResult("succeeded"), nil
-		}
 		return resetResult("waiting"), nil
 	}
 	selected := cards[0]
+	target := p.target(selected)
+	if !target.accepts(selected, now) {
+		result := resetResult("waiting")
+		if state.resetEvidence().Journal == "" {
+			return resetResult("unavailable"), nil
+		}
+		if err := p.verifyCreditSelection(ctx); errors.Is(err, errCodexSchema) {
+			return resetResult("unsupportedCLI"), nil
+		} else if err != nil {
+			return resetResult("unavailable"), err
+		}
+		if blocked, err := automaticBlocked(ctx, db, policy.Account, target.credit, nil, clock()); err != nil {
+			return resetResult("unavailable"), err
+		} else if blocked {
+			return result, nil
+		}
+		if !allowed() || ctx.Err() != nil {
+			return resetResult("paused"), nil
+		}
+		now = clock()
+		if selected.eligible(now) && !target.accepts(selected, now) && now.Sub(state.fetched).Abs() <= time.Minute {
+			result.ExpiresAt, result.WaitingForExpiry = ccEpoch(selected.ExpiresAt), true
+		}
+		return result, nil
+	}
 	var claim *codexResetClaim
-	var busy bool
+	var op resetOperation
+	// The policy may live in this very database. Never read it from
+	// inside the immediate transaction that claims the credit.
 	authorize := func(latest codexState, check func() error) (string, error) {
-		quota := latest.resetEvidence().Journal
-		if quota == "" {
+		evidence := latest.resetEvidence()
+		if evidence.Journal == "" {
 			return "", resetRejection("missingReading")
 		}
+		if !allowed() || ctx.Err() != nil {
+			return "", context.Canceled
+		}
+		op = resetOperation{resetTarget: target, source: p.source, requester: automaticRequester,
+			availableCount: *latest.limits.ResetCredits.AvailableCount}
+		op.quota = evidence.fingerprint()
 		var err error
-		claim, err = claimCodex(ctx, db, state.identity, selected.ID, quota, clock(), func() error {
-			if !allowed() || ctx.Err() != nil {
-				return context.Canceled
-			}
-			if !selected.eligible(clock(), automaticReset) {
-				return errCodexIneligible
-			}
-			return check()
-		})
+		claim, err = claimCodex(ctx, db, target.account, selected.ID, evidence.Journal, clock(), check)
 		if err != nil {
 			return "", err
 		}
 		if claim == nil {
-			busy = true
 			return "", errCodexIneligible
 		}
 		return claim.key, nil
 	}
-	var outcome string
-	var reqErr error
-	if p, ok := client.(interface {
-		consumeSelected(context.Context, resetTarget, resetAuthorization) (string, error)
-	}); ok {
-		// Schema probing and the last account/card read are entirely outside
-		// the journal. A crash there cannot create an ambiguous redemption.
-		target := resetTarget{account: state.identity, credit: accountHash([]byte(selected.ID)), mode: automaticReset}
-		outcome, reqErr = p.consumeSelected(ctx, target, authorize)
-	} else {
-		// A client with only consume can send as soon as it gets the key.
-		var key string
-		key, reqErr = authorize(state, ctx.Err)
-		if reqErr == nil {
-			outcome, reqErr = client.consume(ctx, state.identity, selected.ID, key, allowed)
+	beforeSend := func(ctx context.Context) error {
+		blocked, err := automaticBlocked(ctx, db, target.account, "", claim, clock())
+		if err != nil {
+			return err
 		}
+		if blocked {
+			return errCodexIneligible
+		}
+		if !allowed() {
+			return context.Canceled
+		}
+		return ctx.Err()
 	}
-	if busy {
-		var existing, owner string
-		err = db.QueryRowContext(ctx, "SELECT state,owner FROM codex_reset_redemptions WHERE account_hash=? AND credit_hash=?", state.identity, accountHash([]byte(selected.ID))).Scan(&existing, &owner)
-		if errors.Is(err, sql.ErrNoRows) || strings.HasPrefix(owner, manualOwner) {
+	outcome, replacement, reqErr := p.consumeSelected(ctx, target, authorize, beforeSend)
+	// A partial list may reveal an earlier card on the final read. Start
+	// over once with that card, never follow a moving list across sessions.
+	if claim == nil && replacement != nil && errors.Is(reqErr, errCodexIneligible) {
+		selected = *replacement
+		target = p.target(selected)
+		if blocked, err := automaticBlocked(ctx, db, policy.Account, "", nil, clock()); err != nil {
+			return resetResult("unavailable"), err
+		} else if blocked || !target.accepts(selected, clock()) {
 			return resetResult("waiting"), nil
 		}
-		switch existing {
-		case "succeeded", "nothingToReset", "noCredit":
-			return resetResult(existing), err
+		if !allowed() || ctx.Err() != nil {
+			return resetResult("paused"), nil
 		}
-		return resetResult("waiting"), err
+		outcome, _, reqErr = p.consumeSelected(ctx, target, authorize, beforeSend)
 	}
-	if claim == nil {
+	status := redemptionState(outcome)
+	if claim != nil {
+		claim.unsent = errors.Is(reqErr, errCodexNotSent)
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+		defer cancel()
+		if err = op.finish(saveCtx, db, claim, status); err != nil {
+			if claim.unsent {
+				return resetResult("unavailable"), err
+			}
+			return resetResult("uncertain"), err
+		}
+	}
+	if claim == nil || claim.unsent {
 		switch {
-		case !allowed() || errors.Is(reqErr, context.Canceled):
+		case errors.Is(reqErr, resetRejection("nothingToReset")):
+			status = "nothingToReset"
+		case errors.Is(reqErr, context.Canceled):
 			return resetResult("paused"), nil
 		case errors.Is(reqErr, errCodexSchema):
 			return resetResult("unsupportedCLI"), nil
@@ -288,126 +461,130 @@ func runCodexReset(ctx context.Context, db *sql.DB, client resetAccountClient, a
 			return resetResult("unavailable"), reqErr
 		}
 	}
-	// After the claim commits even cancellation may have lost a reply.
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
-	defer cancel()
-	if err = finishCodex(saveCtx, db, claim, outcome, clock()); err != nil {
-		return resetResult("uncertain"), err
-	}
-	if redemptionState(outcome) == "pending" {
+	switch status {
+	case "pending":
 		return resetResult("uncertain"), reqErr
-	}
-	if outcome == "reset" || outcome == "alreadyRedeemed" {
+	case "succeeded":
 		result := resetResult("succeeded")
 		result.Consumed = true
 		return result, nil
 	}
-	return resetResult(outcome), nil
+	result := resetResult(status)
+	if status == "nothingToReset" && selected.eligible(clock()) {
+		result.ExpiresAt = ccEpoch(selected.ExpiresAt)
+	}
+	return result, nil
 }
 
-// CheckCodexReset is called only by the resident CLI. A fresh provider reading,
-// the original SQLite journal and a last-moment permission check govern each
-// request. Optionally supply the running node's pause predicate for a custom state directory.
+// CheckCodexReset has no executor binding. A legacy caller cannot authorize
+// consumption with a desktop switch or a pause predicate alone.
 func CheckCodexReset(ctx context.Context, home string, permitted ...func() bool) (CodexResetResult, error) {
-	return checkCodexReset(ctx, home, nil, permitted...)
+	return CodexResetService{Home: home}.CheckAutomatic(ctx)
 }
 
-func (r CodexResetService) CheckAutomatic(ctx context.Context) (CodexResetResult, error) {
-	return checkCodexReset(ctx, r.Home, r.Node, func() bool { return r.Permission(ctx) == "" })
-}
-
-func checkCodexReset(ctx context.Context, home string, node *sql.DB, permitted ...func() bool) (CodexResetResult, error) {
-	path := filepath.Join(home, ".token-meter", "tokenmeter.sqlite")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return resetResult("disabled"), nil
-	} else if err != nil {
-		return resetResult("unavailable"), err
+func (r CodexResetService) CheckAutomatic(ctx context.Context, initial ...CodexAutoPolicy) (CodexResetResult, error) {
+	if len(initial) != 1 || !initial[0].valid() || r.AutoPolicy == nil || r.Node == nil || r.Permission == nil {
+		return resetResult("unavailable"), nil
 	}
-	db, err := desktopResetDB(home)
-	if err != nil {
-		return resetResult("unavailable"), err
-	}
-	defer db.Close()
-	var hasSettings bool
-	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings')").Scan(&hasSettings); err != nil {
-		return resetResult("unavailable"), err
-	}
-	if !hasSettings {
-		return resetResult("disabled"), nil
-	}
-	enabled := func() (bool, error) {
-		var value string
-		err := db.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE key='codex.resetCredits.autoRedeemEnabled'").Scan(&value)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+	policy := initial[0]
+	_, interval, login, status := r.access(ctx, policy.Account)
+	if !policy.Enabled {
+		result := resetResult("disabled")
+		if status != "" {
+			return result, nil
 		}
-		return value == "1" || value == "true", err
+		var err error
+		result.ExpiresAt, err = r.cachedAutoExpiry(ctx, login, interval)
+		return result, err
 	}
-	on, err := enabled()
+	if status != "" {
+		return autoAccessFailure(status), nil
+	}
+	p, err := findCodex(Environment{Home: r.Home})
 	if err != nil {
 		return resetResult("unavailable"), err
 	}
-	if !on {
-		return resetResult("disabled"), nil
+	journal, err := r.ledger(ctx, true)
+	if err != nil {
+		return resetResult("unavailable"), err
 	}
+	defer r.closeLedger(journal)
+	if err := migrateCodexResetRedemptions(ctx, journal, login.legacyHash, login.hash); err != nil {
+		return resetResult("unavailable"), err
+	}
+	var denied string
+	var policyErr error
 	allowed := func() bool {
-		if ctx.Err() != nil {
+		_, _, _, denied = r.access(ctx, policy.Account)
+		if denied != "" {
 			return false
 		}
-		if len(permitted) > 0 {
-			if !permitted[0]() {
-				return false
-			}
-		} else if _, err := os.Stat(filepath.Join(home, ".token-meter", "node", "index-paused")); !errors.Is(err, os.ErrNotExist) {
-			return false
-		}
-		on, err := enabled()
-		if err != nil || !on {
-			return false
-		}
-		ps, err := Providers(home)
-		if err != nil {
-			return false
-		}
-		for _, p := range ps {
-			if p.ID == "codex" && p.Type == "codex" && p.Enabled {
-				return true
-			}
-		}
-		return false
+		var current CodexAutoPolicy
+		current, policyErr = r.AutoPolicy(ctx)
+		return policyErr == nil && current == policy && ctx.Err() == nil
 	}
-	if !allowed() {
-		return resetResult("paused"), nil
+	executor := automaticExecutor{codexProgram: p, source: r.Source, policy: policy}
+	result, err := runCodexReset(ctx, journal, executor, allowed, time.Now)
+	if policyErr != nil {
+		return resetResult("unavailable"), errors.Join(err, policyErr)
 	}
-	c, err := findCodex(Environment{Home: home})
+	if denied != "" && err == nil {
+		return autoAccessFailure(denied), nil
+	}
+	return result, err
+}
+
+func (r CodexResetService) cachedAutoExpiry(ctx context.Context, login codexLoginInfo, interval time.Duration) (string, error) {
+	s := cachedCodexSnapshot(r.Home, login.hash)
+	if s == nil || s.hermesCodexAccount != "" || s.ResetCredits == nil || s.ResetCredits.AvailableCount <= 0 {
+		return "", nil
+	}
+	// The official cache is ordered by expiry. A card can expire between polls.
+	for len(s.ResetCredits.Credits) > 0 {
+		at, err := time.Parse(time.RFC3339, s.ResetCredits.Credits[0].ExpiresAt)
+		if err == nil && at.After(time.Now()) {
+			break
+		}
+		s.ResetCredits.Credits = s.ResetCredits.Credits[1:]
+	}
+	if resetReadingStatus(s, interval) != "ready" {
+		return "", nil
+	}
+	db, err := r.ledger(ctx, false)
 	if err != nil {
-		return resetResult("unavailable"), err
+		return "", err
 	}
-	// The compatibility entry point has no Store handle. It may use only
-	// the existing default node's selection, never a second, unpinned ledger.
-	if node == nil {
-		path := filepath.Join(home, ".token-meter", "node", "node.sqlite")
-		node, err = sql.Open("sqlite", sqliteFile(path)+"?mode=rw&_pragma=busy_timeout(4000)&_txlock=immediate")
-		if err != nil {
-			return resetResult("unavailable"), err
+	if db != nil {
+		defer r.closeLedger(db)
+		active, err := r.currentReset(ctx, db, login)
+		if err != nil || active.state != "" {
+			return "", err
 		}
-		defer node.Close()
-	}
-	service := CodexResetService{Home: home, Node: node}
-	kind, err := service.ledgerKind(ctx, true, db)
-	if err != nil {
-		return resetResult("unavailable"), err
-	}
-	journal := db
-	if kind == "node" {
-		journal = node
-	}
-	if info := loginInfoFromAuth(filepath.Join(c.home, "auth.json")); info.hash != "" && info.legacyHash != "" && info.legacyHash != info.hash {
-		if err := migrateCodexResetRedemptions(ctx, journal, info.legacyHash, info.hash); err != nil {
-			return resetResult("unavailable"), err
+		// Cached snapshots contain no credit IDs. A newer redemption may
+		// have invalidated this card even when the refresh failed.
+		fetched, _ := time.Parse(time.RFC3339, s.FetchedAt)
+		var stale bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM codex_reset_redemptions
+			WHERE account_hash IN (?,?) AND owner<>? AND state IN ('succeeded','noCredit') AND updated_at>=?)`,
+			login.hash, login.legacyHash, unsubmittedAuto, fetched.Unix()).Scan(&stale)
+		if err != nil || stale {
+			return "", err
 		}
 	}
-	return runCodexReset(ctx, journal, c, allowed, time.Now)
+	if resetReadingStatus(s, interval) != "ready" || codexIdentity(codexAuthHome(r.Home)) != login.hash {
+		return "", nil
+	}
+	return s.ResetCredits.Credits[0].ExpiresAt, nil
+}
+
+func autoAccessFailure(status string) CodexResetResult {
+	switch status {
+	case "needsLogin", "accountChanged":
+		return resetResult("needsLogin")
+	case "disabled", "paused":
+		return resetResult("paused")
+	}
+	return resetResult("unavailable")
 }
 
 func migrateCodexResetRedemptions(ctx context.Context, db *sql.DB, oldHash, newHash string) error {
@@ -418,19 +595,8 @@ func migrateCodexResetRedemptions(ctx context.Context, db *sql.DB, oldHash, newH
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM codex_reset_redemptions WHERE account_hash=?", oldHash).Scan(&count); err != nil || count == 0 {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO codex_reset_redemptions(
-		account_hash, credit_hash, idempotency_key, state, quota_hash, owner, lease_until, updated_at)
-		SELECT ?, credit_hash, idempotency_key, state, quota_hash, owner, lease_until, updated_at
-		FROM codex_reset_redemptions WHERE account_hash=?`, newHash, oldHash); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM codex_reset_redemptions WHERE account_hash=?", oldHash); err != nil {
-		return err
-	}
-	return tx.Commit()
+	// A key collision must leave both records intact. Discarding either
+	// could erase the only evidence of an in-flight or completed redemption.
+	_, err := db.ExecContext(ctx, "UPDATE codex_reset_redemptions SET account_hash=? WHERE account_hash=?", newHash, oldHash)
+	return err
 }

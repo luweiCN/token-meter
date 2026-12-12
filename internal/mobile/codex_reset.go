@@ -12,19 +12,31 @@ import (
 )
 
 func (s Sources) QueryCodexReset(ctx context.Context, key ed25519.PrivateKey, id string, body []byte, plan PathPlan) json.RawMessage {
-	return s.resetRequest(ctx, key, id, body, plan, false)
+	return s.codexRequest(ctx, key, id, body, plan, device.FetchCodexReset, 45*time.Second, false)
 }
 
 func (s Sources) SubmitCodexReset(ctx context.Context, key ed25519.PrivateKey, id string, body []byte, plan PathPlan) json.RawMessage {
-	return s.resetRequest(ctx, key, id, body, plan, true)
+	return s.codexRequest(ctx, key, id, body, plan, device.SubmitCodexReset, 75*time.Second, true)
+}
+
+func (s Sources) CodexAuto(ctx context.Context, key ed25519.PrivateKey, id string, body []byte, plan PathPlan) json.RawMessage {
+	var request struct{ Action string }
+	if len(body) > device.MaxResetRequest || json.Unmarshal(body, &request) != nil ||
+		(request.Action != "read" && request.Action != "set" && request.Action != "status") {
+		return json.RawMessage(`{"status":"unavailable"}`)
+	}
+	ctx, cancel := context.WithTimeout(ctx, device.CodexAutoTimeout)
+	defer cancel()
+	return s.codexRequest(ctx, key, id, body, plan, device.CodexAuto, device.CodexAutoTimeout, request.Action != "read")
 }
 
 // Only /v1/status probes may race. Once a path has been selected, never pass
 // a reset request to readBatch's fallback loop.
-func (s Sources) resetRequest(ctx context.Context, key ed25519.PrivateKey, id string, body []byte, plan PathPlan, submit bool) json.RawMessage {
+func (s Sources) codexRequest(ctx context.Context, key ed25519.PrivateKey, id string, body []byte, plan PathPlan,
+	post func(context.Context, *http.Client, device.Route, []byte) (json.RawMessage, error), timeout time.Duration, needsReceipt bool) json.RawMessage {
 	unavailable := json.RawMessage(`{"status":"unavailable"}`)
 	changed := json.RawMessage(`{"status":"sourceChanged"}`)
-	denied := json.RawMessage(`{"status":"unauthorized"}`)
+	offline := json.RawMessage(`{"status":"offline"}`)
 	unknown := json.RawMessage(`{"status":"uncertain"}`)
 	source, err := s.read(id)
 	if err != nil {
@@ -42,44 +54,43 @@ func (s Sources) resetRequest(ctx context.Context, key ed25519.PrivateKey, id st
 	defer cancel()
 	link, _, err := selectLink(ctx, key, source, plan, plan.Paths)
 	if link.client == nil {
-		switch {
-		case errors.Is(err, device.HTTPStatusError(http.StatusForbidden)):
-			return denied
-		case errors.Is(err, device.ErrUnexpectedPeer):
-			return changed
-		default:
-			return json.RawMessage(`{"status":"offline"}`)
+		if errors.Is(err, device.ErrUnexpectedPeer) {
+			return codexFailure(err, changed)
 		}
+		return codexFailure(err, offline)
 	}
 	defer link.close()
 	route, _, err := link.check.Path.route(source)
-	if err != nil || !stillPaired() || ctx.Err() != nil {
+	if err != nil || !stillPaired() {
 		return changed
 	}
-	var result json.RawMessage
-	if submit {
-		link.client.Timeout = 75 * time.Second
-		result, err = device.SubmitCodexReset(ctx, link.client, route, body)
-	} else {
-		link.client.Timeout = 45 * time.Second
-		result, err = device.FetchCodexReset(ctx, link.client, route, body)
+	if ctx.Err() != nil {
+		return offline
 	}
+	link.client.Timeout = timeout
+	result, err := post(ctx, link.client, route, body)
 	if !stillPaired() {
-		if submit {
+		if needsReceipt {
 			return unknown
 		}
 		return changed
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		return result
+	}
+	if needsReceipt {
+		return codexFailure(err, unknown)
+	}
+	return codexFailure(err, unavailable)
+}
+
+func codexFailure(err error, fallback json.RawMessage) json.RawMessage {
+	switch {
 	case errors.Is(err, device.HTTPStatusError(http.StatusForbidden)):
-		return denied
+		return json.RawMessage(`{"status":"unauthorized"}`)
 	case errors.Is(err, device.HTTPStatusError(http.StatusNotFound)), errors.Is(err, device.HTTPStatusError(http.StatusMethodNotAllowed)):
 		return json.RawMessage(`{"status":"unsupportedSource"}`)
-	case submit:
-		return unknown
 	default:
-		return unavailable
+		return fallback
 	}
 }

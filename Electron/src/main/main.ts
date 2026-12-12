@@ -2,6 +2,7 @@ import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerIpcHandlers } from './ipc.js';
+import { registerCodexAuto } from './codexAuto.js';
 import { registerCodexReset } from './codexReset.js';
 import { isPairURL, isRecord } from '../shared/pairing.js';
 import { queueInvitation } from './pairInvitation.js';
@@ -106,6 +107,7 @@ export function registerAppLifecycle(): void {
     }
     registerIpcHandlers();
     registerCodexReset(getMainWindow);
+    registerCodexAuto(getMainWindow);
     createWindow();
   });
 

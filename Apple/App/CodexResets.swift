@@ -8,6 +8,7 @@ struct CodexResetKey: Hashable, Codable {
 
 struct CodexCardReading: Codable, Equatable {
     let fetchedAt: Date
+    let resetAt: Date?
     let count: Int
     let expirations: [Date]
 
@@ -16,9 +17,16 @@ struct CodexCardReading: Codable, Equatable {
               let time = UsageDay.timestamp(snapshot.fetchedAt),
               let credits = snapshot.resetCredits, credits.availableCount >= 0 else { return nil }
         fetchedAt = time
+        resetAt = snapshot.groups?.filter { $0.id == "codex" }
+            .flatMap { $0.items ?? [] }
+            .compactMap { $0.resetAt.flatMap(UsageDay.timestamp) }.min()
         count = credits.availableCount
         let dates = (credits.credits ?? []).compactMap { $0.expiresAt.flatMap(UsageDay.timestamp) }.sorted()
         expirations = Array(dates.prefix(credits.availableCount))
+    }
+
+    func sameCards(as other: Self) -> Bool {
+        count == other.count && expirations == other.expirations
     }
 }
 
@@ -93,6 +101,7 @@ final class CodexResets {
     private(set) var pageVisible = false
     private var networkAvailable = true
     private var query: Task<Void, Never>?
+    private var preflight: Task<Void, Never>?
     @ObservationIgnored private var recovery: Task<Void, Never>?
     @ObservationIgnored private var lastLogin: CodexResetKey?
     @ObservationIgnored private var pendingReportSource: String?
@@ -141,8 +150,8 @@ final class CodexResets {
     }
 
     private func source(in model: MobileModel) -> PairedSource? {
-        guard networkAvailable, !model.isRemoving, model.pendingSourceID == nil,
-              let snapshot = model.snapshot, snapshot.offlineSince == nil else { return nil }
+        guard networkAvailable, !model.isRemoving, let snapshot = model.snapshot, snapshot.offlineSince == nil,
+              model.pendingSourceID == nil || model.pendingSourceID == snapshot.sourceID else { return nil }
         return model.sources.first { $0.id == snapshot.sourceID }
     }
 
@@ -165,7 +174,8 @@ final class CodexResets {
 
     func state(for key: CodexResetKey, in model: MobileModel, now: Date) -> CodexCardState {
         let record = records?[key]
-        let reading = current == key ? selection?.reading ?? previewReading ?? record?.reading : record?.reading
+        let temporary = current == key ? selection?.reading ?? previewReading : nil
+        let reading = record?.latest(temporary) ?? temporary
         let historical = current?.source == key.source && current != key
         var result = current == key ? status : sourceIssue(status)
         if record?.refreshPending == true {
@@ -179,9 +189,10 @@ final class CodexResets {
         } else if historical {
             result = .needsLogin
         } else if result == .ready {
-            if hasPending(account: key.account) {
+            if hasPending(account: key.account) || source(in: model)?.id != key.source || !matches(key, in: model) {
                 result = .unavailable
-            } else if model.snapshot?.isStale(at: now) != false || reading?.expirations.first.map({ $0 > now }) != true {
+            } else if model.snapshot?.isStale(at: now) != false || reading?.expirations.first.map({ $0 > now }) != true ||
+                        reading?.resetAt.map({ $0 <= now }) == true {
                 result = .stale
             }
         }
@@ -202,8 +213,9 @@ final class CodexResets {
         pageVisible = visible
         if !visible {
             notice = nil
+            stopQuery()
             cancel()
-        } else if !model.isRefreshing {
+        } else if !model.isRefreshing || source(in: model) != nil {
             refresh(in: model)
         }
     }
@@ -216,11 +228,12 @@ final class CodexResets {
     }
 
     func invalidate(in model: MobileModel, reason: CodexResetFeedback.Kind) {
-        if reason == .sourceChanged {
+        if reason == .sourceChanged || reason == .accountChanged {
             lastLogin = nil
-            pendingReportSource = nil
+            if reason == .sourceChanged { pendingReportSource = nil }
         }
         let interrupted = preparing ?? choice?.key
+        stopQuery()
         cancel()
         stopRecovery()
         current = nil
@@ -231,11 +244,16 @@ final class CodexResets {
     }
 
     func cancel() {
-        query?.cancel()
-        query = nil
+        preflight?.cancel()
+        preflight = nil
         preparing = nil
         selection = nil
         previewReading = nil
+    }
+
+    private func stopQuery() {
+        query?.cancel()
+        query = nil
     }
 
     private func stopRecovery() {
@@ -246,6 +264,8 @@ final class CodexResets {
 
     func expire(_ choice: CodexResetChoice, in model: MobileModel) {
         guard self.choice == choice else { return }
+        cancel()
+        if choice.expiresAt <= .now { showFeedback(for: .noCredit, key: choice.key) }
         refresh(in: model)
     }
 
@@ -278,35 +298,26 @@ final class CodexResets {
             invalidate(in: model, reason: .disconnected)
             return
         }
-        let interrupted = preparing ?? choice?.key
-        let expiry = choice?.expiresAt
-        cancel()
+        if let key = current, key.source != source.id || !matches(key, in: model) {
+            invalidate(in: model, reason: key.source == source.id ? .accountChanged : .sourceChanged)
+        }
+        stopQuery()
         stopRecovery()
         if notice?.key.source != source.id { notice = nil }
-        status = nil
         guard let previous = records else { status = .unavailable; return }
         let paths = model.paths.readPlan(for: source).plan
         defer { recover(in: model, source: source, paths: paths) }
         guard pageVisible, model.snapshot?.report.quotaAccounts.contains(where: { $0.provider == "codex" }) == true else { return }
 
         // A receipt names an earlier login. Only a fresh, unscoped read identifies the current account.
-        current = nil
+        let preparation = preflight
         query = Task {
             defer { if !Task.isCancelled { query = nil } }
+            await preparation?.value
+            guard !Task.isCancelled, pageVisible, self.source(in: model)?.id == source.id else { return }
             let discovery = CodexResetQuery(action: .read)
             let reply = try? await model.client.queryCodexReset(discovery, source: source.id, paths: paths)
-            guard !Task.isCancelled, pageVisible, self.source(in: model) == source else { return }
-            if let interrupted {
-                if interrupted.source != source.id || reply?.status == .sourceChanged {
-                    showFeedback(for: .sourceChanged, key: interrupted)
-                } else if reply?.status == .accountChanged || reply?.account.map({ $0 != interrupted.account }) == true {
-                    showFeedback(for: .accountChanged, key: interrupted)
-                } else if reply?.status == .offline {
-                    showFeedback(for: .offline, key: interrupted)
-                } else if expiry.map({ $0 <= .now }) == true || reply?.status == .noCredit {
-                    showFeedback(for: .noCredit, key: interrupted)
-                }
-            }
+            guard !Task.isCancelled, pageVisible, self.source(in: model)?.id == source.id else { return }
             if let account = reply?.account {
                 let key = CodexResetKey(source: source.id, account: account)
                 if let original = previous[key]?.operation, records?[key]?.operation == nil {
@@ -323,11 +334,11 @@ final class CodexResets {
                   records?[key]?.operation == nil, records?[key]?.shared != .uncertain,
                   let reply, [.ready, .empty, .missingDetails, .missingReading, .stale, .succeeded].contains(reply.status)
             else { return }
-            status = nil
             let request = CodexResetQuery(action: .read, account: key.account, refresh: true)
             let update = try? await model.client.queryCodexReset(request, source: source.id, paths: paths)
-            guard !Task.isCancelled, pageVisible, self.source(in: model) == source, current == key else { return }
+            guard !Task.isCancelled, pageVisible, self.source(in: model)?.id == source.id, current == key else { return }
             if update?.status == .accountChanged || update?.account.map({ $0 != key.account }) == true {
+                invalidate(in: model, reason: .accountChanged)
                 refresh(in: model)
                 return
             }
@@ -360,6 +371,7 @@ final class CodexResets {
     }
 
     private func receive(_ reply: CodexResetReply?, for request: CodexResetQuery, source: String, in model: MobileModel) {
+        defer { reconcileSelection(in: model) }
         guard let reply, let account = reply.account, !account.isEmpty else {
             current = nil
             status = sourceIssue(reply?.status) ?? .unavailable
@@ -367,6 +379,15 @@ final class CodexResets {
             return
         }
         let key = CodexResetKey(source: source, account: account)
+        let reading = CodexCardReading(reply.snapshot)
+        // A prepare reply may be newer than the published cache. It can reject a stale read,
+        // but never replaces a published snapshot or settles a receipt.
+        let latestTime = [selection?.reading, previewReading, records?[key]?.reading].compactMap { $0?.fetchedAt }.max()
+        if request.action == .read, current == key, let reading, let latestTime,
+           reading.fetchedAt < latestTime, [.ready, .empty, .missingDetails, .stale].contains(reply.status) {
+            return
+        }
+        if request.action == .read { previewReading = nil }
         if let notice, notice.key != key, notice.kind != .accountChanged, notice.kind != .sourceChanged {
             self.notice = nil
         }
@@ -374,7 +395,6 @@ final class CodexResets {
         lastLogin = key
         guard matches(key, in: model) else { status = nil; return }
         var record = records?[key] ?? Record()
-        let reading = CodexCardReading(reply.snapshot)
         let latest = record.latest(reading)
         let validReading = reading != nil && reading == latest
         let reportsCards = [.ready, .empty, .missingDetails].contains(reply.status)
@@ -430,23 +450,67 @@ final class CodexResets {
         }
     }
 
+    private func reconcileSelection(in model: MobileModel) {
+        guard let selected = selection else { return }
+        let choice = selected.choice
+        let key = choice.key
+        let state = state(for: key, in: model, now: .now)
+        if (current != nil && current != key) || status == .accountChanged {
+            showFeedback(for: .accountChanged, key: key)
+        } else if status == .sourceChanged || source(in: model)?.name != choice.computer {
+            showFeedback(for: status == .offline ? .offline : .sourceChanged, key: key)
+        } else if status == .offline {
+            showFeedback(for: .offline, key: key)
+        } else if choice.expiresAt <= .now || status == .noCredit {
+            showFeedback(for: .noCredit, key: key)
+        } else if choice.deadline > .now, state.status == .ready, let published = records?[key]?.reading,
+                  published.sameCards(as: selected.reading) {
+            if published.fetchedAt >= selected.reading.fetchedAt, let reset = published.resetAt, reset < choice.deadline {
+                guard reset > .now else { cancel(); return }
+                // A shorter deadline also restarts the confirmation overlay's expiry task.
+                let limited = CodexResetChoice(key: key, accountName: choice.accountName, computer: choice.computer,
+                                               expiresAt: choice.expiresAt, deadline: reset)
+                selection = Selection(choice: limited, reading: selected.reading, submission: selected.submission)
+            }
+            return
+        }
+        if let published = records?[key]?.reading, !published.sameCards(as: selected.reading), current == key {
+            showFeedback(for: .noCredit, key: key)
+        }
+        cancel()
+    }
+
     func prepare(_ key: CodexResetKey, accountName: String, in model: MobileModel) {
         guard pageVisible, let source = source(in: model), source.id == key.source, matches(key, in: model),
-              current == key, choice == nil, preparing == nil, sending[key] == nil, !model.isRefreshing,
-              state(for: key, in: model, now: .now).status == .ready,
-              let first = records?[key]?.reading?.expirations.first else { return }
+              current == key, choice == nil, preparing == nil, sending[key] == nil,
+              let original = records?[key]?.reading, let first = original.expirations.first else { return }
+        let eligibility = state(for: key, in: model, now: .now).status
+        guard eligibility == .ready else {
+            if eligibility == .stale {
+                status = .stale
+                if first <= .now { showFeedback(for: .noCredit, key: key) }
+                refresh(in: model, official: true)
+            }
+            return
+        }
+        stopQuery()
         cancel()
         preparing = key
         restoredFocus = nil
         let paths = model.paths.readPlan(for: source).plan
-        query = Task {
-            defer { if !Task.isCancelled { query = nil } }
+        preflight = Task {
+            defer { if !Task.isCancelled { preflight = nil; preparing = nil } }
             let request = CodexResetQuery(action: .prepare, account: key.account)
             let reply = try? await model.client.queryCodexReset(request, source: key.source, paths: paths)
-            guard !Task.isCancelled, preparing == key, pageVisible, self.source(in: model) == source,
-                  matches(key, in: model) else { return }
-            preparing = nil
+            guard !Task.isCancelled, preparing == key, pageVisible else { return }
+            guard self.source(in: model)?.id == source.id, matches(key, in: model), current == key else {
+                invalidate(in: model, reason: self.source(in: model)?.id == source.id ? .accountChanged : .sourceChanged)
+                return
+            }
             if let account = reply?.account, account != key.account {
+                current = nil
+                status = .accountChanged
+                lastLogin = nil
                 showFeedback(for: .accountChanged, key: key)
                 refresh(in: model)
                 return
@@ -459,18 +523,28 @@ final class CodexResets {
                 }
                 return
             }
-            guard reply.account == key.account, let reading = CodexCardReading(reply.snapshot),
+            let latest = CodexCardReading(reply.snapshot)
+            guard reply.account == key.account, let reading = latest, let published = records?[key]?.reading,
+                  reading.fetchedAt >= published.fetchedAt, reading.sameCards(as: original), reading.sameCards(as: published),
+                  source.name == self.source(in: model)?.name,
+                  state(for: key, in: model, now: .now).status == .ready,
                   let expires = reply.expiresAt.flatMap(UsageDay.timestamp), expires == first,
                   reading.expirations.first == expires, expires > .now,
+                  (reading.resetAt ?? published.resetAt ?? .distantFuture) > .now,
                   let until = reply.validUntil.flatMap(UsageDay.timestamp), until > .now,
                   let id = reply.operationId, !id.isEmpty, let secret = reply.confirmation, !secret.isEmpty else {
-                if first <= .now { showFeedback(for: .noCredit, key: key) }
-                refresh(in: model)
+                if reply.account == key.account, let latest, latest.fetchedAt >= (records?[key]?.reading ?? original).fetchedAt,
+                   !latest.sameCards(as: original) {
+                    previewReading = latest
+                    showFeedback(for: .noCredit, key: key)
+                } else if first <= .now { showFeedback(for: .noCredit, key: key) }
+                status = .stale
+                refresh(in: model, official: true)
                 return
             }
             let label = reply.accountLabel.flatMap { $0 == "Codex" || $0.isEmpty ? nil : $0 } ?? accountName
             let choice = CodexResetChoice(key: key, accountName: label, computer: source.name, expiresAt: expires,
-                                          deadline: min(until, expires))
+                                          deadline: min(until, expires, reading.resetAt ?? published.resetAt ?? .distantFuture))
             let submission = CodexResetSubmission(account: key.account, operationId: id, confirmation: secret)
             selection = Selection(choice: choice, reading: reading, submission: submission)
         }
@@ -481,13 +555,14 @@ final class CodexResets {
         let key = choice.key
         guard pageVisible, choice.deadline > .now, current == key,
               let source = source(in: model), source.id == key.source, source.name == choice.computer,
-              matches(key, in: model), sending[key] == nil, !model.isRefreshing,
+              matches(key, in: model), sending[key] == nil,
               state(for: key, in: model, now: .now).status == .ready,
-              var record = records?[key], record.reading?.expirations.first == choice.expiresAt,
+              var record = records?[key], record.reading?.sameCards(as: selected.reading) == true,
               selected.reading.expirations.first == choice.expiresAt else {
             expire(choice, in: model)
             return
         }
+        stopQuery()
         selection = nil
         let operation = CodexResetOperation(id: selected.submission.operationId, expiresAt: choice.expiresAt)
         record.operation = operation
@@ -546,7 +621,8 @@ final class CodexResets {
         }
         guard paired else { return }
         if reply.status == .succeeded { requestReportUpdate(for: key.source, in: model) }
-        guard pageVisible, lastLogin == key, matches(key, in: model), !model.isRemoving, model.pendingSourceID == nil else { return }
+        guard pageVisible, lastLogin == key, matches(key, in: model), !model.isRemoving,
+              model.pendingSourceID == nil || model.pendingSourceID == key.source else { return }
         if reply.status == .offline {
             // The failed probe describes this submission, not the current connection.
             showFeedback(for: .offline, key: key)
@@ -576,10 +652,11 @@ final class CodexResets {
 
     private func updateReport(for source: String, in model: MobileModel) async {
         guard pendingReportSource == source else { return }
-        if model.isRefreshing || query != nil || selection != nil {
+        if model.isRefreshing || query != nil || preflight != nil || selection != nil {
             withObservationTracking {
                 _ = model.isRefreshing
                 _ = query
+                _ = preflight
                 _ = selection
             } onChange: { [weak self, weak model] in
                 Task { @MainActor in

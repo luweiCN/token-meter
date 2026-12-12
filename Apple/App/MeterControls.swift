@@ -359,6 +359,7 @@ struct MeterDrawerBar<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("关闭"))
+                .keyboardShortcut(.cancelAction)
             }
         }
             .font(.headline)

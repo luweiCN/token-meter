@@ -30,10 +30,9 @@ const (
 	manualReset
 )
 
-func (c codexCredit) eligible(now time.Time, mode resetMode) bool {
-	remaining := c.ExpiresAt - float64(now.UnixNano())/1e9
+func (c codexCredit) eligible(now time.Time) bool {
 	return strings.TrimSpace(c.ID) != "" && c.ResetType == "codexRateLimits" && c.Status == "available" &&
-		remaining > 0 && (mode == manualReset || remaining <= 3600)
+		c.ExpiresAt > float64(now.UnixNano())/1e9
 }
 
 type codexCreditList struct {
@@ -41,13 +40,13 @@ type codexCreditList struct {
 	Credits        []codexCredit
 }
 
-func (cs *codexCreditList) available(now time.Time, mode resetMode) []codexCredit {
+func (cs *codexCreditList) available(now time.Time) []codexCredit {
 	if cs == nil || cs.AvailableCount == nil || *cs.AvailableCount <= 0 {
 		return nil
 	}
 	var cards []codexCredit
 	for _, c := range cs.Credits {
-		if c.eligible(now, mode) {
+		if c.eligible(now) {
 			cards = append(cards, c)
 		}
 	}
@@ -268,7 +267,7 @@ func (s codexState) snapshot(provider Provider) (Snapshot, error) {
 		r := ResetCredits{AvailableCount: *cs.AvailableCount, Credits: []ResetCredit{}}
 		cards := cs.Credits
 		if s.identity != "" {
-			cards = cs.available(s.fetched, manualReset)
+			cards = cs.available(s.fetched)
 		}
 		for _, c := range cards {
 			if c.Status == "available" {

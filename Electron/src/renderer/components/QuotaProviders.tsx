@@ -1,17 +1,18 @@
 import { Switch } from './ui/switch.js';
 import { Button } from './ui/button.js';
 import { useI18n } from '../i18n/index.js';
-import { settingsMessages } from '../i18n/settingsMessages.js';
 import { ArrowRight, KeyRound, RefreshCw, Settings2 } from 'lucide-react';
 import { Dialog } from 'radix-ui';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { WindowAccount, WindowDevice, WindowPreferencePatch } from '../api.js';
 import { QUOTA_PROVIDERS, quotaWindowLabel, quotaProviderLabel, type QuotaProvider } from '../providers.js';
-import { settingsStore, useSettings } from '../stores/settingsStore.js';
+import { useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { DetailDialog } from './DetailDialog.js';
 import { CodexResetAction } from './CodexResetAction.js';
+import { CodexAutoSettings } from './CodexAutoSettings.js';
+import { useCodexReset } from '../hooks/useCodexReset.js';
 import { ProviderBrandMark } from './ProviderBrandMark.js';
 import { Input } from './ui/input.js';
 
@@ -435,18 +436,12 @@ function ProviderDetailPane({
             ) : null}
           </section>
 
-          {id === 'codex' ? (
-            <CodexResetSettings
-              providerEnabled={enabled}
-              busy={saving || refreshing}
-              onReadingsChanged={onReadingsChanged}
-              onChange={() => apply((current) => ({ codexResetAutoRedeemEnabled: !current.codexResetAutoRedeemEnabled }))}
-            />
-          ) : null}
-
           {saveError ? <p role="status" className="status-error">{t('saveFailed')}</p> : null}
         </fieldset>
       ) : null}
+
+      {id === 'codex' && <CodexResetSettings providerEnabled={enabled}
+        busy={saving || refreshing} onReadingsChanged={onReadingsChanged} />}
 
       {devices.length > 0 ? (
         <section className="qp-card" aria-label={t('deviceAccounts')}>
@@ -589,47 +584,17 @@ function Credentials({
   );
 }
 
-const resetStatusKeys = [
-  'resetAutoOff', 'resetAutoPaused', 'resetWaiting', 'resetChecking', 'resetNeedsLogin', 'resetMissingDetails',
-  'resetSucceeded', 'resetNothingToDo', 'resetUnavailableCard', 'resetUncertain', 'resetNetworkUnavailable',
-  'resetUnsupported', 'resetUnavailable', 'resetAppOffline',
-] as const;
-
-function CodexResetSettings({ providerEnabled, busy, onReadingsChanged, onChange }: {
+function CodexResetSettings({ providerEnabled, busy, onReadingsChanged }: {
   providerEnabled: boolean;
   busy: boolean;
   onReadingsChanged?: () => Promise<void>;
-  onChange: (enabled: boolean) => void;
 }) {
   const { t } = useI18n();
-  const settings = useSettings();
-  // Earlier menu bar versions return a Chinese message without a status code.
-  const statusKey = resetStatusKeys.find((key) => settingsMessages[key][0] === settings.codexResetAutoRedeemStatus);
-  const enabled = settings.codexResetAutoRedeemEnabled;
-  useEffect(() => {
-    if (!enabled || !providerEnabled) return;
-    const timer = window.setInterval(() => { void settingsStore.load().catch(() => {}); }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [enabled, providerEnabled]);
+  const reset = useCodexReset(providerEnabled, busy, onReadingsChanged);
   return (
     <section className="qp-card qp-reset" aria-label={t('resetCard')}>
-      <CodexResetAction providerEnabled={providerEnabled} busy={busy} onReadingsChanged={onReadingsChanged} />
-      <div className="detail-row">
-        <div>
-          <span>{t('autoUseBeforeExpiry')}</span>
-          <p className="detail-note">{t('autoUseRequirements')}</p>
-        </div>
-        <Switch
-          aria-label={t('autoUseResetCard')}
-          checked={enabled}
-          onCheckedChange={() => onChange(!enabled)}
-        />
-      </div>
-      {enabled ? (
-        <p className="detail-note" role="status">
-          {!providerEnabled ? t('resetCardPaused') : t(statusKey ?? (settings.codexResetAutoRedeemStatus ? 'resetUnavailable' : 'resetCardAwaiting'))}
-        </p>
-      ) : null}
+      <CodexResetAction providerEnabled={providerEnabled} busy={busy} reset={reset} />
+      <CodexAutoSettings manual={reset.view} />
     </section>
   );
 }

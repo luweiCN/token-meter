@@ -381,13 +381,6 @@ final class ProviderStore: ObservableObject {
         refreshQuotaReport(force: true)
     }
 
-    func codexResetAutomationMessage() async -> String {
-        guard settingsSnapshot?.codexResetAutoRedeemEnabled == true else { return "自动使用已关闭" }
-        guard isProviderEnabled("codex"), !isScanPaused else { return "已暂停自动使用" }
-        let feed = accountFeed
-        return await Task.detached(priority: .utility) { feed.resetStatusMessage() }.value
-    }
-
     /// hooks 上报入口（IPC agent.sessionEvent）：写 live_sessions 表，
     /// Electron 的 isLive 判定直读该表。
     func applyAgentSessionEvent(_ event: AgentSessionEvent) throws -> [(agentKind: String, sessionId: String)] {

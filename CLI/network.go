@@ -19,12 +19,19 @@ import (
 
 func (s *Store) tlsConfig(expected string) (*tls.Config, error) {
 	return device.TLSConfig(s.key, expected, func(id string) error {
-		var role string
-		if s.db.QueryRow("SELECT role FROM peers WHERE id=? AND role IN ('peer','viewer')", id).Scan(&role) != nil {
+		if s.inboundRole(context.Background(), id) == "" {
 			return errors.New("unpaired device")
 		}
 		return nil
 	})
+}
+
+func (s *Store) inboundRole(ctx context.Context, id string) string {
+	var role string
+	if id == "" || s.db.QueryRowContext(ctx, "SELECT role FROM peers WHERE id=? AND role IN ('peer','viewer')", id).Scan(&role) != nil {
+		return ""
+	}
+	return role
 }
 
 func (s *Store) versions() (map[string]int64, error) {
@@ -46,11 +53,17 @@ func (s *Store) versions() (map[string]int64, error) {
 }
 func (s *Store) handler() http.Handler {
 	slots := make(chan struct{}, maxParallelPeers)
+	autoSlots := make(chan struct{}, maxParallelPeers)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		planPreview := r.Method == http.MethodPost && r.URL.Path == device.QuotaPlanPath
 		reset := r.Method == http.MethodPost && (r.URL.Path == device.CodexResetQueryPath || r.URL.Path == device.CodexResetSubmitPath)
+		auto := r.URL.Path == device.CodexAutoPath || r.URL.Path == device.CodexAutoSyncPath
+		if auto && r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
 		meshPost := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, meshPath+"/")
-		if r.Method != http.MethodGet && !planPreview && !reset && !meshPost {
+		if r.Method != http.MethodGet && !planPreview && !reset && !auto && !meshPost {
 			http.Error(w, "GET required", 405)
 			return
 		}
@@ -59,13 +72,17 @@ func (s *Store) handler() http.Handler {
 			return
 		}
 		peerID := device.RemoteID(*r.TLS)
-		var role string
-		if s.db.QueryRow("SELECT role FROM peers WHERE id=? AND role IN ('peer','viewer')", peerID).Scan(&role) != nil {
+		role := s.inboundRole(r.Context(), peerID)
+		if role == "" {
 			http.Error(w, "unpaired", 403)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if auto {
+			s.serveCodexAuto(w, r, peerID, role, autoSlots)
+			return
+		}
 		if reset {
 			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(75 * time.Second))
 			json.NewEncoder(w).Encode(s.resetRequest(r.Context(), peerID, r.URL.Path == device.CodexResetSubmitPath, r.Body))
@@ -197,17 +214,12 @@ func (s *Store) handler() http.Handler {
 		writeMeshBody(w, data)
 	})
 }
-func (s *Store) sync(ctx context.Context) error {
-	peers, err := s.peerRoutes(ctx, "", false)
-	if err != nil {
-		return err
-	}
+func forEachPeer(ctx context.Context, peers []peerRoute, visit func(int, peerRoute)) {
 	indices := make(chan int, len(peers))
 	for i := range peers {
 		indices <- i
 	}
 	close(indices)
-	errs := make([]error, len(peers))
 	var workers sync.WaitGroup
 	for range min(len(peers), maxParallelPeers) {
 		workers.Go(func() {
@@ -215,16 +227,26 @@ func (s *Store) sync(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				peer := peers[i]
-				err := s.syncPeer(ctx, peer)
-				if err != nil {
-					err = fmt.Errorf("sync %.12s: %w", peer.ID, err)
-				}
-				errs[i] = errors.Join(err, s.recordPeerAttempt(ctx, peer.ID, err))
+				visit(i, peers[i])
 			}
 		})
 	}
 	workers.Wait()
+}
+
+func (s *Store) sync(ctx context.Context) error {
+	peers, err := s.peerRoutes(ctx, "", false)
+	if err != nil {
+		return err
+	}
+	errs := make([]error, len(peers))
+	forEachPeer(ctx, peers, func(i int, peer peerRoute) {
+		err := s.syncPeer(ctx, peer)
+		if err != nil {
+			err = fmt.Errorf("sync %.12s: %w", peer.ID, err)
+		}
+		errs[i] = errors.Join(err, s.recordPeerAttempt(ctx, peer.ID, err))
+	})
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -265,9 +287,10 @@ func (s *Store) serve(ctx context.Context) error {
 		start(time.Hour, "pricing", func() error { return refreshPrices(ctx, client, s.home) })
 	}
 	start(time.Minute, "accounts", func() error { return s.refreshAccounts(ctx, "", false) })
-	start(time.Minute, "Codex reset cards", func() error { return s.checkResetCards(ctx) })
+	workers.Go(func() { codexMinuteLoop(ctx, "Codex reset cards", s.checkResetCards) })
 	start(time.Minute, "scan", s.scan)
 	start(time.Minute, "sync", func() error { return s.sync(ctx) })
+	workers.Go(func() { codexMinuteLoop(ctx, "Codex auto settings", s.syncCodexAuto) })
 	start(30*time.Minute, "quota", func() error { return s.refreshClawQuota(ctx) })
 	start(6*time.Hour, "update", func() error {
 		if s.setting("auto-update", "true") != "true" {
@@ -282,6 +305,24 @@ func (s *Store) serve(ctx context.Context) error {
 	log.Printf("TokenMeter %s listening on %s", version, ln.Addr())
 	return s.servePeerListener(ctx, ln)
 }
+
+func codexMinuteLoop(ctx context.Context, name string, run func(context.Context) error) {
+	// Start the clock before the first check. A slow check can leave at most
+	// one tick pending, without shifting the cadence or overlapping another run.
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := run(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("%s: %v", name, err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func periodic(ctx context.Context, interval time.Duration, name string, fn func() error) {
 	for ctx.Err() == nil {
 		if e := fn(); e != nil {

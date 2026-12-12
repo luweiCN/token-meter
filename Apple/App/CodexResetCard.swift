@@ -79,6 +79,7 @@ struct CodexResetCard: View {
             if expandable, expanded, let reading {
                 details(reading, ready: state.status == .ready && state.activity != .sending)
             }
+            CodexAutoEntry(model: model, entry: .quota(key))
         }
         .monospacedDigit()
         .onChange(of: expandable) { _, enabled in if !enabled { expanded = false } }
@@ -188,7 +189,7 @@ struct CodexResetCard: View {
             .frame(minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(progress || model.isRefreshing)
+        .disabled(progress)
         .accessibilityLabel(title)
         .accessibilityFocused($focused)
     }

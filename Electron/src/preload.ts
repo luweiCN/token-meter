@@ -2,10 +2,15 @@ import type { UsageFilter } from './shared/usageFilter.js';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PairEvent, PairRequest } from './shared/pairing.js';
 import type { CodexResetAPI } from './shared/codexReset.js';
+import type { CodexAutoAPI } from './shared/codexAuto.js';
 import type { ActiveTokenPlan, ModelsFilter, SessionsFilter, SessionStateEvent, SettingsPatch, TokenPlanPreview, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
 
 
 contextBridge.exposeInMainWorld('tokenMeter', {
+  codexAuto: {
+    read: () => ipcRenderer.invoke('codexAuto:read'),
+    set: (revision, change) => ipcRenderer.invoke('codexAuto:set', revision, change)
+  } satisfies CodexAutoAPI,
   codexReset: {
     read: () => ipcRenderer.invoke('codexReset:read'),
     refresh: (scope) => ipcRenderer.invoke('codexReset:refresh', scope),

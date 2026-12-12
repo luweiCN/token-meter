@@ -50,19 +50,21 @@ function reading(snapshot: unknown): ResetReading | undefined {
   return { fetchedAt, availableCount, expiries: expiries.sort((a, b) => a - b).slice(0, availableCount) };
 }
 
+export function safeCodexLabel(label: unknown) {
+  return typeof label === 'string' && /^[^\s@]\*{3}@[^\s@]+$/u.test(label)
+    ? label.replace('***', '•••') : label === 'Codex' ? label : undefined;
+}
+
 function decode(value: unknown): ResetResponse {
   if (!isRecord(value)) return { status: 'unavailable' };
   const status = resetStatuses.find(item => item === value.status);
   if (!status || (value.refreshPending !== undefined && typeof value.refreshPending !== 'boolean')) {
     return { status: 'unavailable' };
   }
-  const label = value.accountLabel;
-  const accountLabel = typeof label === 'string' && /^[^\s@]\*{3}@[^\s@]+$/u.test(label)
-    ? label.replace('***', '•••') : label === 'Codex' ? label : undefined;
   return {
     status,
     account: isDeviceID(value.account) ? value.account : undefined,
-    accountLabel,
+    accountLabel: safeCodexLabel(value.accountLabel),
     reading: reading(value.snapshot),
     operationId: isResetID(value.operationId) ? value.operationId : undefined,
     expiresAt: timestamp(value.expiresAt),
