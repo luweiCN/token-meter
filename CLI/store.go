@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/luweiCN/token-meter/internal/account"
 	"github.com/luweiCN/token-meter/internal/device"
@@ -101,20 +102,22 @@ type Quota struct {
 	origin      string
 }
 type Snapshot struct {
-	Protocol       int              `json:"protocol"`
-	Origin         string           `json:"origin"`
-	Name           string           `json:"name"`
-	OS             string           `json:"os"`
-	Revision       int64            `json:"revision"`
-	Observed       int64            `json:"observed"`
-	Buckets        []Bucket         `json:"buckets"`
-	Quotas         []Quota          `json:"quotas"`
-	PartialSources int              `json:"partialSources,omitempty"`
-	Activity       []DeviceActivity `json:"activity,omitempty"`
+	Protocol        int              `json:"protocol"`
+	Origin          string           `json:"origin"`
+	Name            string           `json:"name"`
+	OS              string           `json:"os"`
+	Revision        int64            `json:"revision"`
+	Observed        int64            `json:"observed"`
+	Buckets         []Bucket         `json:"buckets"`
+	Quotas          []Quota          `json:"quotas"`
+	PartialSources  int              `json:"partialSources,omitempty"`
+	Activity        []DeviceActivity `json:"activity,omitempty"`
+	DayBounds       []accountingDay  `json:"dayBounds,omitempty"`
+	UsageProjection *usageProjection `json:"usageProjection,omitempty"`
 }
 type Envelope struct {
-	Data      json.RawMessage `json:"data"`
-	Signature []byte          `json:"signature"`
+	Data      json.RawMessage  `json:"data"`
+	Signature replicaSignature `json:"signature"`
 }
 type Store struct {
 	db               *sql.DB
@@ -224,6 +227,10 @@ func openStore(dir, home string) (*Store, error) {
 			return fail(err)
 		}
 	}
+	// These are auxiliary indexes. Keep the v4 ledger usable by older collectors.
+	if _, e = db.Exec(meshSchema); e != nil {
+		return fail(e)
+	}
 	var stored string
 	if e = db.QueryRow("SELECT v FROM settings WHERE k='identity'").Scan(&stored); e != nil {
 		return fail(e)
@@ -248,17 +255,19 @@ func (s *Store) set(k, v string) error {
 }
 func verify(env Envelope) (Snapshot, error) {
 	var snap Snapshot
-	if err := json.Unmarshal(env.Data, &snap); err != nil {
+	if err := verifyReplica(env, &snap); err != nil {
 		return snap, err
-	}
-	pub, e := hex.DecodeString(snap.Origin)
-	if e != nil || len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, env.Data, env.Signature) {
-		return snap, errors.New("invalid snapshot signature")
 	}
 	if snap.Protocol != 1 || snap.Revision < 1 || snap.Observed < 1 || snap.Observed > 253402300799 || snap.PartialSources < 0 || !device.ValidPairName(snap.Name) || !replicaText(snap.OS) {
 		return snap, errors.New("invalid snapshot header")
 	}
 	var total Counts
+	if !validAccountingDays(snap) {
+		return snap, errors.New("invalid accounting day bounds")
+	}
+	if !snap.UsageProjection.valid(snap.Buckets) {
+		return snap, errors.New("invalid usage projection")
+	}
 	for _, bucket := range snap.Buckets {
 		if _, err := time.Parse(time.DateOnly, bucket.Day); err != nil || !replicaText(bucket.Agent) || !replicaText(bucket.Model) || !bucket.Counts.valid() {
 			return snap, errors.New("invalid daily usage bucket")
@@ -302,7 +311,11 @@ func verify(env Envelope) (Snapshot, error) {
 func optionalAmount(s string) bool { return s == "" || account.DecimalAmount(s) != "" }
 
 func replicaText(s string) bool {
-	return len(s) <= 4096 && strings.IndexFunc(s, func(r rune) bool {
+	return len(s) <= 4096 && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool {
+		// Join controls are used in ordinary script shaping and emoji sequences.
+		if r == '\u200c' || r == '\u200d' {
+			return false
+		}
 		return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 	}) < 0
 }
@@ -324,12 +337,7 @@ func (s *Store) acceptFrom(ctx context.Context, peerID, origin string, minimumRe
 		return err
 	}
 	defer tx.Rollback()
-	// A user may revoke a device while its signed snapshot is in flight.
-	var allowed int
-	if err = tx.QueryRowContext(ctx, "SELECT 1 FROM peers WHERE id=? AND role='peer'", peerID).Scan(&allowed); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("peer no longer authorized to replicate")
-		}
+	if err = s.authorizeReplica(ctx, tx, peerID, origin); err != nil {
 		return err
 	}
 	// Newer authentic revisions also recover this device's counter after restoring a backup.
@@ -343,6 +351,10 @@ func (s *Store) acceptFrom(ctx context.Context, peerID, origin string, minimumRe
 // Update the local signed snapshot under the same writer transaction for scans
 // and manual quota refreshes; neither may overwrite the other one's newer data.
 func (s *Store) writeSnapshot(update func(*Snapshot) error) error {
+	return s.publishSnapshot(func(_ *sql.Tx, snap *Snapshot) error { return update(snap) })
+}
+
+func (s *Store) publishSnapshot(update func(*sql.Tx, *Snapshot) error) error {
 	hostname, _ := os.Hostname()
 	name := s.setting("name", hostname)
 	tx, e := s.db.Begin()
@@ -365,8 +377,11 @@ func (s *Store) writeSnapshot(update func(*Snapshot) error) error {
 		return e
 	}
 	snap.Name = name
-	if e = update(&snap); e != nil {
+	if e = update(tx, &snap); e != nil {
 		return e
+	}
+	if snap.Origin != s.id {
+		return errors.New("cannot sign another origin's snapshot")
 	}
 	now := time.Now().Unix()
 	if len(old.Data) > 0 && now-snap.Observed < 900 {
@@ -375,7 +390,7 @@ func (s *Store) writeSnapshot(update func(*Snapshot) error) error {
 			return err
 		}
 		if bytes.Equal(data, old.Data) {
-			return nil
+			return tx.Commit()
 		}
 	}
 	snap.Observed = now
@@ -388,36 +403,64 @@ func (s *Store) writeSnapshot(update func(*Snapshot) error) error {
 	if e != nil {
 		return e
 	}
+	if len(body) > maxSnapshotBytes {
+		return errors.New("oversized snapshot envelope")
+	}
+	if e = checkSnapshotShape(data); e != nil {
+		return e
+	}
 	if _, e = tx.Exec("INSERT OR REPLACE INTO replicas VALUES(?,?,?)", s.id, snap.Revision, body); e != nil {
 		return e
 	}
 	return tx.Commit()
 }
-func (s *Store) snapshots() ([]Snapshot, error) {
-	rows, e := s.db.Query("SELECT body FROM replicas ORDER BY id")
+
+// A history page can arrive before its origin's first snapshot. A read
+// transaction keeps the cursor, the snapshot and the fine rows at one cut.
+func (s *Store) usageSources(ctx context.Context, tx *sql.Tx, host string) ([]usageSource, error) {
+	if host == "local" {
+		host = s.id
+	}
+	origins := "SELECT id FROM replicas UNION SELECT device FROM fine_usage WHERE daily=0"
+	args := []any{s.id}
+	if host != "" {
+		origins = `SELECT ? WHERE EXISTS(SELECT 1 FROM replicas WHERE id=?)
+			OR EXISTS(SELECT 1 FROM fine_usage WHERE device=? AND daily=0)`
+		args = []any{host, host, host, s.id}
+	}
+	rows, e := tx.QueryContext(ctx, `WITH origins(id) AS (`+origins+`)
+	SELECT o.id,r.body,CASE WHEN o.id=? THEN (SELECT coalesce(max(seq),0) FROM history_log)
+		ELSE coalesce((SELECT v FROM settings WHERE k='history.' || o.id),0) END
+	FROM origins o LEFT JOIN replicas r ON r.id=o.id ORDER BY o.id`, args...)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
-	var out []Snapshot
+	var out []usageSource
 	for rows.Next() {
 		var b []byte
 		var env Envelope
-		var snap Snapshot
-		if e = rows.Scan(&b); e != nil {
+		var source usageSource
+		if e = rows.Scan(&source.Origin, &b, &source.applied); e != nil {
 			return nil, e
+		}
+		if b == nil {
+			out = append(out, source)
+			continue
 		}
 		if e = json.Unmarshal(b, &env); e != nil {
 			return nil, e
 		}
-		if e = json.Unmarshal(env.Data, &snap); e != nil {
+		if e = json.Unmarshal(env.Data, &source.Snapshot); e != nil {
 			return nil, e
 		}
 		// Older collectors included OpenClaw's delivery copies in signed daily buckets.
-		snap.Buckets = slices.DeleteFunc(snap.Buckets, func(b Bucket) bool {
-			return b.Agent == "openclaw" && b.Model == openClawDeliveryMirrorModel && !b.Counts.hasUsage()
-		})
-		out = append(out, snap)
+		if source.UsageProjection == nil {
+			source.Buckets = slices.DeleteFunc(source.Buckets, func(b Bucket) bool {
+				return b.Agent == "openclaw" && b.Model == openClawDeliveryMirrorModel && !b.Counts.hasUsage()
+			})
+		}
+		out = append(out, source)
 	}
 	return out, rows.Err()
 }
@@ -448,7 +491,12 @@ type Report struct {
 }
 
 func (s *Store) report(host, from, to string) (Report, error) {
-	snaps, e := s.snapshots()
+	tx, e := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if e != nil {
+		return Report{}, e
+	}
+	defer tx.Rollback()
+	snaps, e := s.calendarUsage(tx, host, from, to)
 	if e != nil {
 		return Report{}, e
 	}
@@ -466,7 +514,7 @@ func (s *Store) reportSnapshots(snaps []Snapshot, host, from, to string) (Report
 		}
 		d := Device{ID: snap.Origin, Name: snap.Name, OS: snap.OS, Observed: snap.Observed, Local: snap.Origin == s.id, PartialSources: snap.PartialSources}
 		for _, b := range snap.Buckets {
-			if (from != "" && b.Day < from) || (to != "" && b.Day > to) {
+			if b.Day != "" && ((from != "" && b.Day < from) || (to != "" && b.Day > to)) {
 				continue
 			}
 			deviceCounts := b.Counts

@@ -29,22 +29,23 @@ const (
 // Usage is one device's tokens inside a bucket. Daily rows are account totals
 // only; they are not inside a five-minute window span.
 type Usage struct {
-	Provider    string
-	Device      string
-	Name        string
-	AccountHash string
-	Alias       string
-	Agent       string
-	Model       string
-	Start       time.Time
-	Daily       bool
-	Tokens      int64
-	CostMicros  int64
-	UnknownCost int64
-	Input       int64
-	Output      int64
-	CacheRead   int64
-	CacheWrite  int64
+	Provider      string
+	Device        string
+	Name          string
+	AccountHash   string
+	Alias         string
+	Agent         string
+	Model         string
+	Start         time.Time
+	AccountingDay string // Origin's calendar date. Empty for an undated device bucket.
+	Daily         bool
+	Tokens        int64
+	CostMicros    int64
+	UnknownCost   int64
+	Input         int64
+	Output        int64
+	CacheRead     int64
+	CacheWrite    int64
 }
 
 // Reading is one successful quota observation in the provider's own units.

@@ -56,8 +56,9 @@ const upsertClawEvidence = `INSERT INTO claw_evidence(file,id,rank,response,comp
  (rank,response,complete,actual_cost)=(excluded.rank,excluded.response,excluded.complete,excluded.actual_cost)
  WHERE (rank,response,complete,actual_cost) IS NOT (excluded.rank,excluded.response,excluded.complete,excluded.actual_cost)`
 
-const linkedClawIDs = `SELECT e.id FROM claw_evidence e JOIN claw_identities i ON i.id=e.response WHERE e.response!=''`
-const groupedClawIDs = `SELECT id FROM claw_identities UNION ` + linkedClawIDs
+const directClawIDs = `SELECT turn,id FROM claw_identities`
+const linkedClawIDs = `SELECT i.turn,e.id FROM claw_evidence e JOIN claw_identities i ON i.id=e.response WHERE e.response!=''`
+const groupedClawIDs = `SELECT id FROM (` + directClawIDs + ` UNION ALL ` + linkedClawIDs + `)`
 
 type clawQuery interface {
 	Query(string, ...any) (*sql.Rows, error)
@@ -65,6 +66,7 @@ type clawQuery interface {
 
 type clawObservation struct {
 	Bucket
+	minute       sql.NullInt64
 	id, response string
 	rank         int
 	actual       int64
@@ -73,33 +75,61 @@ type clawObservation struct {
 
 // A response ID can still occur in a retired transcript without a turn tag.
 // Associate it through any verified copy, without changing the historical row.
-func clawTurnUsage(db clawQuery, turn string) ([]Bucket, error) {
-	const query = `WITH ids AS (SELECT id FROM claw_identities WHERE turn=? UNION ` + linkedClawIDs + ` AND i.turn=?)
- SELECT s.id,s.day,s.agent,s.model,s.input,s.output,s.hit,s.written,s.cost,s.unknown_cost,s.events,
+func clawTurnUsage(db clawQuery, turn string, emit func(clawObservation)) error {
+	direct, linked := directClawIDs, linkedClawIDs
+	var args []any
+	if turn != "" {
+		direct += " WHERE turn=?"
+		linked += " AND i.turn=?"
+		args = []any{turn, turn}
+	}
+	query := `WITH ids AS (` + direct + ` UNION ` + linked + `)
+ SELECT ids.turn,s.id,s.day,s.agent,s.model,s.input,s.output,s.hit,s.written,s.cost,s.unknown_cost,s.events,m.minute,
  COALESCE(e.rank,1),COALESCE(e.response,''),COALESCE(e.complete,0),COALESCE(e.actual_cost,0)
- FROM ids JOIN samples s ON s.id=ids.id LEFT JOIN claw_evidence e ON e.id=s.id AND e.file=s.file ORDER BY `
-	rows, err := db.Query(query+strings.ReplaceAll(samplePriority, "file", "s.file")+",s.id", turn, turn)
+ FROM ids JOIN samples s ON s.id=ids.id LEFT JOIN claw_evidence e ON e.id=s.id AND e.file=s.file
+ LEFT JOIN sample_minute m ON m.file=s.file AND m.id=s.id
+ ORDER BY ids.turn,` + strings.ReplaceAll(samplePriority, "file", "s.file") + ",s.id"
+	rows, err := db.Query(query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
+	var current string
 	var records []clawObservation
+	flush := func() error {
+		selected, err := selectClawUsage(records)
+		if err != nil {
+			return err
+		}
+		for _, row := range selected {
+			emit(row)
+		}
+		records = records[:0]
+		return nil
+	}
 	for rows.Next() {
 		var r clawObservation
-		err := rows.Scan(&r.id, &r.Day, &r.Agent, &r.Model, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite,
-			&r.CostMicros, &r.UnknownCost, &r.Events, &r.rank, &r.response, &r.complete, &r.actual)
+		var key string
+		err := rows.Scan(&key, &r.id, &r.Day, &r.Agent, &r.Model, &r.Input, &r.Output, &r.CacheRead, &r.CacheWrite,
+			&r.CostMicros, &r.UnknownCost, &r.Events, &r.minute, &r.rank, &r.response, &r.complete, &r.actual)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !r.Counts.valid() {
-			return nil, errors.New("invalid stored OpenClaw usage")
+			return errors.New("invalid stored OpenClaw usage")
 		}
+		if key != current && len(records) > 0 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		current = key
 		records = append(records, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	return selectClawUsage(records)
+	return flush()
 }
 
 func sameClawRequest(a, b clawObservation) bool {
@@ -117,7 +147,7 @@ func clawObservationTokens(records []clawObservation) (int64, error) {
 	return total.tokens(), nil
 }
 
-func selectClawUsage(records []clawObservation) ([]Bucket, error) {
+func selectClawUsage(records []clawObservation) ([]clawObservation, error) {
 	// New rollouts expose both the provider response ID and the thread's
 	// cumulative position. Earlier copies may retain only one of those keys.
 	aliases := map[string]string{}
@@ -223,11 +253,7 @@ func selectClawUsage(records []clawObservation) ([]Bucket, error) {
 			}
 		}
 	}
-	buckets := make([]Bucket, 0, len(selected))
-	for _, r := range selected {
-		buckets = append(buckets, r.Bucket)
-	}
-	return buckets, nil
+	return selected, nil
 }
 
 func preferClawFallback(a, b clawObservation, requestPrefix bool) bool {
@@ -239,36 +265,6 @@ func preferClawFallback(a, b clawObservation, requestPrefix bool) bool {
 		return x > y
 	}
 	return a.rank > b.rank
-}
-
-func allClawUsage(db *sql.DB) ([]Bucket, error) {
-	rows, err := db.Query("SELECT DISTINCT turn FROM claw_identities ORDER BY turn")
-	if err != nil {
-		return nil, err
-	}
-	var turns []string
-	for rows.Next() {
-		var turn string
-		if err := rows.Scan(&turn); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		turns = append(turns, turn)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	var buckets []Bucket
-	for _, turn := range turns {
-		group, err := clawTurnUsage(db, turn)
-		if err != nil {
-			return nil, err
-		}
-		buckets = append(buckets, group...)
-	}
-	return buckets, nil
 }
 
 // Existing append cursors update the cached daily aggregate rather than
@@ -291,21 +287,16 @@ func (d *clawAggregateDelta) owner(id string) (string, error) {
 }
 
 func (d *clawAggregateDelta) group(turn string, sign int64) error {
-	b, err := clawTurnUsage(d.tx, turn)
-	if err != nil {
-		return err
-	}
-	for _, row := range b {
-		d.cache.addBucket(row, sign)
-	}
-	return nil
+	return clawTurnUsage(d.tx, turn, func(row clawObservation) {
+		d.cache.addBucket(row.Bucket, sign)
+	})
 }
 
 func (d *clawAggregateDelta) before(x sample) error {
 	turns := []string{x.clawTurn}
 	response := clawResponseID(x)
 	ids := []string{x.id, response}
-	if response != "" && x.clawTurn != "" && !d.ids[response] {
+	if response != "" && x.clawTurn != "" {
 		rows, err := d.tx.Query("SELECT DISTINCT id FROM claw_evidence WHERE response=? AND response!=''", response)
 		if err != nil {
 			return err

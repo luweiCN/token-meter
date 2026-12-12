@@ -152,8 +152,11 @@ func PlannerModelUsage(now time.Time, provider string, usage []Usage) []ModelUsa
 		if !row.Start.Before(cutoff) {
 			observed.model.RecentMix.Add(mix)
 		}
-		if input := mix.PromptTotal(); input > 0 {
-			day := row.Start.In(time.Local).Format(time.DateOnly)
+		day := row.AccountingDay
+		if day == "" && row.Device == "" {
+			day = row.Start.Format(time.DateOnly)
+		}
+		if input := mix.PromptTotal(); input > 0 && day != "" {
 			counts := observed.days[day]
 			counts.total += input
 			counts.hit += mix.CacheRead

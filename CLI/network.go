@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,9 +45,11 @@ func (s *Store) versions() (map[string]int64, error) {
 	return v, rows.Err()
 }
 func (s *Store) handler() http.Handler {
+	slots := make(chan struct{}, maxParallelPeers)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		planPreview := r.Method == http.MethodPost && r.URL.Path == device.QuotaPlanPath
-		if r.Method != http.MethodGet && !planPreview {
+		meshPost := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, meshPath+"/")
+		if r.Method != http.MethodGet && !planPreview && !meshPost {
 			http.Error(w, "GET required", 405)
 			return
 		}
@@ -56,8 +57,9 @@ func (s *Store) handler() http.Handler {
 			http.Error(w, "TLS required", 403)
 			return
 		}
+		peerID := device.RemoteID(*r.TLS)
 		var role string
-		if s.db.QueryRow("SELECT role FROM peers WHERE id=? AND role IN ('peer','viewer')", device.RemoteID(*r.TLS)).Scan(&role) != nil {
+		if s.db.QueryRow("SELECT role FROM peers WHERE id=? AND role IN ('peer','viewer')", peerID).Scan(&role) != nil {
 			http.Error(w, "unpaired", 403)
 			return
 		}
@@ -118,10 +120,33 @@ func (s *Store) handler() http.Handler {
 			http.Error(w, "replication requires peer access", 403)
 			return
 		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			http.Error(w, "replication busy", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == meshPath || strings.HasPrefix(r.URL.Path, meshPath+"/") {
+			s.serveMesh(w, r, peerID)
+			return
+		}
 		if r.URL.Path == "/v1/history" {
-			after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-			if r.URL.Query().Get("after") != "" && err != nil {
+			after, err := historyAfter(r)
+			if err != nil {
 				http.Error(w, "invalid history cursor", 400)
+				return
+			}
+			canServeHistory := func() bool {
+				err := requireReview(r.Context(), s.db, peerID, s.id, "")
+				if errors.Is(err, errHistoryConflict) {
+					http.Error(w, "history review required", http.StatusConflict)
+				} else if err != nil {
+					http.Error(w, "storage unavailable", http.StatusInternalServerError)
+				}
+				return err == nil
+			}
+			if !canServeHistory() {
 				return
 			}
 			env, err := s.signedHistory(after, historyPage)
@@ -129,7 +154,15 @@ func (s *Store) handler() http.Handler {
 				http.Error(w, "storage unavailable", 500)
 				return
 			}
-			json.NewEncoder(w).Encode(env)
+			body, err := json.Marshal(env)
+			if err != nil {
+				http.Error(w, "history unavailable", 500)
+				return
+			}
+			if !canServeHistory() {
+				return
+			}
+			writeMeshBody(w, append(body, '\n'))
 			return
 		}
 		if r.URL.Path == "/v1/versions" {
@@ -146,8 +179,7 @@ func (s *Store) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		var data []byte
-		e := s.db.QueryRow("SELECT body FROM replicas WHERE id=?", id).Scan(&data)
+		data, e := s.snapshotEnvelope(r.Context(), id)
 		if errors.Is(e, sql.ErrNoRows) {
 			http.NotFound(w, r)
 			return
@@ -156,65 +188,39 @@ func (s *Store) handler() http.Handler {
 			http.Error(w, "storage unavailable", 500)
 			return
 		}
-		w.Write(data)
+		writeMeshBody(w, data)
 	})
 }
-func (s *Store) pull(ctx context.Context, peer peerRoute) error {
-	c, e := s.peerClient(peer, 45*time.Second)
-	if e != nil {
-		return e
-	}
-	defer c.CloseIdleConnections()
-	base := peer.BaseURL() + "/v1/"
-	var versions map[string]int64
-	if e = s.checkOutboundGrant(ctx, peer.ID, false); e != nil {
-		return e
-	}
-	if e = device.FetchJSON(ctx, c, base+"versions", 1<<20, &versions); e != nil {
-		return e
-	}
-	if len(versions) > 4096 {
-		return errors.New("too many device snapshots")
-	}
-	known, e := s.versions()
-	if e != nil {
-		return e
-	}
-	for origin, rev := range versions {
-		if !device.ValidID(origin) || rev < 1 {
-			return errors.New("invalid snapshot inventory")
-		}
-		if known[origin] >= rev {
-			continue
-		}
-		if e = s.checkOutboundGrant(ctx, peer.ID, false); e != nil {
-			return e
-		}
-		var env Envelope
-		if e = device.FetchJSON(ctx, c, base+"snapshots/"+origin, 64<<20, &env); e != nil {
-			return e
-		}
-		if e = s.acceptFrom(ctx, peer.ID, origin, rev, env); e != nil {
-			return e
-		}
-	}
-	return s.pullHistory(ctx, c, peer.ID, base)
-}
 func (s *Store) sync(ctx context.Context) error {
-	peers, e := s.peerRoutes(ctx, "", false)
-	if e != nil {
-		return e
+	peers, err := s.peerRoutes(ctx, "", false)
+	if err != nil {
+		return err
 	}
-	var errs []error
-	for _, peer := range peers {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := s.pull(ctx, peer)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("sync %.12s: %w", peer.ID, err))
-		}
-		errs = append(errs, s.recordPeerAttempt(ctx, peer.ID, err))
+	indices := make(chan int, len(peers))
+	for i := range peers {
+		indices <- i
+	}
+	close(indices)
+	errs := make([]error, len(peers))
+	var workers sync.WaitGroup
+	for range min(len(peers), maxParallelPeers) {
+		workers.Go(func() {
+			for i := range indices {
+				if ctx.Err() != nil {
+					return
+				}
+				peer := peers[i]
+				err := s.syncPeer(ctx, peer)
+				if err != nil {
+					err = fmt.Errorf("sync %.12s: %w", peer.ID, err)
+				}
+				errs[i] = errors.Join(err, s.recordPeerAttempt(ctx, peer.ID, err))
+			}
+		})
+	}
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return errors.Join(append(errs, s.writeReport())...)
 }

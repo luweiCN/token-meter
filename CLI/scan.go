@@ -280,9 +280,11 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 			for _, row := range cached {
 				delta.cache.addBucket(row, 1)
 			}
-			unchanged, err = tx.Prepare("SELECT 1 FROM samples s WHERE file=? AND id=? AND " + columns + " IS (?,?,?,?,?,?,?,?,?,?) " +
+			unchanged, err = tx.Prepare("SELECT (SELECT minute FROM sample_minute m WHERE m.file=s.file AND m.id=s.id) " +
+				"FROM samples s WHERE file=? AND id=? AND " + columns + " IS (?,?,?,?,?,?,?,?,?,?) " +
 				"AND (?=0 OR EXISTS(SELECT 1 FROM claw_evidence e WHERE e.file=s.file AND e.id=s.id AND (e.rank,e.response,e.complete,e.actual_cost) IS (?,?,?,?))) " +
-				"AND (?='' OR EXISTS(SELECT 1 FROM claw_identities i WHERE i.id=s.id AND i.turn=?))")
+				"AND (?='' OR EXISTS(SELECT 1 FROM claw_identities i WHERE i.id=s.id AND i.turn=? " +
+				"AND (?='' OR (SELECT turn FROM claw_identities WHERE id=?)=i.turn)))")
 			if err != nil {
 				return err
 			}
@@ -316,10 +318,14 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 		}
 		args := []any{src.path, x.id, x.day, x.agent, x.model, x.Input, x.Output, x.CacheRead, x.CacheWrite, x.CostMicros, x.UnknownCost, x.Events}
 		if delta != nil {
-			var one int
-			err := unchanged.QueryRow(append(args, wantEvidence, rank, response, x.clawComplete, cost, x.clawTurn, x.clawTurn)...).Scan(&one)
+			var minute sql.NullInt64
+			err := unchanged.QueryRow(append(args, wantEvidence, rank, response, x.clawComplete, cost, x.clawTurn, x.clawTurn, response, response)...).Scan(&minute)
 			if err == nil {
-				return nil
+				// A timestamp can be backfilled or corrected within the same day.
+				if !minute.Valid || minute.Int64 != x.fineStart() {
+					_, err = noteSampleMinute(tx, src.path, x)
+				}
+				return err
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return err
@@ -347,9 +353,15 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 		}
 		for _, id := range []string{x.id, response} {
 			if id != "" && x.clawTurn != "" {
-				if _, err = identity.Exec(id, x.clawTurn); err != nil {
+				res, err = identity.Exec(id, x.clawTurn)
+				if err != nil {
 					return err
 				}
+				n, err = res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				changed = changed || n != 0
 			}
 		}
 		res, err = evidence.Exec(src.path, x.id, rank, response, x.clawComplete, cost)
@@ -607,6 +619,7 @@ func (s *Store) scan() error {
 	if e != nil {
 		return e
 	}
+	var rebuild bucketMap
 	if b == nil {
 		b, e = bucketRows(s.db, `WITH unique_events AS (SELECT *,row_number() OVER (PARTITION BY id ORDER BY `+samplePriority+`) AS n FROM samples
  WHERE id NOT IN (`+groupedClawIDs+`))
@@ -614,26 +627,9 @@ func (s *Store) scan() error {
 		if e != nil {
 			return e
 		}
-		grouped, err := allClawUsage(s.db)
-		if err != nil {
-			return err
-		}
-		if len(grouped) != 0 {
-			sums := bucketMap{}
-			for _, row := range b {
-				sums.addBucket(row, 1)
-			}
-			for _, row := range grouped {
-				sums.addBucket(row, 1)
-			}
-			b = sums.buckets()
-		}
-		cached, e := json.Marshal(b)
-		if e != nil {
-			return e
-		}
-		if _, e = s.db.Exec("INSERT OR REPLACE INTO local_aggregate VALUES(1,?)", cached); e != nil {
-			return e
+		rebuild = bucketMap{}
+		for _, row := range b {
+			rebuild.addBucket(row, 1)
 		}
 	}
 	members, missingActivity, activityError := localActivity(s.db, day(first), day(today))
@@ -641,35 +637,45 @@ func (s *Store) scan() error {
 	if activityError != nil {
 		log.Printf("local device activity: %v", activityError)
 	}
-	path := filepath.Join(s.home, ".token-meter", "tokenmeter.sqlite")
-	if _, err := os.Stat(path); err == nil {
-		local, err := readDB(path)
-		if err != nil {
+	if _, e = s.captureQuotaHistory(); e != nil {
+		return e
+	}
+	var desired map[fineKey]historyFine
+	var legacy []Bucket
+	recorded := make(map[usageDayKey]Counts)
+	e = s.withDesktopLedger(func(tx *sql.Tx) error {
+		var err error
+		desired, err = s.desiredFine(tx, recorded, rebuild)
+		if err != nil || tx == nil {
 			return err
 		}
-		defer local.Close()
-		tx, err := local.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		legacy, err := bucketRows(tx, `SELECT usage_date,provider_id,model_canonical,sum(tokens_input),sum(tokens_output),sum(tokens_cache_read),sum(tokens_cache_write_5m+tokens_cache_write_1h),sum(cost_usd_micros),sum(cost_unknown_events),sum(token_unreported_events),sum(events_count),sum(credits_picos) FROM daily_rollup WHERE provider_id NOT IN ('openclaw','hermes') GROUP BY usage_date,provider_id,model_canonical`)
+		// Read rollups and the events behind them from one desktop revision.
+		legacy, err = bucketRows(tx, `SELECT usage_date,provider_id,model_canonical,sum(tokens_input),sum(tokens_output),sum(tokens_cache_read),sum(tokens_cache_write_5m+tokens_cache_write_1h),sum(cost_usd_micros),sum(cost_unknown_events),sum(token_unreported_events),sum(events_count),sum(credits_picos) FROM daily_rollup WHERE provider_id NOT IN ('openclaw','hermes') GROUP BY usage_date,provider_id,model_canonical`)
 		if err != nil {
 			return fmt.Errorf("desktop usage ledger: %w", err)
 		}
-		b = append(b, legacy...)
 		desktopMembers, err := desktopActivity(context.Background(), tx, first, today.AddDate(0, 0, 1))
 		if err != nil {
 			log.Printf("desktop device activity: %v", err)
 			incompleteActivity = true
 		}
 		members = append(members, desktopMembers...)
-		if err := tx.Commit(); err != nil {
+		return nil
+	})
+	if e != nil {
+		return e
+	}
+	if rebuild != nil {
+		b = rebuild.buckets()
+		cached, err := json.Marshal(b)
+		if err != nil {
 			return err
 		}
-	} else if !os.IsNotExist(err) {
-		return err
+		if _, e = s.db.Exec("INSERT OR REPLACE INTO local_aggregate VALUES(1,?)", cached); e != nil {
+			return e
+		}
 	}
+	b = append(b, legacy...)
 	sort.Slice(b, func(i, j int) bool {
 		a, c := b[i], b[j]
 		if a.Day != c.Day {
@@ -680,21 +686,18 @@ func (s *Store) scan() error {
 		}
 		return a.Model < c.Model
 	})
-	if e = s.writeSnapshot(func(snap *Snapshot) error {
+	activity := activityWindows(today, members, b, missingActivity, incompleteActivity)
+	if e = s.publishSnapshot(func(tx *sql.Tx, snap *Snapshot) error {
+		if err := s.applyLocalFine(tx, desired); err != nil {
+			return err
+		}
 		quotas, err := s.readQuotas()
 		if err != nil {
 			return err
 		}
-		snap.Buckets, snap.Quotas, snap.PartialSources = b, quotas, len(failures)
-		snap.Activity = activityWindows(today, members, b, missingActivity, incompleteActivity)
-		return nil
+		snap.Quotas, snap.PartialSources, snap.Activity = quotas, len(failures), activity
+		return snap.recordProjection(tx, b, desired, recorded)
 	}); e != nil {
-		return e
-	}
-	if e = s.observeQuotas(); e != nil {
-		return e
-	}
-	if e = s.projectHistory(); e != nil {
 		return e
 	}
 	if e = s.writeReport(); e != nil {
@@ -713,7 +716,7 @@ func (s *Store) writeReport() error {
 		return e
 	}
 	defer tx.Rollback()
-	snaps, e := s.snapshots()
+	snaps, e := s.calendarUsage(tx, "", "", "")
 	if e != nil {
 		return e
 	}

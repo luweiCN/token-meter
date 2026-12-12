@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"math/big"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -63,9 +61,10 @@ DROP TABLE account_identity_v3;
 PRAGMA user_version=4;`
 
 type historyBatch struct {
-	Protocol int         `json:"protocol"`
-	Origin   string      `json:"origin"`
-	Ops      []historyOp `json:"ops"`
+	Protocol int        `json:"protocol"`
+	Origin   string     `json:"origin"`
+	Ops      historyOps `json:"ops"`
+	proof    []byte
 }
 
 type historyOp struct {
@@ -118,6 +117,7 @@ type historyIdentity struct {
 type windowFilter struct {
 	from, to         time.Time
 	hasFrom, hasTo   bool
+	fromDay, toDay   string
 	subDay           bool
 	device, model    string
 	provider         string
@@ -128,6 +128,28 @@ type windowFilter struct {
 	viewerPlanner    bool
 	viewerWindow     string
 	viewerSavedPlans bool
+	missingUsage     map[string][]usageGap
+}
+
+type usageGap struct {
+	provider, model string
+	start, end      time.Time
+}
+
+func (filter windowFilter) incompleteUsage(item windowusage.Account, window windowusage.Estimate) bool {
+	recorded := window.RecordedUsage
+	if recorded == nil {
+		return false
+	}
+	for _, link := range item.Links {
+		for _, gap := range filter.missingUsage[link.ID] {
+			if gap.provider == "" || gap.provider == item.Provider && gap.start.Before(recorded.Through) &&
+				gap.end.After(recorded.From) && windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.model) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type windowReport struct {
@@ -228,13 +250,14 @@ type windowModel struct {
 	Provider   string `json:"provider,omitempty"`
 }
 
+func (s sample) fineStart() int64 { return s.at.Unix() / 300 * 300 }
+
 func noteSampleMinute(tx *sql.Tx, file string, sample sample) (bool, error) {
 	if sample.at.IsZero() {
 		return false, nil
 	}
-	minute := sample.at.UTC().Unix() / 300 * 300
 	res, err := tx.Exec(`INSERT INTO sample_minute(file,id,minute) VALUES(?,?,?)
-		ON CONFLICT(file,id) DO UPDATE SET minute=excluded.minute WHERE minute!=excluded.minute`, file, sample.id, minute)
+		ON CONFLICT(file,id) DO UPDATE SET minute=excluded.minute WHERE minute!=excluded.minute`, file, sample.id, sample.fineStart())
 	if err != nil {
 		return false, err
 	}
@@ -243,28 +266,27 @@ func noteSampleMinute(tx *sql.Tx, file string, sample sample) (bool, error) {
 }
 
 func (s *Store) observeQuotas() error {
+	reconcile, err := s.captureQuotaHistory()
+	if err != nil || !reconcile {
+		return err
+	}
+	return s.projectHistory()
+}
+
+func (s *Store) captureQuotaHistory() (bool, error) {
 	needsReconcile, err := s.migrateLegacyCodexIdentity()
 	if err != nil {
-		return err
+		return false, err
 	}
 	hash, email := account.CodexLogin(s.home)
 	if err := account.RememberIdentity(s.home, "codex", hash, email, time.Now()); err != nil {
-		return err
-	}
-	if err := s.importIdentityFile(); err != nil {
-		return err
+		return false, err
 	}
 	snaps, err := account.Read(s.home)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := s.recordQuotaSnapshots(snaps); err != nil {
-		return err
-	}
-	if needsReconcile {
-		return s.projectHistory()
-	}
-	return nil
+	return needsReconcile, s.recordQuotaSnapshots(snaps)
 }
 
 func (s *Store) recordQuotaSnapshots(snaps []account.Snapshot) error {
@@ -556,14 +578,20 @@ func (s *Store) importIdentityFile() error {
 }
 
 func (s *Store) projectHistory() error {
-	if err := s.importIdentityFile(); err != nil {
-		return err
-	}
-	epoch, err := s.historyEpoch()
+	unlock, err := lockScan(s.dir, 30*time.Second)
 	if err != nil {
 		return err
 	}
-	desired, err := s.desiredFine(epoch)
+	defer unlock()
+	if err := s.importIdentityFile(); err != nil {
+		return err
+	}
+	var desired map[fineKey]historyFine
+	err = s.withDesktopLedger(func(desktop *sql.Tx) error {
+		var err error
+		desired, err = s.desiredFine(desktop, nil, nil)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -572,6 +600,13 @@ func (s *Store) projectHistory() error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = s.applyLocalFine(tx, desired); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) applyLocalFine(tx *sql.Tx, desired map[fineKey]historyFine) error {
 	localTimeline, err := loadDeviceIdentityTimeline(tx, s.id)
 	if err != nil {
 		return err
@@ -583,22 +618,25 @@ func (s *Store) projectHistory() error {
 	if err != nil {
 		return err
 	}
+	// A change of model, time or account moves the primary key. A receiver
+	// can disconnect between pages, so retire old keys before publishing new ones.
+	for key, row := range current {
+		if _, keep := desired[key]; keep {
+			continue
+		}
+		if err = deleteFine(tx, row); err != nil {
+			return err
+		}
+	}
 	for key, row := range desired {
 		if old, ok := current[key]; ok && old == row {
-			delete(current, key)
 			continue
 		}
 		if err = upsertFine(tx, row); err != nil {
 			return err
 		}
-		delete(current, key)
 	}
-	for _, row := range current {
-		if err = deleteFine(tx, row); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return nil
 }
 
 func reconcileLocalQuotaHashes(tx *sql.Tx, deviceID string, timeline map[string][]identityPoint) error {
@@ -668,14 +706,44 @@ func (row historyFine) key() fineKey {
 	return fineKey{row.Start, row.Agent, row.Model, row.AccountHash, row.Source}
 }
 
-func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
+func (s *Store) withDesktopLedger(read func(*sql.Tx) error) error {
+	path := filepath.Join(s.home, ".token-meter", "tokenmeter.sqlite")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return read(nil)
+	} else if err != nil {
+		return err
+	}
+	db, err := readDB(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return read(tx)
+}
+
+func (s *Store) desiredFine(local *sql.Tx, recorded map[usageDayKey]Counts, rebuild bucketMap) (map[fineKey]historyFine, error) {
+	epoch, err := s.historyEpoch()
+	if err != nil {
+		return nil, err
+	}
 	timeline, err := loadDeviceIdentityTimeline(s.db, s.id)
 	if err != nil {
 		return nil, err
 	}
 	agy := newAntigravityFineProjection(s, epoch, timeline["antigravity"])
 	rows := map[fineKey]historyFine{}
-	add := func(row historyFine) {
+	add := func(row historyFine, date string) {
+		if recorded != nil && date != "" {
+			key := usageDayKey{date, row.Agent, row.Model}
+			counts := recorded[key]
+			counts.add(row.counts())
+			recorded[key] = counts
+		}
 		row.Device = s.id
 		if provider := windowusage.ProviderForAgent(row.Agent); provider != "antigravity" && row.Start >= epoch {
 			row.AccountHash = hashAt(timeline, provider, row.Start, epoch)
@@ -692,24 +760,27 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 		}
 		rows[key] = row
 	}
-	desktop := filepath.Join(s.home, ".token-meter", "tokenmeter.sqlite")
-	cliOnlyPaired := false
-	if _, err = os.Stat(desktop); err == nil {
-		cliOnlyPaired = true
-		local, err := readDB(desktop)
+	if local != nil {
+		sessionColumns, err := columns(local, "agent_sessions")
 		if err != nil {
-			return nil, err
-		}
-		defer local.Close()
-		agySession := "''"
-		var hasSessionTimes bool
-		if err = local.QueryRow(`SELECT count(*)=2 FROM pragma_table_info('agent_sessions')
-			WHERE name IN ('source_session_key','session_started_at')`).Scan(&hasSessionTimes); err != nil {
 			return nil, fmt.Errorf("desktop usage ledger: %w", err)
+		}
+		agySession := "''"
+		active := ""
+		if sessionColumns["status"] {
+			active = " WHERE s.status != 'deleted'"
+		}
+		eventColumns, err := columns(local, "usage_events")
+		if err != nil {
+			return nil, fmt.Errorf("desktop usage ledger: %w", err)
+		}
+		unpriced := "e.cost_usd_micros IS NULL AND (e.tokens_input+e.tokens_output+e.tokens_cache_read+e.tokens_cache_write_5m+e.tokens_cache_write_1h)>0"
+		if eventColumns["cost_source"] && eventColumns["tokens_reported"] && eventColumns["credits_picos"] {
+			unpriced = desktopUnknownCost
 		}
 		// Swift can fall back to the session start for an undated generation.
 		// The ledger records the start to the second and events to milliseconds.
-		if hasSessionTimes {
+		if sessionColumns["source_session_key"] && sessionColumns["session_started_at"] {
 			agySession = `CASE WHEN s.source_kind='antigravity_sqlite'
 				AND e.observed_epoch_ms/1000 != unixepoch(s.session_started_at) THEN coalesce(s.source_session_key,'') ELSE '' END`
 		}
@@ -717,13 +788,12 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 			SELECT e.*, ` + agySession + ` AS agy_session,
 				coalesce(nullif(s.provider_id,''), s.source_kind) AS agent,
 				coalesce(e.model_canonical,'') AS model
-			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id)
+			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id` + active + `)
 			SELECT (observed_epoch_ms/1000/300)*300, agent, model,
 			agy_session, '', '', CASE WHEN agy_session!='' THEN observed_epoch_ms ELSE 0 END,
 			sum(e.tokens_input), sum(e.tokens_output), sum(e.tokens_cache_read),
 			sum(e.tokens_cache_write_5m+e.tokens_cache_write_1h), sum(coalesce(e.cost_usd_micros,0)),
-			sum(CASE WHEN e.cost_usd_micros IS NULL AND (e.tokens_input+e.tokens_output+e.tokens_cache_read+e.tokens_cache_write_5m+e.tokens_cache_write_1h)>0 THEN 1 ELSE 0 END),
-			count(*)
+			sum(CASE WHEN ` + unpriced + ` THEN 1 ELSE 0 END), count(*), ''
 			FROM entries e WHERE agent NOT IN ('openclaw','hermes')
 			GROUP BY 1,2,3,4,7`)
 		if err != nil {
@@ -732,24 +802,40 @@ func (s *Store) desiredFine(epoch int64) (map[fineKey]historyFine, error) {
 		if err = scanFine(queried, "desktop", agy, add); err != nil {
 			return nil, err
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
 	}
 	priority := strings.ReplaceAll(samplePriority, "file", "s.file")
 	queried, err := s.db.Query(`WITH ranked AS (
-		SELECT m.minute AS start, s.file, s.id, s.agent, s.model, s.input, s.output, s.hit, s.written, s.cost, s.unknown_cost, s.events,
+		SELECT m.minute AS start, s.file, s.id, s.day, s.agent, s.model, s.input, s.output, s.hit, s.written, s.cost, s.unknown_cost, s.events,
 			row_number() OVER (PARTITION BY s.id ORDER BY `+priority+`) AS n
-		FROM sample_minute m JOIN samples s ON s.file=m.file AND s.id=m.id
-		WHERE (?=0 OR s.agent IN ('openclaw','hermes')))
+		FROM samples s LEFT JOIN sample_minute m ON s.file=m.file AND s.id=m.id
+		WHERE (?=0 OR s.agent IN ('openclaw','hermes')) AND (s.agent='openclaw' OR m.minute IS NOT NULL)
+			AND s.id NOT IN (`+groupedClawIDs+`))
 		SELECT start, agent, model, CASE WHEN agent IN ('antigravity','antigravity-cli') THEN file ELSE '' END,
 			CASE WHEN agent IN ('antigravity','antigravity-cli') THEN id ELSE '' END,
 			CASE WHEN agent IN ('antigravity','antigravity-cli') THEN coalesce((SELECT fingerprint FROM indexed_sources WHERE file=ranked.file),'') ELSE '' END, 0,
-			sum(input), sum(output), sum(hit), sum(written), sum(cost), sum(unknown_cost), sum(events)
-		FROM ranked WHERE n=1 GROUP BY 1,2,3,4,5,6`, boolArg(cliOnlyPaired))
+			sum(input), sum(output), sum(hit), sum(written), sum(cost), sum(unknown_cost), sum(events), day
+		FROM ranked WHERE n=1 AND start IS NOT NULL GROUP BY 1,2,3,4,5,6,day`, boolArg(local != nil))
 	if err != nil {
 		return nil, err
 	}
 	if err = scanFine(queried, "cli", agy, add); err != nil {
+		return nil, err
+	}
+	// Select the requests and reconcile their costs before testing for a
+	// timestamp. A timed completion cannot stand in for an undated winner.
+	err = clawTurnUsage(s.db, "", func(r clawObservation) {
+		if rebuild != nil {
+			rebuild.addBucket(r.Bucket, 1)
+		}
+		if r.minute.Valid {
+			add(historyFine{
+				Start: r.minute.Int64, Agent: r.Agent, Model: r.Model, Source: "cli",
+				Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheWrite: r.CacheWrite,
+				CostMicros: r.CostMicros, UnknownCost: r.UnknownCost, Events: r.Events,
+			}, r.Day)
+		}
+	})
+	if err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -762,14 +848,14 @@ func boolArg(value bool) int {
 	return 0
 }
 
-func scanFine(rows *sql.Rows, source string, agy *antigravityFineProjection, add func(historyFine)) error {
+func scanFine(rows *sql.Rows, source string, agy *antigravityFineProjection, add func(historyFine, string)) error {
 	defer rows.Close()
 	for rows.Next() {
 		var row historyFine
-		var sessionOrFile, id, revision string
+		var sessionOrFile, id, revision, date string
 		var observedMillis int64
 		if err := rows.Scan(&row.Start, &row.Agent, &row.Model, &sessionOrFile, &id, &revision, &observedMillis,
-			&row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
+			&row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events, &date); err != nil {
 			return err
 		}
 		if sessionOrFile != "" && windowusage.ProviderForAgent(row.Agent) == "antigravity" {
@@ -780,7 +866,7 @@ func scanFine(rows *sql.Rows, source string, agy *antigravityFineProjection, add
 			}
 		}
 		row.Source = source
-		add(row)
+		add(row, date)
 	}
 	return rows.Err()
 }
@@ -807,6 +893,13 @@ func localFine(tx *sql.Tx, deviceID string) (map[fineKey]historyFine, error) {
 }
 
 func upsertFine(tx *sql.Tx, row historyFine) error {
+	if err := writeFine(tx, row); err != nil {
+		return err
+	}
+	return logHistory(tx, "fine", row)
+}
+
+func writeFine(tx *sql.Tx, row historyFine) error {
 	daily := 0
 	if row.Daily {
 		daily = 1
@@ -818,19 +911,20 @@ func upsertFine(tx *sql.Tx, row historyFine) error {
 		cost=excluded.cost, unknown_cost=excluded.unknown_cost, events=excluded.events, daily=excluded.daily`,
 		row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source,
 		row.Input, row.Output, row.CacheRead, row.CacheWrite, row.CostMicros, row.UnknownCost, row.Events, daily)
-	if err != nil {
-		return err
-	}
-	return logHistory(tx, "fine", row)
+	return err
 }
 
 func deleteFine(tx *sql.Tx, row historyFine) error {
-	_, err := tx.Exec(`DELETE FROM fine_usage WHERE device=? AND start=? AND agent=? AND model=? AND account_hash=? AND source=?`,
-		row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source)
-	if err != nil {
+	if err := removeFine(tx, row); err != nil {
 		return err
 	}
 	return logHistory(tx, "fine-delete", row)
+}
+
+func removeFine(tx *sql.Tx, row historyFine) error {
+	_, err := tx.Exec(`DELETE FROM fine_usage WHERE device=? AND start=? AND agent=? AND model=? AND account_hash=? AND source=?`,
+		row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source)
+	return err
 }
 
 func logHistory(tx *sql.Tx, kind string, body any) error {
@@ -912,14 +1006,52 @@ func (s *Store) signedHistory(after int64, limit int) (Envelope, error) {
 	if err != nil {
 		return Envelope{}, err
 	}
+	return s.signHistory(batch)
+}
+
+func (s *Store) signHistory(batch historyBatch) (Envelope, error) {
+	if batch.Origin != s.id {
+		return Envelope{}, errors.New("cannot sign another origin's history")
+	}
+	if _, err := batch.mutations(); err != nil {
+		return Envelope{}, err
+	}
 	data, err := json.Marshal(batch)
 	if err != nil {
 		return Envelope{}, err
 	}
-	return Envelope{Data: data, Signature: ed25519.Sign(s.key, data)}, nil
+	env := Envelope{Data: data, Signature: ed25519.Sign(s.key, data)}
+	// Old readers interpret any short page as EOF, so never truncate this response.
+	if body, err := json.Marshal(env); err != nil || len(body)+1 > maxHistoryBytes {
+		return Envelope{}, errors.New("oversized history page")
+	}
+	return env, nil
+}
+
+func (s *Store) localHistoryPage(after int64, limit int) (Envelope, int64, error) {
+	batch, err := s.historyBatch(after, limit)
+	if err != nil {
+		return Envelope{}, after, err
+	}
+	size := 0
+	for i, op := range batch.Ops {
+		size += len(op.Body) + 128
+		if size > 1<<20 {
+			if i == 0 {
+				return Envelope{}, after, errors.New("oversized history record")
+			}
+			batch.Ops = batch.Ops[:i]
+			break
+		}
+	}
+	env, err := s.signHistory(batch)
+	return env, after + int64(len(batch.Ops)), err
 }
 
 func (s *Store) historyBatch(after int64, limit int) (historyBatch, error) {
+	if after < 0 {
+		return historyBatch{}, errors.New("invalid history cursor")
+	}
 	if limit <= 0 || limit > historyPage {
 		limit = historyPage
 	}
@@ -935,173 +1067,14 @@ func (s *Store) historyBatch(after int64, limit int) (historyBatch, error) {
 		if err = rows.Scan(&op.Seq, &op.Kind, &body); err != nil {
 			return historyBatch{}, err
 		}
+		if op.Seq != after+1 {
+			return historyBatch{}, errors.New("non-contiguous local history")
+		}
+		after = op.Seq
 		op.Body = json.RawMessage(body)
 		batch.Ops = append(batch.Ops, op)
 	}
 	return batch, rows.Err()
-}
-
-func verifyHistory(env Envelope) (historyBatch, error) {
-	var batch historyBatch
-	if err := json.Unmarshal(env.Data, &batch); err != nil {
-		return batch, err
-	}
-	pub, err := hexDecodeKey(batch.Origin)
-	if err != nil || !ed25519.Verify(pub, env.Data, env.Signature) || batch.Protocol != historyProtocol {
-		return batch, errors.New("invalid history signature")
-	}
-	return batch, nil
-}
-
-func hexDecodeKey(origin string) ([]byte, error) {
-	pub, err := hex.DecodeString(origin)
-	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return nil, errors.New("invalid history origin")
-	}
-	return pub, nil
-}
-
-func (s *Store) applyHistory(ctx context.Context, origin string, batch historyBatch) error {
-	if batch.Origin != origin || batch.Protocol != historyProtocol {
-		return errors.New("history origin does not match peer")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	cursor, err := settingTx(tx, "history."+origin)
-	if err != nil {
-		return err
-	}
-	last := cursor
-	for _, op := range batch.Ops {
-		if op.Seq <= last {
-			continue
-		}
-		if err = applyHistoryOp(tx, origin, op); err != nil {
-			return err
-		}
-		last = op.Seq
-	}
-	if last != cursor {
-		if _, err = tx.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, "history."+origin, strconv.FormatInt(last, 10)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
-func settingTx(tx *sql.Tx, key string) (int64, error) {
-	var value string
-	err := tx.QueryRow(`SELECT v FROM settings WHERE k=?`, key).Scan(&value)
-	if errors.Is(err, sql.ErrNoRows) || value == "" {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	return strconv.ParseInt(value, 10, 64)
-}
-
-func applyHistoryOp(tx *sql.Tx, origin string, op historyOp) error {
-	switch op.Kind {
-	case "fine":
-		var row historyFine
-		if err := json.Unmarshal(op.Body, &row); err != nil {
-			return err
-		}
-		row.Device = origin
-		return upsertFineUnchecked(tx, row)
-	case "fine-delete":
-		var row historyFine
-		if err := json.Unmarshal(op.Body, &row); err != nil {
-			return err
-		}
-		row.Device = origin
-		_, err := tx.Exec(`DELETE FROM fine_usage WHERE device=? AND start=? AND agent=? AND model=? AND account_hash=? AND source=?`,
-			row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source)
-		return err
-	case "quota":
-		var row historyQuota
-		if err := json.Unmarshal(op.Body, &row); err != nil {
-			return err
-		}
-		row.Device = origin
-		_, err := tx.Exec(`INSERT INTO quota_read(
-			provider, account_hash, alias, device, window_id, label, observed,
-			used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(provider, device, window_id, observed) DO UPDATE SET
-			account_hash=excluded.account_hash, alias=excluded.alias, label=excluded.label,
-			used_percent=excluded.used_percent, remaining_percent=excluded.remaining_percent,
-			reset_at=excluded.reset_at, duration_sec=excluded.duration_sec,
-			balance=excluded.balance, balance_unit=excluded.balance_unit`,
-			row.Provider, row.AccountHash, row.Alias, row.Device, row.WindowID, row.Label, row.Observed,
-			row.Used, row.Remaining, row.ResetAt, row.Duration, row.Balance, row.BalanceUnit)
-		return err
-	case "identity":
-		var row historyIdentity
-		if err := json.Unmarshal(op.Body, &row); err != nil {
-			return err
-		}
-		row.Device = origin
-		_, err := tx.Exec(`INSERT OR IGNORE INTO account_identity(provider, device, account_hash, email, observed) VALUES(?,?,?,?,?)`,
-			row.Provider, row.Device, row.Hash, row.Email, row.Observed)
-		return err
-	default:
-		return fmt.Errorf("unknown history record %q", op.Kind)
-	}
-}
-
-func upsertFineUnchecked(tx *sql.Tx, row historyFine) error {
-	daily := 0
-	if row.Daily {
-		daily = 1
-	}
-	_, err := tx.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,unknown_cost,events,daily)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(device,start,agent,model,account_hash,source) DO UPDATE SET
-		input=excluded.input, output=excluded.output, hit=excluded.hit, written=excluded.written,
-		cost=excluded.cost, unknown_cost=excluded.unknown_cost, events=excluded.events, daily=excluded.daily`,
-		row.Device, row.Start, row.Agent, row.Model, row.AccountHash, row.Source,
-		row.Input, row.Output, row.CacheRead, row.CacheWrite, row.CostMicros, row.UnknownCost, row.Events, daily)
-	return err
-}
-
-func (s *Store) pullHistory(ctx context.Context, client *http.Client, origin, base string) error {
-	if !device.ValidID(origin) {
-		return errors.New("invalid history origin")
-	}
-	cursor, _ := strconv.ParseInt(s.setting("history."+origin, "0"), 10, 64)
-	for {
-		var env Envelope
-		err := device.FetchJSON(ctx, client, fmt.Sprintf("%shistory?after=%d", base, cursor), 32<<20, &env)
-		if err != nil {
-			if strings.Contains(err.Error(), "HTTP 404") {
-				return nil
-			}
-			return err
-		}
-		batch, err := verifyHistory(env)
-		if err != nil {
-			return err
-		}
-		if err = s.applyHistory(ctx, origin, batch); err != nil {
-			return err
-		}
-		if len(batch.Ops) == 0 {
-			return nil
-		}
-		last := batch.Ops[len(batch.Ops)-1].Seq
-		if last <= cursor {
-			return errors.New("history did not advance")
-		}
-		cursor = last
-		if len(batch.Ops) < historyPage {
-			return nil
-		}
-	}
 }
 
 func (s *Store) windowsCommand(args []string, details bool) error {
@@ -1157,6 +1130,12 @@ func parseWindowFilter(from, to, deviceID, model, provider string) (windowFilter
 		return filter, err
 	}
 	filter.to, filter.hasTo = toTime, hasTo
+	if filter.hasFrom && !filter.subDay {
+		filter.fromDay = from
+	}
+	if filter.hasTo && !subDay {
+		filter.toDay = to
+	}
 	filter.subDay = filter.subDay || subDay
 	if deviceID != "" && !device.ValidID(deviceID) && deviceID != "local" {
 		return filter, errors.New("invalid device")
@@ -1182,25 +1161,30 @@ func parseWindowBound(value string, end bool) (time.Time, bool, bool, error) {
 	return instant, true, true, nil
 }
 
+func withWindowCounts(usage windowusage.Usage, counts Counts) windowusage.Usage {
+	usage.Tokens, usage.CostMicros, usage.UnknownCost = counts.tokens(), counts.CostMicros, counts.UnknownCost
+	usage.Input, usage.Output = counts.Input, counts.Output
+	usage.CacheRead, usage.CacheWrite = counts.CacheRead, counts.CacheWrite
+	return usage
+}
+
 func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	names := map[string]string{}
-	snaps, err := s.snapshots()
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return windowReport{}, err
+	}
+	defer tx.Rollback()
+	sources, err := s.usageSources(ctx, tx, "")
 	if err != nil {
 		return windowReport{}, err
 	}
 	hostname, _ := os.Hostname()
 	names[s.id] = s.setting("name", hostname)
-	dailyByDevice := map[string][]Bucket{}
-	for _, snap := range snaps {
-		names[snap.Origin] = snap.Name
-		if !filter.viewerQuotas || filter.viewerPlanner {
-			dailyByDevice[snap.Origin] = append(dailyByDevice[snap.Origin], snap.Buckets...)
-		} else {
-			for _, bucket := range snap.Buckets {
-				if bucket.Day == filter.viewerDay && windowusage.ProviderForAgent(bucket.Agent) == "antigravity" {
-					dailyByDevice[snap.Origin] = append(dailyByDevice[snap.Origin], bucket)
-				}
-			}
+	for _, source := range sources {
+		if source.Name != "" {
+			names[source.Origin] = source.Name
 		}
 	}
 	if names[s.id] == "" {
@@ -1213,7 +1197,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			aliases[s.id+"\x00"+provider] = alias
 		}
 	}
-	timeline, err := loadIdentityTimeline(s.db)
+	timeline, err := loadIdentityTimeline(tx)
 	if err != nil {
 		return windowReport{}, err
 	}
@@ -1238,7 +1222,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			}
 		}
 	}
-	rows, err := s.db.Query(`SELECT provider, account_hash, alias, device, window_id, label, observed,
+	rows, err := tx.Query(`SELECT provider, account_hash, alias, device, window_id, label, observed,
 		used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit FROM quota_read`)
 	if err != nil {
 		return windowReport{}, err
@@ -1293,93 +1277,109 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		return windowReport{}, err
 	}
 	rows.Close()
-	fineRows, err := s.db.Query(`SELECT device, start, agent, model, account_hash, input, output, hit, written, cost, unknown_cost, events FROM fine_usage WHERE daily=0`)
-	if err != nil {
-		return windowReport{}, err
-	}
-	defer fineRows.Close()
 	var segment, totals, plannerHistory []windowusage.Usage
 	providerHistory := map[string][]windowusage.Usage{}
 	priceBook, priceErr := prices(s.home)
-	type fineCoverKey struct{ device, day, agent, model string }
-	fineCovered := map[fineCoverKey]bool{}
+	partial := false
+	filter.missingUsage = make(map[string][]usageGap)
 	deviceID := filter.device
 	if deviceID == "local" {
 		deviceID = s.id
 	}
-	for fineRows.Next() {
-		var row historyFine
-		if err = fineRows.Scan(&row.Device, &row.Start, &row.Agent, &row.Model, &row.AccountHash, &row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events); err != nil {
+	for _, source := range sources {
+		c, err := source.coverage(ctx, tx, nil)
+		if err != nil {
 			return windowReport{}, err
 		}
-		start := time.Unix(row.Start, 0).UTC()
-		fineDay := day(start.In(time.Local))
-		provider := windowusage.ProviderForAgent(row.Agent)
-		if provider == "" {
-			provider = row.Agent
+		device := source.Origin
+		if c.behind || source.Revision == 0 || source.PartialSources > 0 {
+			filter.missingUsage[device] = []usageGap{{}}
 		}
-		if provider == "antigravity" {
-			row.AccountHash = agyHistory.usageHash(row.Device, row.AccountHash, start.Add(5*time.Minute))
+		if deviceID == "" || deviceID == device {
+			partial = partial || c.partial
 		}
-		fineCovered[fineCoverKey{row.Device, fineDay, row.Agent, row.Model}] = true
-		usage := windowusage.Usage{
-			Provider: provider, Device: row.Device, Name: names[row.Device], AccountHash: row.AccountHash,
-			Alias: aliases[row.Device+"\x00"+provider], Agent: row.Agent, Model: row.Model,
-			Start: start, Tokens: row.Input + row.Output + row.CacheRead + row.CacheWrite,
-			CostMicros: row.CostMicros, UnknownCost: row.UnknownCost,
-			Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+		var split map[*usageDay]bool
+		if !filter.subDay && !filter.viewerQuotas {
+			split = c.accountSplits(filter.fromDay, filter.toDay)
 		}
-		if priceErr == nil && row.UnknownCost > 0 && row.UnknownCost == row.Events && row.CostMicros == 0 {
-			counts := Counts{Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite}
-			if cost, ok := priceBook.estimateUnpricedBucket(row.Model, counts); ok {
-				usage.CostMicros, usage.UnknownCost = cost, 0
-			}
-		}
-		if provider != "antigravity" || row.AccountHash != "" {
-			segment = append(segment, usage)
-		}
-		if filter.viewerPlanner && provider == filter.provider && provider != "antigravity" {
-			plannerHistory = append(plannerHistory, usage)
-		}
-		if filter.details && defaultPlanModels[provider] != nil {
-			providerHistory[provider] = append(providerHistory[provider], usage)
-		}
-		if (filter.viewerQuotas && fineDay == filter.viewerDay) || (!filter.viewerQuotas && usageMatches(usage, filter, deviceID)) {
-			totals = append(totals, usage)
-		}
-	}
-	if err = fineRows.Err(); err != nil {
-		return windowReport{}, err
-	}
-	fineRows.Close()
-	note := ""
-	for device, buckets := range dailyByDevice {
-		for _, bucket := range buckets {
-			if fineCovered[fineCoverKey{device, bucket.Day, bucket.Agent, bucket.Model}] {
+		for _, f := range c.rows {
+			if c.superseded(f) {
 				continue
 			}
+			row := f.historyFine
+			start := time.Unix(row.Start, 0).UTC()
+			calendar := f.day == nil || !f.day.calendarOnly
+			provider := windowusage.ProviderForAgent(row.Agent)
+			if provider == "" {
+				provider = row.Agent
+			}
+			if provider == "antigravity" {
+				row.AccountHash = agyHistory.usageHash(row.Device, row.AccountHash, start.Add(5*time.Minute))
+			}
+			usage := withWindowCounts(windowusage.Usage{
+				Provider: provider, Device: row.Device, Name: names[row.Device], AccountHash: row.AccountHash,
+				Alias: aliases[row.Device+"\x00"+provider], Agent: row.Agent, Model: row.Model,
+				Start: start, AccountingDay: f.date(),
+			}, row.counts())
+			if priceErr == nil && row.UnknownCost > 0 && row.UnknownCost == row.Events && row.CostMicros == 0 {
+				counts := Counts{Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite}
+				if cost, ok := priceBook.estimateUnpricedBucket(row.Model, counts); ok {
+					usage.CostMicros, usage.UnknownCost = cost, 0
+				}
+			}
+			if provider != "antigravity" || row.AccountHash != "" {
+				segment = append(segment, usage)
+			}
+			if calendar && filter.viewerPlanner && provider == filter.provider && provider != "antigravity" {
+				plannerHistory = append(plannerHistory, usage)
+			}
+			if calendar && filter.details && defaultPlanModels[provider] != nil {
+				providerHistory[provider] = append(providerHistory[provider], usage)
+			}
+			if split[f.day] {
+				// Reconcile the reported amounts, independently of segment estimates.
+				usage.CostMicros, usage.UnknownCost = row.CostMicros, row.UnknownCost
+			}
+			if (calendar || filter.subDay || split[f.day]) && usageMatches(usage, filter, deviceID, f.first, f.last, start) {
+				totals = append(totals, usage)
+			}
+		}
+		for _, d := range c.days {
+			bucket := d.Bucket
+			bucket.Counts = d.calendarRemainder()
 			provider := windowusage.ProviderForAgent(bucket.Agent)
 			if provider == "" {
 				provider = bucket.Agent
 			}
+			if d.partial || bucket.Events != 0 {
+				filter.missingUsage[device] = append(filter.missingUsage[device], usageGap{provider, d.Model, d.start, d.end})
+			}
+			if filter.subDay {
+				if d.ambiguous {
+					partial = true
+					continue
+				}
+				bucket.Counts = d.remainder
+			}
+			if bucket.Counts.fineFields() == (Counts{}) {
+				continue
+			}
 			if filter.viewerPlanner && provider != filter.provider {
 				continue
 			}
-			day, err := time.ParseInLocation(time.DateOnly, bucket.Day, time.Local)
-			if err != nil {
+			if filter.viewerQuotas && !filter.viewerPlanner && provider != "antigravity" {
 				continue
 			}
-			if !dayOverlaps(day, filter) {
-				continue
+			start, end := d.start, d.end
+			if !d.bounded || filter.subDay {
+				partial = true
 			}
-			usage := windowusage.Usage{
+			usage := withWindowCounts(windowusage.Usage{
 				Provider: provider, Device: device, Name: names[device], Alias: aliases[device+"\x00"+provider],
-				Agent: bucket.Agent, Model: bucket.Model, Start: day, Daily: true,
-				Tokens: bucket.tokens(), CostMicros: bucket.CostMicros, UnknownCost: bucket.UnknownCost,
-				Input: bucket.Input, Output: bucket.Output, CacheRead: bucket.CacheRead, CacheWrite: bucket.CacheWrite,
-			}
+				Agent: bucket.Agent, Model: bucket.Model, Start: start, AccountingDay: bucket.Day, Daily: true,
+			}, bucket.Counts)
 			if provider == "antigravity" {
-				usage.AccountHash = agyHistory.usageHash(device, "", antigravityDayEnd(day, device == s.id))
+				usage.AccountHash = agyHistory.usageHash(device, "", end)
 			}
 			if filter.viewerPlanner {
 				if provider != "antigravity" {
@@ -1390,19 +1390,29 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			if filter.details && defaultPlanModels[provider] != nil {
 				providerHistory[provider] = append(providerHistory[provider], usage)
 			}
-			if !usageMatches(usage, filter, deviceID) {
+			if split[d] {
+				if d.remainder.fineFields() == (Counts{}) {
+					continue
+				}
+				usage = withWindowCounts(usage, d.remainder)
+			}
+			if !usageMatches(usage, filter, deviceID, bucket.Day, bucket.Day, end) {
 				continue
 			}
 			totals = append(totals, usage)
-			if filter.subDay {
-				note = "上线前其他设备只有按天数据，已把重叠的整天计入。"
-			}
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return windowReport{}, err
+	}
+	note := ""
+	if partial {
+		note = "部分来源缺少记账日边界或分时数据与日汇总不一致，统计可能不完整。"
 	}
 	now := time.Now()
 	labels := readWindowLabels(s.home)
 	if filter.viewerQuotas {
-		report := windowReport{viewerReadings: antigravityViewerReadings(readings, timeline["antigravity"])}
+		report := windowReport{Note: note, viewerReadings: antigravityViewerReadings(readings, timeline["antigravity"])}
 		readings = publishedAntigravityReadings(readings, report.viewerReadings, filter.viewerAGY)
 		var planner *quotaPlannerCatalog
 		var plans map[string]tokenPlan
@@ -1455,10 +1465,12 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	}
 	type modelKey struct{ device, model string }
 	combined := map[modelKey]windowModel{}
+	var unknownCost int64
 	for _, usage := range totals {
 		if filter.provider != "" && usage.Provider != filter.provider {
 			continue
 		}
+		unknownCost += usage.UnknownCost
 		key := modelKey{usage.Device, usage.Model}
 		row := combined[key]
 		row.Model, row.DeviceID, row.DeviceName = usage.Model, usage.Device, displayName(names, usage.Device)
@@ -1467,6 +1479,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		row.CostMicros += usage.CostMicros
 		row.Daily = row.Daily || usage.Daily
 		combined[key] = row
+	}
+	if unknownCost > 0 {
+		report.Note += fmt.Sprintf("本次统计范围内尚有 %d 笔用量未计价，合计费用仅包含已计价部分。", unknownCost)
 	}
 	for _, row := range combined {
 		report.Models = append(report.Models, row)
@@ -1538,9 +1553,16 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 			Incomplete: window.Incomplete, ReadingAt: window.ReadingAt.UTC().Format(time.RFC3339),
 			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices, WorthSpent: window.WorthSpent,
 		}
+		missing := filter.incompleteUsage(item, window)
+		row.Incomplete = row.Incomplete || missing
 		if grouped && (filter.details || filter.viewerQuotas) {
 			row.Valuation, row.Basis = window.Valuation, window.Basis
 			row.RecordedUsage = window.RecordedUsage
+			if missing {
+				usage := *window.RecordedUsage
+				usage.Partial = true
+				row.RecordedUsage = &usage
+			}
 			if planner != nil {
 				row.PlannerModels = planner.models(item, window)
 				pool := windowusage.AntigravityWindowPool(window.ID)
@@ -1619,7 +1641,10 @@ func readWindowLabels(home string) map[string]string {
 	return labels
 }
 
-func usageMatches(usage windowusage.Usage, filter windowFilter, deviceID string) bool {
+func usageMatches(usage windowusage.Usage, filter windowFilter, deviceID, first, last string, end time.Time) bool {
+	if filter.viewerQuotas {
+		return first != "" && first == last && first == filter.viewerDay
+	}
 	if deviceID != "" && usage.Device != deviceID {
 		return false
 	}
@@ -1629,27 +1654,19 @@ func usageMatches(usage windowusage.Usage, filter windowFilter, deviceID string)
 	if filter.provider != "" && usage.Provider != filter.provider {
 		return false
 	}
-	if usage.Daily {
+	if !datesWithin(first, last, filter.fromDay, filter.toDay) {
+		return false
+	}
+	if filter.fromDay == "" && filter.hasFrom && usage.Start.Before(filter.from) {
+		return false
+	}
+	if filter.toDay != "" || !filter.hasTo {
 		return true
 	}
-	if filter.hasFrom && usage.Start.Before(filter.from) {
-		return false
+	if usage.Daily {
+		return !end.After(filter.to)
 	}
-	if filter.hasTo && !usage.Start.Before(filter.to) {
-		return false
-	}
-	return true
-}
-
-func dayOverlaps(day time.Time, filter windowFilter) bool {
-	next := day.AddDate(0, 0, 1)
-	if filter.hasFrom && !next.After(filter.from) {
-		return false
-	}
-	if filter.hasTo && !day.Before(filter.to) {
-		return false
-	}
-	return true
+	return usage.Start.Before(filter.to)
 }
 
 func displayName(names map[string]string, id string) string {

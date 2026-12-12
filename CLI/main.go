@@ -77,6 +77,10 @@ func (s *Store) usage(ctx context.Context, args []string) error {
 	}
 	fmt.Println()
 	for _, d := range r.Devices {
+		if d.Observed == 0 {
+			fmt.Printf("  %s  %d tokens  (partial usage, no snapshot)\n", d.ID, d.Tokens)
+			continue
+		}
 		fmt.Printf("  %s (%s)  %d tokens  as of %s\n", d.Name, d.OS, d.Tokens, time.Unix(d.Observed, 0).Local().Format(time.RFC3339))
 		if d.PartialSources > 0 {
 			fmt.Printf("    %d sources could not be refreshed\n", d.PartialSources)
@@ -166,7 +170,7 @@ func (s *Store) command(ctx context.Context, args []string) error {
 		}
 
 	case "account":
-		if len(args) == 3 && args[1] != "" && args[2] != "" {
+		if len(args) == 3 && args[1] != "" && args[2] != "" && replicaText(args[2]) {
 			return s.set("account."+args[1], args[2])
 		}
 	case "config":
