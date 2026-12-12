@@ -1,4 +1,4 @@
-import type { TokenPlanInput, TokenPlanPreview } from '../api.js';
+import type { TokenPlanEstimate, TokenPlanInput, TokenPlanPreview } from '../api.js';
 
 export type TokenQuotaPool = NonNullable<TokenPlanInput['pool']>;
 
@@ -19,7 +19,14 @@ export type TokenEstimatorScope = TokenPlanPreview['scope'] & {
   pool?: TokenQuotaPool;
   poolLabel?: string;
   providerOnly?: boolean;
+  budgetSource?: 'window' | 'historicalWindow' | 'credits';
 };
+
+export function usesFullBudget(estimate: TokenPlanEstimate | undefined, budget: number | undefined) {
+  return budget !== undefined && budget > 0 && estimate?.budgetMicros === budget && estimate.totalCostMicros === budget &&
+    estimate.totalTokens !== undefined && !estimate.error && estimate.allocations.length > 0 &&
+    estimate.allocations.every(row => row.mode === 'share' && !row.issue);
+}
 
 export const TOKEN_MILLION = 1_000_000;
 const unitDigits: Readonly<Record<string, number>> = { k: 3, m: 6, b: 9, t: 12, 万: 4, 亿: 8 };

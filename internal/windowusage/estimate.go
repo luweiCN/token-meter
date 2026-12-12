@@ -1,0 +1,255 @@
+package windowusage
+
+import (
+	"math"
+	"slices"
+	"time"
+)
+
+type EstimateKind string
+
+const (
+	EstimateCurrent     EstimateKind = "current"
+	EstimateHistorical  EstimateKind = "historical"
+	EstimateReading     EstimateKind = "reading"
+	EstimateFirst       EstimateKind = "first"
+	EstimateUnavailable EstimateKind = "unavailable"
+)
+
+type EstimateContext struct {
+	Kind     EstimateKind     `json:"kind"`
+	From     string           `json:"from,omitempty"`
+	Through  string           `json:"through,omitempty"`
+	Previous *PreviousReading `json:"previous,omitempty"`
+}
+
+type PreviousReading struct {
+	At               time.Time `json:"at"`
+	RemainingPercent *float64  `json:"remainingPercent,omitempty"`
+	Adjacent         bool      `json:"adjacent,omitempty"`
+}
+
+// Search outside the presentation group too. A device label can separate
+// observations of the same login, and older rows can have no owner at all.
+func hasPriorEvidence(account Account, window Estimate, readings []Reading, usage []Usage) bool {
+	for _, r := range readings {
+		if r.Provider == account.Provider && r.WindowID == window.ID && r.At.Before(window.ReadingAt) &&
+			(r.AccountHash == "" || r.AccountHash == account.Hash || r.IdentityConflict) {
+			return true
+		}
+	}
+	for _, row := range usage {
+		if (row.AccountHash == "" || row.AccountHash == account.Hash) && row.Start.Before(window.ReadingAt) &&
+			usageProvider(row) == account.Provider && ModelMatchesWindow(account.Provider, window.ID, row.Model) {
+			return true
+		}
+	}
+	return false
+}
+
+func differentPeriod(a, b Reading) bool {
+	return a.Duration > 0 && b.Duration > 0 && a.Duration != b.Duration
+}
+
+// Only the estimate may look outside its presentation group. Use the same
+// split and attribution rules as Project, at this group's observation time.
+func loginHistory(latest Reading, groups []*accountGroup) ([]quotaCycle, []Reading) {
+	var readings, amounts []Reading
+	var usage []Usage
+	for _, group := range groups {
+		for _, r := range group.readings {
+			if r.Provider != latest.Provider || r.AccountHash != latest.AccountHash || r.At.After(latest.At) {
+				continue
+			}
+			if isCreditBalance(r) || r.WindowID != latest.WindowID {
+				if latest.Provider == "qoder" && (isCreditBalance(r) || r.HasPercent) {
+					return nil, nil
+				}
+				continue
+			}
+			if r.HasPercent {
+				readings = append(readings, r)
+			} else if r.Balance != "" {
+				amounts = append(amounts, r)
+			}
+		}
+		for _, row := range group.segment {
+			if row.AccountHash == latest.AccountHash && usageProvider(row) == latest.Provider &&
+				!row.Start.Add(usageBucket).After(latest.At) && ModelMatchesWindow(latest.Provider, latest.WindowID, row.Model) {
+				usage = append(usage, row)
+			}
+		}
+	}
+	slices.SortFunc(usage, func(a, b Usage) int { return a.Start.Compare(b.Start) })
+	cycles := splitSegments(readings)
+	measureCycles(cycles, usage)
+	return cycles, amounts
+}
+
+func measureCycles(cycles []quotaCycle, usage []Usage) {
+	for i := range cycles {
+		c := &cycles[i]
+		latest := map[string]float64{}
+		for _, r := range c.readings {
+			latest[r.Device] = r.Used
+		}
+		low, high := c.last().Used, c.last().Used
+		for _, used := range latest {
+			low, high = min(low, used), max(high, used)
+		}
+		c.conflict = high-low >= ConflictPoints || i > 0 && !cycles[i-1].last().At.Before(c.readings[0].At)
+		if len(c.readings) > 1 && c.anchored() {
+			c.samples = percentageSamples(c.readings, cycleUsage(usage, cycles, i))
+		}
+	}
+}
+
+// A duration alone can disprove membership, but cannot locate a reset
+// between two observations. Keep such readings without manufacturing a span.
+func (c quotaCycle) anchored() bool {
+	first, last := c.readings[0], c.last()
+	if c.earliestReset.IsZero() || !last.At.Before(c.earliestReset) {
+		return false
+	}
+	if c.duration <= 0 {
+		return !first.ResetAt.IsZero() && MatchingReset(first.ResetAt, last.ResetAt)
+	}
+	return c.fits(last)
+}
+
+// A device alias or a login inferred by Assign is not an observation of
+// the owner of a reading. Check the original observations before extrapolating.
+func verifiedCycle(latest Reading, cycle []Reading) bool {
+	for i, r := range cycle {
+		if r.IdentityConflict || r.AccountHash != latest.AccountHash || r.At.IsZero() ||
+			differentPeriod(latest, r) ||
+			r.Remaining < 0 || r.Remaining > 100 || math.Abs(r.Used+r.Remaining-100) > 1e-6 ||
+			(!r.ResetAt.IsZero() && !r.At.Before(r.ResetAt)) {
+			return false
+		}
+		if i > 0 && r.At.Equal(cycle[i-1].At) && math.Abs(r.Remaining-cycle[i-1].Remaining) > 1e-6 {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *EstimateContext) observePrevious(r, latest Reading) {
+	if c.Previous != nil && !r.At.After(c.Previous.At) {
+		return
+	}
+	previous := &PreviousReading{At: r.At.UTC()}
+	if r.HasPercent {
+		previous.RemainingPercent = &r.Remaining
+	}
+	if latest.Duration > 0 && r.Duration == latest.Duration && !latest.ResetAt.IsZero() && !r.ResetAt.IsZero() {
+		start := latest.ResetAt.Add(-latest.Duration)
+		previous.Adjacent = !r.At.Before(r.ResetAt.Add(-r.Duration)) && r.At.Before(r.ResetAt) &&
+			!r.ResetAt.After(latest.At) && MatchingReset(r.ResetAt, start)
+	}
+	c.Previous = previous
+	if c.Kind == EstimateUnavailable {
+		c.Kind = EstimateReading
+	}
+}
+
+func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Reading, peers []*accountGroup) {
+	context := &EstimateContext{Kind: EstimateUnavailable}
+	open.EstimateContext = context
+	current := history[len(history)-1]
+	latest := current.last()
+	if latest.AccountHash == "" || latest.At.After(now) || open.Conflict ||
+		(!open.ResetAt.IsZero() && !now.Before(open.ResetAt)) {
+		return
+	}
+	for _, r := range amounts {
+		// A newer amount without a percentage supersedes this device's reading.
+		if r.AccountHash == latest.AccountHash && !r.IdentityConflict && r.At.After(latest.At) {
+			return
+		}
+	}
+	if len(peers) > 1 {
+		if !verifiedCycle(latest, current.readings) {
+			return
+		}
+		history, amounts = loginHistory(latest, peers)
+		if len(history) == 0 {
+			return
+		}
+	}
+	last := len(history) - 1
+	head := history[last]
+	if head.conflict || !head.last().At.Equal(latest.At) || !verifiedCycle(latest, head.readings) ||
+		head.readings[0].At.After(current.readings[0].At) || (!head.earliestReset.IsZero() && !now.Before(head.earliestReset)) {
+		return
+	}
+	var periodChange time.Time
+	for _, r := range amounts {
+		if r.AccountHash == latest.AccountHash && differentPeriod(latest, r) && r.At.After(periodChange) {
+			periodChange = r.At
+		}
+	}
+	if !head.readings[0].At.After(periodChange) {
+		return
+	}
+	start := latest.ResetAt.Add(-latest.Duration)
+	for _, r := range amounts {
+		if r.AccountHash != latest.AccountHash || r.IdentityConflict || !r.At.After(periodChange) {
+			continue
+		}
+		if r.At.Before(head.readings[0].At) && r.At.Before(start) && latest.Duration > 0 {
+			context.observePrevious(r, latest)
+		}
+	}
+	if value := currentWindowValuation(latest.Remaining, current.samples); value != nil {
+		open.Valuation, context.Kind = value, EstimateCurrent
+	} else if last == 0 && len(amounts) == 0 && head.readings[0].At.Equal(latest.At) &&
+		(latest.Provider != "antigravity" || AntigravityWindowPool(latest.WindowID) != "") &&
+		latest.Duration > 0 && !latest.ResetAt.IsZero() && !start.After(latest.At) {
+		context.Kind = EstimateFirst
+	}
+	// The history search is independent of the number of charted cycles.
+	canBorrow := open.Valuation == nil && latest.Duration > 0 && head.anchored()
+	for i := last - 1; i >= 0; i-- {
+		if !history[i].readings[0].At.After(periodChange) || !open.considerHistory(latest, history[i+1], history[i], canBorrow) {
+			break
+		}
+	}
+}
+
+func (open *Estimate) considerHistory(latest Reading, next, cycle quotaCycle, canBorrow bool) bool {
+	last := cycle.last()
+	// A change of period is a boundary, even if an older period matches again.
+	if (cycle.duration > 0 && latest.Duration > 0 && cycle.duration != latest.Duration) || !last.At.Before(next.readings[0].At) {
+		return false
+	}
+	context := open.EstimateContext
+	// AGY can rebase an allowance before its scheduled reset on a plan change.
+	rebase := latest.Provider == "antigravity" && !cycle.latestReset.IsZero() &&
+		(MatchingReset(cycle.latestReset, next.earliestReset) || cycle.latestReset.Sub(next.readings[0].At) >= crossDeviceResetTolerance)
+	if cycle.conflict || !verifiedCycle(latest, cycle.readings) {
+		return !rebase
+	}
+	context.observePrevious(last, latest)
+	if !canBorrow || rebase {
+		return false
+	}
+	if cycle.duration != latest.Duration {
+		return true
+	}
+	value := currentWindowValuation(latest.Remaining, cycle.samples)
+	if value == nil {
+		return true
+	}
+	// The original sample structs belong to basis.previous / basis.earlier.
+	// Only the projection carries historical markers. Model rows stay read-only.
+	value.Samples = slices.DeleteFunc(slices.Clone(value.Samples), func(s MeterSample) bool {
+		return (s.Tokens == nil || s.TokenExcluded) && (s.CostMicros == nil || s.CostExcluded)
+	})
+	for i := range value.Samples {
+		value.Samples[i].Historical = true
+	}
+	context.From, context.Through = value.Samples[0].FromAt, value.Samples[len(value.Samples)-1].ToAt
+	open.Valuation, context.Kind = value, EstimateHistorical
+	return false
+}

@@ -15,30 +15,46 @@ enum QuotaHealth: Equatable {
     }
 }
 
+extension QuotaValuation.Sample {
+    static let percentageStep = 5.0
+    static let tolerance = 0.000001
+
+    var measuredStepCost: Int64? {
+        guard historical != true, costExcluded != true, from >= 0, to <= 100 + Self.tolerance,
+              abs(to - from - Self.percentageStep) < Self.tolerance,
+              let costMicros, costMicros >= 0 else { return nil }
+        return costMicros
+    }
+}
+
 struct QuotaComparison {
     let currentMicros: Double
     let referenceMicros: Double
     let referenceRounds: Int
+    let progressDifferenceMicros: Int64?
 
-    private static let step = 5.0
-    private static let epsilon = 0.000001
+    private static let step = QuotaValuation.Sample.percentageStep
+    private static let epsilon = QuotaValuation.Sample.tolerance
 
     var deltaPercent: Double { (currentMicros / referenceMicros - 1) * 100 }
     var isShrink: Bool { deltaPercent <= -10 + Self.epsilon }
     var isStable: Bool { !isShrink && deltaPercent < 10 - Self.epsilon }
 
-    init?(_ basis: QuotaWindowBasis?) {
+    init?(_ basis: QuotaWindowBasis?, progress: Double? = nil) {
         guard let basis else { return nil }
         let current = Self.priced(basis.current.samples)
-        let history = ([basis.previous?.samples] + (basis.earlier ?? []).map(\.samples)).prefix(4)
-        let comparable = history.compactMap { round -> (current: Double, reference: Double)? in
+        let history = [basis.previous?.samples] + (basis.earlier ?? []).prefix(2).map(\.samples)
+        let comparable = history.compactMap { round -> (current: Double, reference: Double, difference: Double?)? in
             var overlap = 0.0
             var currentCost = 0.0
             var referenceCost = 0.0
+            var contiguous = true
             for reference in Self.priced(round) {
                 for sample in current {
-                    let length = min(sample.to, reference.to) - max(sample.from, reference.from)
+                    let start = max(sample.from, reference.from)
+                    let length = min(sample.to, reference.to) - start
                     guard length > Self.epsilon else { continue }
+                    if abs(start - overlap) > Self.epsilon { contiguous = false }
                     let fraction = length / Self.step
                     overlap += length
                     currentCost += sample.cost * fraction
@@ -47,20 +63,23 @@ struct QuotaComparison {
             }
             guard overlap >= 2 * Self.step - Self.epsilon, referenceCost > 0 else { return nil }
             let scale = 100 / overlap
-            return (currentCost * scale, referenceCost * scale)
+            // The progress badge needs continuous measured coverage from 0% to the official reading.
+            let covered = contiguous && progress.map { abs(overlap - $0) < Self.epsilon } == true
+            return (currentCost * scale, referenceCost * scale, covered ? currentCost - referenceCost : nil)
         }
         guard comparable.count >= 2 else { return nil }
         let count = Double(comparable.count)
         referenceMicros = comparable.reduce(0) { $0 + $1.reference } / count
         currentMicros = comparable.reduce(0) { $0 + $1.current } / count
         referenceRounds = comparable.count
+        let differences = comparable.compactMap(\.difference)
+        progressDifferenceMicros = differences.count == referenceRounds
+            ? Int64(exactly: (differences.reduce(0, +) / count).rounded()) : nil
     }
 
     private static func priced(_ samples: [QuotaValuation.Sample]?) -> [(from: Double, to: Double, cost: Double)] {
         (samples ?? []).compactMap { sample in
-            guard sample.costExcluded != true, sample.from >= 0, sample.to <= 100 + epsilon,
-                  abs(sample.to - sample.from - step) < epsilon,
-                  let cost = sample.costMicros, cost >= 0 else { return nil }
+            guard let cost = sample.measuredStepCost else { return nil }
             return (sample.from, sample.to, Double(cost))
         }
     }
@@ -78,7 +97,7 @@ struct QuotaSampleInterval: Identifiable {
     private(set) var models: [QuotaWindowUsage.Model]?
 
     private init?(_ sample: QuotaValuation.Sample) {
-        guard sample.from >= 0, sample.to > sample.from, sample.to <= 100.01,
+        guard sample.historical != true, sample.from >= 0, sample.to > sample.from, sample.to <= 100.01,
               let start = sample.fromAt.flatMap(UsageDay.timestamp),
               let end = sample.toAt.flatMap(UsageDay.timestamp), start <= end else { return nil }
         id = sample.id
@@ -145,6 +164,66 @@ struct QuotaSampleInterval: Identifiable {
         guard let lhs, let rhs else { return nil }
         let (result, overflow) = lhs.addingReportingOverflow(rhs)
         return overflow ? nil : result
+    }
+}
+
+extension UsageReport.Quota.Window {
+    var usedPercent: Double? {
+        guard let remainingPercent, (0...100).contains(remainingPercent) else { return nil }
+        return 100 - remainingPercent
+    }
+
+    var projection: QuotaValuation? {
+        if let kind = estimateContext?.kind, kind != "current" && kind != "historical" { return nil }
+        guard let estimate, estimate.tokens != nil || estimate.costMicros != nil ||
+                estimate.fullTokens != nil || estimate.fullCostMicros != nil else { return nil }
+        return estimate
+    }
+
+    var usesHistory: Bool {
+        guard let projection else { return false }
+        if let context = estimateContext { return context.kind == "historical" }
+        return projection.samples.contains { $0.historical == true && $0.contributes }
+    }
+
+    var historyDates: [Date] {
+        guard usesHistory else { return [] }
+        let range = [estimateContext?.from, estimateContext?.through].compactMap { $0.flatMap(UsageDay.timestamp) }
+        if !range.isEmpty { return range }
+        let dates = (projection?.samples ?? []).filter { $0.historical == true && $0.contributes }
+            .flatMap { [$0.fromAt, $0.toAt] }.compactMap { $0.flatMap(UsageDay.timestamp) }
+        return [dates.min(), dates.max()].compactMap { $0 }
+    }
+
+    var previousReading: QuotaEstimateContext.Previous? {
+        if let context = estimateContext { return context.previous }
+        guard let last = basis?.previous?.readings.last else { return nil }
+        return .init(at: last.at, remainingPercent: last.remainingPercent, adjacent: nil)
+    }
+
+    var previousMatchesBasis: Bool {
+        guard let previousReading, let date = UsageDay.timestamp(previousReading.at),
+              let last = basis?.previous?.readings.last, UsageDay.timestamp(last.at) == date,
+              let percent = previousReading.remainingPercent else { return false }
+        return abs(last.remainingPercent - percent) < 0.000001
+    }
+
+    var hasUnknownPrice: Bool {
+        let samples = projection?.samples ?? basis?.current.samples ?? []
+        return samples.contains { sample in
+            sample.models?.contains { ($0.unknownCost ?? 0) > 0 } == true
+        }
+    }
+
+    var collecting: Bool {
+        estimateContext?.kind == "first" && estimate == nil && previousReading == nil &&
+            basis?.previous == nil && basis?.earlier?.isEmpty != false && !hasUnknownPrice
+    }
+}
+
+private extension QuotaValuation.Sample {
+    var contributes: Bool {
+        (tokens != nil && tokenExcluded != true) || (costMicros != nil && costExcluded != true)
     }
 }
 
@@ -317,7 +396,8 @@ extension UsageReport {
     mutating func preserveNewerQuotaReadings(from previous: Self) {
         let priorRows = previous.quotaDetails ?? previous.quotas
         let rows = (quotaDetails ?? quotas).map { current -> Quota in
-            guard let prior = priorRows.first(where: { current.matches($0.id) || $0.matches(current.id) }) else { return current }
+            // A legacy device alias can name successive logins. Only the exact owner can carry a projection.
+            guard let prior = priorRows.first(where: { current.id == $0.id }) else { return current }
             var row = current
             let older = (current.observation ?? .distantPast) < (prior.observation ?? .distantPast)
             if older {
@@ -349,10 +429,13 @@ extension UsageReport {
                 }
                 if receivedAt == savedAt, quotaDetails == nil, received.resetAt == saved.resetAt,
                    received.remainingPercent == saved.remainingPercent {
-                    window.estimate = received.estimate ?? saved.estimate
-                    window.estimateStatus = received.estimateStatus ?? saved.estimateStatus
-                    window.recordedUsage = received.recordedUsage ?? saved.recordedUsage
-                    window.basis = received.basis ?? saved.basis
+                    if received.estimate == nil, received.estimateStatus == nil, received.estimateContext == nil {
+                        window.estimate = saved.estimate
+                        window.estimateContext = saved.estimateContext
+                        window.estimateStatus = saved.estimateStatus
+                        window.recordedUsage = saved.recordedUsage
+                        window.basis = saved.basis
+                    }
                 }
                 return window
             } ?? []

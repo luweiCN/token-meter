@@ -8,8 +8,8 @@ import { usePlanPreview } from '../hooks/usePlanPreview.js';
 import { useI18n } from '../i18n/index.js';
 import { parseUtcTimestamp } from '../format.js';
 import { ProviderDot, ProviderQuotaCard, QuotaBalance } from './ProviderQuotaCard.js';
-import { creditSpending, displayedBalances, orderedQuotaWindows, primaryQuotaWindow, quotaSelection, quotaTitle, remainingPercent, windowName, type ProviderQuota } from './quotaData.js';
-import { quotaProjection } from './quotaForecast.js';
+import { creditSpending, orderedQuotaWindows, primaryQuotaWindow, quotaBalances, quotaSelection, quotaTitle, remainingPercent, windowName, type ProviderQuota } from './quotaData.js';
+import { quotaDate, quotaProjection } from './quotaForecast.js';
 import { QuotaWindowSheet } from './QuotaWindowSheet.js';
 import { TokenEstimator, type PlanSelection } from './TokenEstimator.js';
 import { readSavedTokenPlans, updateTokenPlans, type ProviderTokenPlans, type TokenPlanChange } from './tokenPlanStore.js';
@@ -112,15 +112,18 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
           <div className="tm-card-grid">
             {upcoming.map(({ key, item, quota, account, time }) => {
               const remaining = remainingPercent(item);
+              const label = quotaTitle(quota, account) + ' · ' + windowName(account, item, i18n.locale);
               return <Button key={key} variant="outline" className="tm-reset-card"
                 data-selected={detailOpen && key === selectedWindow} onClick={() => openWindow(key)}>
                 <span className="tm-inline min-w-0">
-                  <strong className="truncate" title={quotaTitle(quota, account)}>{quotaTitle(quota, account)}</strong>
-                  <span className="tm-muted truncate" title={windowName(account, item)}>{windowName(account, item)}</span>
+                  <strong className="truncate" title={label}>{label}</strong>
+                  {remaining !== undefined && <span className="tm-mono tm-muted">{i18n.t('remaining', { value: i18n.percent(remaining / 100) })}</span>}
                 </span>
-                <span className="tm-inline tm-muted">
-                  <strong className="tm-reset-time tm-mono">{i18n.duration(time - now)}</strong>
-                  {remaining !== undefined && i18n.t('remaining', { value: i18n.percent(remaining / 100) })}
+                <span className="tm-inline tm-mono">
+                  <strong className="tm-reset-time" data-tone={remaining !== undefined && remaining < 45 ? 'warn' : 'ok'}>
+                    {i18n.duration(time - now)}
+                  </strong>
+                  <time dateTime={item.resetAt}>{quotaDate(item.resetAt!, i18n.locale, true)}</time>
                 </span>
               </Button>;
             })}
@@ -153,6 +156,7 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
   const primary = primaryQuotaWindow(account, now);
   const spending = primary && creditSpending(account, primary, now);
   const plan = saved?.plans.find((entry) => entry.id === (selectedPlan ?? saved.activeId));
+  const { credits, other } = quotaBalances(account, spending);
   const ordered = orderedQuotaWindows(account, windowOrder);
   const requests = ordered.map((item) => quotaProjection(item, account.provider, plan));
   const needsPreview = Boolean(plan && ordered.some((item, index) =>
@@ -170,6 +174,8 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
     <header className="tm-inline tm-account-head">
       <ProviderDot provider={quota.id} />
       <h2 className="truncate" title={title}>{title}</h2>
+      {credits.map((balance, index) =>
+        <QuotaBalance key={index} provider={account.provider} balance={balance} compact="badge" />)}
       <div className="grow" />
       {(saved?.plans.length ?? 0) > 0 && <Choice label={i18n.t('defaultPlan')} className="tm-default-choice"
         value={selectedPlan ?? saved?.activeId ?? 'history'} onChange={onPlan}
@@ -180,9 +186,9 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
     {ordered.map((item, index) => {
       const key = quotaSelection(account, item.id);
       return <ProviderQuotaCard key={key} account={account} window={item} plan={estimateFor(item, index)}
-        selected={detailOpen && key === selectedWindow} now={now} onOpen={() => onOpen(key)} />;
+        secondary={item !== primary} selected={detailOpen && key === selectedWindow} now={now} onOpen={() => onOpen(key)} />;
     })}
-    {displayedBalances(account).filter((balance) => balance !== spending).map((balance, index) =>
+    {other.map((balance, index) =>
       <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
     {current && <QuotaWindowSheet account={account} title={title} selected={current} open={detailOpen}
       windowOrder={windowOrder} estimate={estimateFor(current, ordered.indexOf(current))}

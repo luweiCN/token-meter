@@ -11,13 +11,15 @@ import (
 
 type viewerQuotaWindow struct {
 	Window
-	ObservedAt    string                   `json:"observedAt"`
-	Estimate      *windowusage.Valuation   `json:"estimate,omitempty"`
-	Status        string                   `json:"estimateStatus,omitempty"`
-	ModelPlan     *tokenPlanResult         `json:"modelPlan,omitempty"`
-	RecordedUsage *windowusage.WindowUsage `json:"recordedUsage,omitempty"`
-	Basis         *windowusage.WindowBasis `json:"basis,omitempty"`
-	plannerModels []plannerModel
+	ObservedAt      string                       `json:"observedAt"`
+	Estimate        *windowusage.Valuation       `json:"estimate,omitempty"`
+	EstimateContext *windowusage.EstimateContext `json:"estimateContext,omitempty"`
+	Status          string                       `json:"estimateStatus,omitempty"`
+	ModelPlan       *tokenPlanResult             `json:"modelPlan,omitempty"`
+	RecordedUsage   *windowusage.WindowUsage     `json:"recordedUsage,omitempty"`
+	Basis           *windowusage.WindowBasis     `json:"basis,omitempty"`
+	plannerModels   []plannerModel
+	conflict        bool
 }
 
 type viewerQuotaUsage struct {
@@ -88,7 +90,10 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 			row.Account = quota.origin
 		}
 		for _, window := range quota.Windows {
-			row.Windows = append(row.Windows, viewerQuotaWindow{Window: window, ObservedAt: quota.Observed})
+			row.Windows = append(row.Windows, viewerQuotaWindow{
+				Window: window, ObservedAt: quota.Observed,
+				EstimateContext: &windowusage.EstimateContext{Kind: windowusage.EstimateUnavailable},
+			})
 		}
 		if group < 0 {
 			details = append(details, row)
@@ -111,19 +116,30 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 		}
 		for i, window := range row.Windows {
 			for _, estimate := range account.Windows {
-				if sameWindowReading(estimate, window.Window, quota.Observed) {
-					row.Windows[i].Estimate = estimate.Valuation
-					row.Windows[i].ModelPlan = estimate.ModelPlan
-					row.Windows[i].plannerModels = estimate.PlannerModels
-					if identified || len(account.Devices) == 1 {
-						row.Windows[i].RecordedUsage = estimate.RecordedUsage
-						row.Windows[i].Basis = estimate.Basis
-					}
-					if estimate.Valuation == nil {
-						row.Windows[i].Status = "insufficient"
-					}
+				if !sameWindowReading(estimate, window.Window, quota.Observed) {
+					continue
+				}
+				// Outside AGY a legacy ID can be a device or alias shared by
+				// several logins. Its own reading must confirm the projection.
+				if quota.Provider != "antigravity" && quota.Account != account.Hash &&
+					estimate.EstimateContext != nil && estimate.EstimateContext.Kind != windowusage.EstimateUnavailable &&
+					!slices.ContainsFunc(report.viewerReadings, func(r windowusage.Reading) bool {
+						return r.WindowID == window.ID && r.AccountHash != "" && r.HasPercent && matchesHistoricalReading(quota, account, r)
+					}) {
 					break
 				}
+				row.Windows[i].Estimate = estimate.Valuation
+				row.Windows[i].EstimateContext = estimate.EstimateContext
+				row.Windows[i].ModelPlan = estimate.ModelPlan
+				row.Windows[i].plannerModels = estimate.PlannerModels
+				if identified || len(account.Devices) == 1 {
+					row.Windows[i].RecordedUsage = estimate.RecordedUsage
+					row.Windows[i].Basis = estimate.Basis
+				}
+				if estimate.Valuation == nil {
+					row.Windows[i].Status = "insufficient"
+				}
+				break
 			}
 		}
 		var credits []windowAmount
@@ -270,12 +286,22 @@ func (quota *viewerQuota) merge(newer viewerQuota) {
 			quota.Windows = append(quota.Windows, window)
 		case quotaTime(window.ObservedAt).After(quotaTime(quota.Windows[i].ObservedAt)):
 			quota.Windows[i] = window
-		case ((quota.Windows[i].Estimate == nil && window.Estimate != nil) ||
-			(quota.Windows[i].ModelPlan == nil && window.ModelPlan != nil) ||
-			(quota.Windows[i].RecordedUsage == nil && window.RecordedUsage != nil) ||
-			(quota.Windows[i].Basis == nil && window.Basis != nil)) &&
-			quotaTime(window.ObservedAt).Equal(quotaTime(quota.Windows[i].ObservedAt)):
-			quota.Windows[i] = window
+		case quotaTime(window.ObservedAt).Equal(quotaTime(quota.Windows[i].ObservedAt)):
+			old := quota.Windows[i]
+			if old.conflict {
+				continue
+			}
+			if !windowusage.MatchingReset(quotaTime(old.ResetAt), quotaTime(window.ResetAt)) || (old.Remaining == nil) != (window.Remaining == nil) ||
+				(old.Remaining != nil && math.Abs(*old.Remaining-*window.Remaining) >= 1e-6) {
+				quota.Windows[i] = viewerQuotaWindow{
+					Window: old.Window, ObservedAt: old.ObservedAt, conflict: true, Status: "insufficient",
+					EstimateContext: &windowusage.EstimateContext{Kind: windowusage.EstimateUnavailable},
+				}
+				continue
+			}
+			if window.moreCompleteThan(old) {
+				quota.Windows[i] = window
+			}
 		}
 	}
 	if (newer.Balance != "" && quota.Balance == "") || quotaTime(newer.Observed).After(quotaTime(quota.Observed)) ||
@@ -286,4 +312,18 @@ func (quota *viewerQuota) merge(newer viewerQuota) {
 		quota.Observed = newer.Observed
 	}
 	quota.LegacyAccounts = append(quota.LegacyAccounts, newer.LegacyAccounts...)
+}
+
+func (window viewerQuotaWindow) moreCompleteThan(old viewerQuotaWindow) bool {
+	if (old.Estimate == nil) != (window.Estimate == nil) {
+		return window.Estimate != nil
+	}
+	hasEvidence := func(row viewerQuotaWindow) bool {
+		return row.EstimateContext != nil && row.EstimateContext.Kind != windowusage.EstimateUnavailable
+	}
+	if hasEvidence(old) != hasEvidence(window) {
+		return hasEvidence(window)
+	}
+	return (old.ModelPlan == nil && window.ModelPlan != nil) || (old.RecordedUsage == nil && window.RecordedUsage != nil) ||
+		(old.Basis == nil && window.Basis != nil)
 }

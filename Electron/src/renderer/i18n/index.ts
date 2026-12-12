@@ -60,10 +60,10 @@ export function createI18n(locale: Locale, currency: 'USD' | 'CNY' = 'USD', rate
       if (totalHours > 0) return [hours.format(totalHours), minutes.format(totalMinutes % 60)].join(' ');
       return minutes.format(totalMinutes);
     },
-    money(micros?: number) {
+    money(micros?: number, compact = false) {
       if (micros === undefined || !Number.isFinite(micros)) return fallback;
       const value = micros * rate / 1_000_000;
-      return value > 0 && value < 0.01 ? '<' + formatMoneyValue(0.01, currency, locale) : formatMoneyValue(value, currency, locale);
+      return value > 0 && value < 0.01 ? '<' + formatMoneyValue(0.01, currency, locale) : formatMoneyValue(value, currency, locale, compact ? 0 : 2);
     },
   };
 }

@@ -403,6 +403,8 @@ struct MeterBadge: View {
     var size: CGFloat? = nil
     var radius: CGFloat = 10
     var dot = false
+    var ink: Color? = nil
+    var compact = false
 
     var body: some View {
         HStack(spacing: 5) {
@@ -416,9 +418,9 @@ struct MeterBadge: View {
                 .minimumScaleFactor(0.8)
         }
         .font(size.map { .system(size: $0, weight: .semibold) } ?? .caption2.weight(.semibold))
-        .padding(.horizontal, size == nil || dot ? 8 : 6)
+        .padding(.horizontal, compact ? 5 : size == nil || dot ? 8 : 6)
         .padding(.vertical, size == nil ? 4 : dot ? 3 : 2)
-        .foregroundStyle(tone.ink)
+        .foregroundStyle(ink ?? tone.ink)
         .background {
             if size == nil { Capsule().fill(tone.fill) }
             else { RoundedRectangle(cornerRadius: radius).fill(tone.fill) }
@@ -779,9 +781,11 @@ struct UsageMetrics: View {
 }
 
 struct MeterAPIBadge: View {
+    var size: CGFloat? = nil
+
     var body: some View {
         Text(tr("API 等值"))
-            .font(.caption2.weight(.semibold))
+            .font(size.map { .system(size: $0, weight: .semibold) } ?? .caption2.weight(.semibold))
             .foregroundStyle(MeterColors.cost)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)

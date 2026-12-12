@@ -21,7 +21,7 @@ struct MenuBarStrings: Equatable {
             case .used: return ("已用", "Used")
             case .total: return ("总额", "Total")
             case .quotaEstimate: return ("预计", "Est.")
-            case .fullWindow: return ("整窗", "Full")
+            case .fullWindow: return ("整窗", "Full window")
             case .quotaCredits: return ("积分", "Credits")
             case .quotaExhausted: return ("已用尽", "Used up")
             }
@@ -67,6 +67,33 @@ struct MenuBarStrings: Equatable {
             return self("较近 \(rounds) 轮 \(delta)", "\(delta) vs \(rounds)-round avg.")
         }
         return self("稳定 \(delta)", "Stable \(delta)")
+    }
+
+    func quotaHistory(dates: [Date], shortWindow: Bool, expanded: Bool) -> String {
+        let title = self("历史估算", "Historical estimate")
+        guard let from = dates.first, let through = dates.last else { return title }
+        let calendar = Calendar(identifier: .gregorian)
+        let sameDay = calendar.isDate(from, inSameDayAs: through)
+        let year = expanded || !calendar.isDate(from, equalTo: .now, toGranularity: .year)
+            || !calendar.isDate(from, equalTo: through, toGranularity: .year)
+        let full = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: .current)
+            .year().month(.abbreviated).day().hour().minute()
+        func stamp(_ date: Date) -> String {
+            if expanded { return date.formatted(full) }
+            let day: String
+            if isChinese {
+                let prefix = year ? "\(calendar.component(.year, from: date))/" : ""
+                day = prefix + "\(calendar.component(.month, from: date))/\(calendar.component(.day, from: date))"
+            } else {
+                let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: .current).month(.abbreviated).day()
+                day = date.formatted(year ? style.year() : style)
+            }
+            return shortWindow ? day + " " + self.date(date, .dateTime.hour().minute()) : day
+        }
+        let start = stamp(from)
+        let end = sameDay && !expanded && shortWindow ? date(through, .dateTime.hour().minute()) : stamp(through)
+        let range = from == through || start == end ? start : start + "–" + end
+        return title + " · " + range
     }
 
     // 快照的稳定额度标签之外，保留提供商和用户输入的原文。

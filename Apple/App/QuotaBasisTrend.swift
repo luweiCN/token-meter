@@ -2,25 +2,24 @@ import Charts
 import SwiftUI
 
 struct QuotaBasisTrend: View {
-    private enum Cycle: String {
-        case current, previous, twoAgo, threeAgo
-
-        var title: String {
-            switch self {
-            case .current: mobileText("本轮", "Current")
-            case .previous: mobileText("上轮(-1)", "Prior (-1)")
-            case .twoAgo: mobileText("前2轮(-2)", "Prior (-2)")
-            case .threeAgo: mobileText("前3轮(-3)", "Prior (-3)")
-            }
-        }
+    private enum Cycle: Int {
+        case current, previous, earlier, oldest
 
         var ink: Color {
             switch self {
             case .current: MeterColors.token
             case .previous: MeterColors.cost
-            case .twoAgo: MeterColors.success
-            case .threeAgo: MeterColors.muted
+            case .earlier: MeterColors.success
+            case .oldest: MeterColors.muted
             }
+        }
+
+        var stroke: StrokeStyle {
+            StrokeStyle(lineWidth: self == .current ? 2.3 : self == .previous ? 1.6 : 1.4, lineCap: .round, lineJoin: .round)
+        }
+
+        var lineInk: Color {
+            self == .oldest ? Color(red: 100/255, green: 116/255, blue: 139/255) : ink
         }
     }
 
@@ -36,29 +35,50 @@ struct QuotaBasisTrend: View {
         var id: String { "\(series)/\(sample.id)" }
     }
 
-    private static let step: Double = 5
-    private static let tolerance: Double = 0.000001
+    private static let step = QuotaValuation.Sample.percentageStep
+    private static let tolerance = QuotaValuation.Sample.tolerance
     private let cycles: [Cycle]
-    private let cycleDates: [Cycle: String]
+    private let progress: Double?
+    private let previousIsAdjacent: Bool
+    private let cycleDates: [Cycle: (last: Date, range: String)]
     private let points: [Point]
+    var roundCount: Int { cycles.count }
     private let isolatedSegments: [Point]
     @State private var selection: Double?
     @State private var hidden: Set<Cycle> = []
+    @Environment(\.colorScheme) private var scheme
 
-    init(basis: QuotaWindowBasis) {
-        let earlier = Array(zip([Cycle.twoAgo, .threeAgo], basis.earlier ?? []))
+    init(basis: QuotaWindowBasis, progress: Double?, previousIsAdjacent: Bool) {
+        self.progress = progress
+        self.previousIsAdjacent = previousIsAdjacent
+        let earlier = Array(zip([Cycle.earlier, .oldest], basis.earlier ?? []))
         let periods: [(Cycle, [QuotaValuation.Sample])] = [
             (.current, basis.current.samples ?? []), (.previous, basis.previous?.samples ?? [])
         ] + earlier.map { ($0.0, $0.1.samples ?? []) }
-        cycles = periods.map(\.0)
-        cycleDates = Dictionary(uniqueKeysWithValues: earlier.compactMap { cycle, summary in
-            guard let from = UsageDay.timestamp(summary.from), let through = UsageDay.timestamp(summary.through) else { return nil }
-            let end = Calendar.current.isDate(from, inSameDayAs: through) ? MeterDate.clock(through) : MeterDate.absolute(through)
-            return (cycle, "\(MeterDate.absolute(from)) – \(end)")
-        })
+        var dates: [Cycle: (last: Date, range: String)] = [:]
+        if let reading = basis.previous?.readings.last, let last = UsageDay.timestamp(reading.at) {
+            dates[.previous] = (last, MeterDate.cardStamp(last, now: .now))
+        }
+        for (cycle, summary) in earlier {
+            guard let from = UsageDay.timestamp(summary.from), let through = UsageDay.timestamp(summary.through) else { continue }
+            let end = Calendar.current.isDate(from, inSameDayAs: through) ? MeterDate.clock(through) : MeterDate.cardStamp(through, now: .now)
+            dates[cycle] = (through, "\(MeterDate.cardStamp(from, now: .now)) – \(end)")
+        }
+        cycleDates = dates
         let runs = periods.reversed().flatMap { Self.pricedRuns($0.1, cycle: $0.0) }
+        cycles = periods.map(\.0).filter { cycle in runs.contains { $0.first?.cycle == cycle } }
         points = runs.flatMap { $0 }
         isolatedSegments = runs.filter { $0.count == 1 }.compactMap(\.first)
+    }
+
+    private func title(_ cycle: Cycle) -> String {
+        if cycle == .current { return mobileText("本轮", "Current") }
+        if cycle == .previous && previousIsAdjacent { return mobileText("上轮(-1)", "Prior (-1)") }
+        if let last = cycleDates[cycle]?.last {
+            return Calendar.current.isDate(last, equalTo: .now, toGranularity: .year)
+                ? MeterDate.shortStamp(last, relativeTo: .now) : MeterDate.cardStamp(last, now: .now)
+        }
+        return mobileText("历史 \(cycle.rawValue)", "History \(cycle.rawValue)")
     }
 
     var body: some View {
@@ -76,7 +96,7 @@ struct QuotaBasisTrend: View {
                     visible.first { $0.cycle == cycle && $0.sample.from <= at && at < $0.sample.to }
                 }
             } ?? []
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 7) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { legend }.fixedSize(horizontal: true, vertical: false)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), alignment: .leading)]) { legend }
@@ -91,42 +111,40 @@ struct QuotaBasisTrend: View {
 
     private var legend: some View {
         ForEach(cycles, id: \.self) { cycle in
-            let hasData = points.contains { $0.cycle == cycle }
-            let shown = hasData && !hidden.contains(cycle)
+            let shown = !hidden.contains(cycle)
             Button {
                 if hidden.contains(cycle) { hidden.remove(cycle) }
                 else { hidden.insert(cycle) }
                 selection = nil
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "minus")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(cycle.ink)
+                    Capsule().fill(cycle.ink).frame(width: 8, height: 2)
                         .accessibilityHidden(true)
-                    Text(cycle.title).font(.system(size: 10)).foregroundStyle(MeterColors.muted)
+                    Text(title(cycle)).font(.system(size: 9, weight: .medium)).foregroundStyle(MeterColors.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .frame(minHeight: 21)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .opacity(shown ? 1 : 0.5)
-            .disabled(!hasData)
             .accessibilityAddTraits(shown ? .isSelected : [])
-            .accessibilityHint([cycleDates[cycle], shown ? tr("隐藏曲线") : tr("显示曲线")].compactMap { $0 }.joined(separator: "，"))
+            .accessibilityHint([cycleDates[cycle]?.range, shown ? tr("隐藏曲线") : tr("显示曲线")].compactMap { $0 }.joined(separator: "，"))
         }
     }
 
     private func chart(_ visible: [Point], at active: Double?, readings: [Point]) -> some View {
         let upper = max(0.04, (points.map(\.dollars).max() ?? 0) * 1.1)
-        let stroke = StrokeStyle(lineWidth: 2, lineCap: .round)
+        let current = visible.last { $0.cycle == .current }
+        let ticks = progress.map { $0 > 0 && $0 < 100 ? [0, $0, 100] : [0, 100] } ?? [0, 100]
         return Chart {
             ForEach(visible) { point in
                 LineMark(x: .value(tr("已用额度"), point.percent), y: .value(tr("API 等值美元"), point.dollars),
                          series: .value(tr("分段"), point.series))
                     .interpolationMethod(.monotone)
-                    .foregroundStyle(point.cycle.ink)
-                    .lineStyle(stroke)
-                    .accessibilityLabel(point.cycle.title + " " + bounds(of: point))
+                    .foregroundStyle(point.cycle.lineInk)
+                    .lineStyle(point.cycle.stroke)
+                    .accessibilityLabel(title(point.cycle) + " " + bounds(of: point))
                     .accessibilityValue(UsageText.dollars(point.costMicros, unknown: 0))
             }
             if let active {
@@ -137,8 +155,19 @@ struct QuotaBasisTrend: View {
             ForEach(isolatedSegments.filter { !hidden.contains($0.cycle) }) { point in
                 RuleMark(xStart: .value(tr("区间起点"), point.sample.from), xEnd: .value(tr("区间终点"), point.sample.to),
                          y: .value(tr("API 等值美元"), point.dollars))
-                    .foregroundStyle(point.cycle.ink)
-                    .lineStyle(stroke)
+                    .foregroundStyle(point.cycle.lineInk)
+                    .lineStyle(point.cycle.stroke)
+                    .accessibilityHidden(true)
+            }
+            if let progress, let current, abs(current.sample.to - progress) < Self.tolerance {
+                let end = PlottableValue.value(tr("已用额度"), progress)
+                let cost = PlottableValue.value(tr("API 等值美元"), current.dollars)
+                RuleMark(xStart: .value(tr("区间起点"), current.percent), xEnd: end, y: cost)
+                    .foregroundStyle(Cycle.current.ink).lineStyle(Cycle.current.stroke)
+                    .accessibilityHidden(true)
+                PointMark(x: end, y: cost).symbolSize(144).foregroundStyle(Cycle.current.ink.opacity(0.2))
+                    .accessibilityHidden(true)
+                PointMark(x: end, y: cost).symbolSize(36).foregroundStyle(Cycle.current.ink)
                     .accessibilityHidden(true)
             }
             ForEach(readings) { point in
@@ -152,27 +181,32 @@ struct QuotaBasisTrend: View {
         .chartYScale(domain: 0...upper)
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine().foregroundStyle(MeterColors.line)
+                AxisGridLine().foregroundStyle(scheme == .dark ? Color(red: 30/255, green: 37/255, blue: 49/255) : MeterColors.line)
                 if let dollars = value.as(Double.self) {
-                    AxisValueLabel { Text("$" + dollars.formatted(.number.precision(.fractionLength(0...2))))
-                        .font(.system(size: 9)).foregroundStyle(MeterColors.muted) }
+                    AxisValueLabel { Text("$" + dollars.formatted(.number.precision(.fractionLength(0...2)).locale(MobileStrings.locale)))
+                        .font(.system(size: 8, design: .monospaced)).foregroundStyle(MeterColors.muted) }
                 }
             }
         }
         .chartXAxis {
-            AxisMarks(values: [0.0, 50.0, 100.0]) { value in
+            AxisMarks(values: ticks) { value in
                 if let percent = value.as(Double.self) {
-                    AxisValueLabel(anchor: percent == 100 ? .topTrailing : percent == 0 ? .topLeading : .top) {
-                        Text(Self.percentText(percent)).font(.system(size: 9)).foregroundStyle(MeterColors.muted)
+                    AxisValueLabel(anchor: tickAnchor(percent)) {
+                        if percent == progress {
+                            Text(Self.percentText(percent) + mobileText(" (当前)", " (current)"))
+                                .font(.system(size: 8, weight: .semibold)).monospacedDigit().foregroundStyle(MeterColors.token)
+                        } else {
+                            Text(Self.percentText(percent)).font(.system(size: 8, design: .monospaced)).foregroundStyle(MeterColors.muted)
+                        }
                     }
                 }
             }
         }
         .chartXSelection(value: $selection)
         .chartPlotStyle { $0.modifier(MeterChartReveal()) }
-        .frame(height: 111)
-        .padding(5)
-        .background(MeterColors.canvas, in: .rect(cornerRadius: 8))
+        .padding(.leading, 6).padding(.trailing, 15).padding(.top, 10).padding(.bottom, 6)
+        .frame(height: 84)
+        .background(scheme == .dark ? Color(red: 13/255, green: 17/255, blue: 23/255) : MeterColors.canvas, in: .rect(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MeterColors.line))
         .overlay {
             if visible.isEmpty { MeterMeta(tr("选择周期查看曲线")).allowsHitTesting(false) }
@@ -181,19 +215,30 @@ struct QuotaBasisTrend: View {
         .accessibilityIdentifier("quota-window-trend")
     }
 
+    private func tickAnchor(_ percent: Double) -> UnitPoint {
+        if percent == 0 { return .topLeading }
+        if percent == 100 { return .topTrailing }
+        // Shift the caption inward near the fixed 0% and 100% labels, keeping the mark at its true position.
+        if percent < 10 { return UnitPoint(x: -0.45, y: 0) }
+        if percent > 85 { return UnitPoint(x: 1.65, y: 0) }
+        if percent < 20 { return .topLeading }
+        if percent > 75 { return .topTrailing }
+        return .top
+    }
+
     private func reading(_ point: Point) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                MeterMeta(point.cycle.title)
+                MeterMeta(title(point.cycle))
                 MeterMeta(bounds(of: point))
-                if let dates = cycleDates[point.cycle] { MeterMeta(dates) }
+                if let dates = cycleDates[point.cycle] { MeterMeta(dates.range) }
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 3) {
                 Text(UsageText.dollars(point.costMicros, unknown: 0))
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(point.cycle.ink)
-                if let tokens = point.sample.tokens {
+                if point.sample.tokenExcluded != true, let tokens = point.sample.tokens {
                     MeterMeta(UsageText.tokens(tokens) + " Token")
                 }
             }
@@ -206,13 +251,13 @@ struct QuotaBasisTrend: View {
     }
 
     private static func percentText(_ percent: Double) -> String {
-        (percent / 100).formatted(.percent.precision(.fractionLength(0...2)))
+        (percent / 100).formatted(.percent.precision(.fractionLength(0...2)).locale(MobileStrings.locale))
     }
 
     private static func pricedRuns(_ samples: [QuotaValuation.Sample], cycle: Cycle) -> [[Point]] {
         var runs: [[Point]] = []
         for sample in samples {
-            guard sample.costExcluded != true, abs(sample.to - sample.from - step) <= tolerance, let cost = sample.costMicros, cost >= 0 else { continue }
+            guard let cost = sample.measuredStepCost else { continue }
             if let last = runs.last?.last, abs(last.sample.to - sample.from) <= tolerance {
                 runs[runs.count - 1].append(Point(sample: sample, costMicros: cost, cycle: cycle, run: runs.count - 1))
             } else {

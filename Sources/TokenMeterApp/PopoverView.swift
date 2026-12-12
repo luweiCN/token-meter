@@ -365,6 +365,8 @@ struct PopoverView: View {
                                     isExpanded: resolvedExpandedProviderId == snapshot.providerId,
                                     isRefreshing: store.isRefreshingQuota(for: snapshot.providerId),
                                     estimate: store.quotaEstimate(for: snapshot),
+                                    thirdPartyEstimate: snapshot.providerId == AntigravityQuota.providerID
+                                        ? store.quotaEstimate(for: snapshot, pool: "3p") : nil,
                                     displayCurrency: store.displayCurrency,
                                     usdToCny: store.exchangeRate.usdToCny,
                                     onToggleExpanded: {
@@ -1286,6 +1288,7 @@ private struct AgentNameCell: View {
 
 /// snapshot → 稿上元素的显示模型。
 struct QuotaDisplayModel {
+    static let staleInterval: TimeInterval = 600
     /// 环资格的窗口时长上限：≤7 天（日内/周窗）属于「关注级」可当环；月级及以上
     /// 一律长条。绝对阈值而非相对排名——候选不足时排名会递补，阈值不会。
     static let ringWindowCeilingMinutes = 7 * 24 * 60
@@ -1358,7 +1361,8 @@ struct QuotaDisplayModel {
          resetState: ResetCardState? = nil) {
         name = snapshot.displayName
         badge = Self.badgeText(snapshot.displayName)
-        let accountBalance = snapshot.accountCredits?.displayBalance(strings: strings)
+        let accountBalance = snapshot.providerId == AntigravityQuota.providerID
+            ? nil : snapshot.accountCredits?.displayBalance(strings: strings)
         self.accountBalance = accountBalance
 
         // 摊平时带上组名：多组时代（Codex 主额度 + Spark 模型额度、Claude 的
@@ -1386,7 +1390,7 @@ struct QuotaDisplayModel {
             loginHint.contains("未登录") || loginHint.contains("grok login")
         )
         let staleSeconds = now.timeIntervalSince(snapshot.fetchedAt)
-        staleMinutes = staleSeconds >= 600 ? Int(staleSeconds / 60) : nil
+        staleMinutes = staleSeconds >= Self.staleInterval ? Int(staleSeconds / 60) : nil
         let message = snapshot.message?.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason: String?
         if needsLogin && (snapshot.providerId == "grok" || loginHint.contains("grok login")) {
@@ -1703,14 +1707,14 @@ struct QuotaGroupView: View {
     /// 展开态由列表层受控（手风琴：至多一家展开），不再各组自持。
     let isExpanded: Bool
     let isRefreshing: Bool
-    let estimate: PopoverQuotaEstimate?
+    let estimates: [PopoverQuotaEstimate]
     let displayCurrency: DisplayCurrency
     let usdToCny: Double
     let onToggleExpanded: () -> Void
     let onRetry: () -> Void
     @Environment(\.mbTheme) private var theme
     private let model: QuotaDisplayModel
-    private var canExpand: Bool { model.hasDetails || estimate != nil }
+    private var canExpand: Bool { model.hasDetails || !estimates.isEmpty }
 
     init(
         snapshot: ProviderUsageSnapshot,
@@ -1719,6 +1723,7 @@ struct QuotaGroupView: View {
         isExpanded: Bool,
         isRefreshing: Bool = false,
         estimate: PopoverQuotaEstimate?,
+        thirdPartyEstimate: PopoverQuotaEstimate? = nil,
         displayCurrency: DisplayCurrency,
         usdToCny: Double,
         onToggleExpanded: @escaping () -> Void,
@@ -1728,7 +1733,7 @@ struct QuotaGroupView: View {
         self.resetCards = resetCards
         self.isExpanded = isExpanded
         self.isRefreshing = isRefreshing
-        self.estimate = estimate
+        self.estimates = [estimate, thirdPartyEstimate].compactMap { $0 }
         self.displayCurrency = displayCurrency
         self.usdToCny = usdToCny
         self.onToggleExpanded = onToggleExpanded
@@ -1743,10 +1748,12 @@ struct QuotaGroupView: View {
                     Button(strings("刷新额度", "Refresh quota"), action: onRetry).disabled(isRefreshing)
                 }
 
-            if isExpanded, let estimate {
-                QuotaEstimateStrip(estimate: estimate, displayCurrency: displayCurrency, usdToCny: usdToCny)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 9)
+            if isExpanded {
+                ForEach(estimates.indices, id: \.self) { index in
+                    QuotaEstimateStrip(estimate: estimates[index], displayCurrency: displayCurrency, usdToCny: usdToCny)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 9)
+                }
             }
 
             if isExpanded && model.hasDetails {
@@ -1977,85 +1984,137 @@ private struct QuotaEstimateStrip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if estimate.source == .credits {
-                HStack(spacing: 6) {
-                    Text(verbatim: strings(.quotaCredits)).foregroundStyle(theme.cost)
-                    projectedAmounts
-                }
-                .lineLimit(1)
-            }
-            if estimate.source != .credits || estimate.fullCostMicros != nil || estimate.comparison != nil {
-                if let comparison = estimate.comparison {
+            let heading = Text(verbatim: estimate.windowLabel).foregroundStyle(theme.fg2)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { heading; available }.fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    heading
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 7) {
-                            windowAmounts.fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 0)
-                            comparisonBadge(comparison)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            windowAmounts
-                            comparisonBadge(comparison)
-                        }
+                        HStack(spacing: 6) { available }.fixedSize()
+                        VStack(alignment: .leading, spacing: 4) { available }
                     }
-                } else {
-                    windowAmounts
+                }
+            }
+            if estimate.fullTokens != nil || estimate.fullCostMicros != nil || estimate.historical || estimate.comparison != nil {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        fullWindow.fixedSize()
+                        Spacer(minLength: 7)
+                        basis.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 4) { fullWindow; basis }
+                }
+            }
+            if estimate.source == .credits {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { creditAmounts }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { creditAmounts }
                 }
             }
             if !estimate.models.isEmpty {
                 let models = estimate.models.map { "\($0.label) \(MenuBarNumberFormat.tokens($0.tokens))" }
-                    .joined(separator: " · ")
-                HStack(spacing: 6) {
-                    Text(verbatim: strings(.remaining))
-                        .foregroundStyle(theme.fg2)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Text(verbatim: models).foregroundStyle(theme.accentText)
+                let label = Text(verbatim: strings(.remaining)).foregroundStyle(theme.fg2)
+                let summary = models.joined(separator: " · ")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { label; Text(verbatim: summary) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) {
+                        label
+                        ForEach(models.indices, id: \.self) { index in Text(verbatim: models[index]) }
+                    }
                 }
-                .lineLimit(1)
-                .help(estimate.planName.map { "\($0) · \(models)" } ?? models)
+                .foregroundStyle(theme.accentText)
+                .help(estimate.planName.map { "\($0) · \(summary)" } ?? summary)
             }
         }
-        .font(.system(size: 10, weight: .medium))
-        .monospacedDigit()
+        .font(.system(size: 10, weight: .medium)).monospacedDigit()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 7).padding(.vertical, 5)
         .background(theme.surface2, in: RoundedRectangle(cornerRadius: 6))
         .accessibilityElement(children: .combine)
     }
 
-    private var windowAmounts: some View {
-        HStack(spacing: 6) {
-            Text(verbatim: estimate.windowLabel).foregroundStyle(theme.muted)
-            if estimate.source == .window {
-                projectedAmounts
-            }
-            if estimate.source == .exhausted {
-                Text(verbatim: strings(.quotaExhausted)).foregroundStyle(theme.quotaColors(.bad).text)
-                if estimate.fullCostMicros != nil {
-                    Text("·").foregroundStyle(theme.muted).accessibilityHidden(true)
+    @ViewBuilder private var available: some View {
+        if let tokens = estimate.windowTokens {
+            let amount = MenuBarNumberFormat.tokens(tokens)
+            Text(verbatim: strings("可用 ≈ \(amount) Token", "≈ \(amount) tokens left"))
+                .foregroundStyle(theme.accentText)
+        }
+        if let cost = estimate.windowCostMicros {
+            let prefix = estimate.windowTokens == nil
+                ? strings("可用 API 等值", "Available API eq.") : strings("API 等值", "API eq.")
+            Text(verbatim: prefix + " ≈ " + money(cost)).foregroundStyle(theme.cost)
+        } else if estimate.unknownPrice {
+            Text(verbatim: strings("API 价格未知", "API price unknown")).foregroundStyle(theme.warn)
+        } else if estimate.windowTokens != nil {
+            Text(verbatim: strings("暂无 API 等值估算", "API estimate unavailable")).foregroundStyle(theme.fg2)
+        } else if estimate.source == .exhausted {
+            Text(verbatim: strings(.quotaExhausted)).foregroundStyle(theme.quotaColors(.bad).text)
+        } else if estimate.collecting {
+            Text(verbatim: strings("样本积累中", "Collecting samples")).foregroundStyle(theme.fg2)
+        }
+        if let previous = estimate.previous, let at = PopoverQuotaReport.timestamp(previous.at) {
+            let title = previous.adjacent == true
+                ? strings("上个窗口末次读数", "Previous window’s last reading") : strings("历史读数", "Past reading")
+            let percent = previous.remainingPercent.map {
+                " " + ($0 / 100).formatted(.percent.precision(.fractionLength(0...1)).locale(strings.locale))
+            } ?? ""
+            let stamp = strings.date(at, .dateTime.year().month(.abbreviated).day().hour().minute())
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: title + percent + " · " + stamp).fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title + percent)
+                    Text(verbatim: stamp)
                 }
             }
-            if let full = estimate.fullCostMicros {
-                Text(verbatim: "\(strings(.fullWindow)) \(money(full))")
-                    .foregroundStyle(theme.cost)
-            }
+            .foregroundStyle(theme.fg2)
         }
-        .lineLimit(1)
     }
 
-    @ViewBuilder private var projectedAmounts: some View {
+    @ViewBuilder private var fullWindow: some View {
+        let tokens = estimate.fullTokens.map { MenuBarNumberFormat.tokens($0) + strings(" Token", " tokens") }
+        let amount = estimate.fullCostMicros.map(money)
+        let figures = [tokens, amount].compactMap { $0 }.joined(separator: " · ")
+        if !figures.isEmpty {
+            let prefix = strings(.fullWindow) + " ≈ "
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: prefix + figures).fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    if let tokens { Text(verbatim: prefix + tokens) }
+                    if let amount { Text(verbatim: prefix + amount) }
+                }
+            }
+            .foregroundStyle(amount == nil ? theme.accentText : theme.cost)
+        }
+    }
+
+    @ViewBuilder private var basis: some View {
+        if estimate.historical {
+            let short = strings.quotaHistory(dates: estimate.historyDates, shortWindow: estimate.shortWindow, expanded: false)
+            let help = strings.quotaHistory(dates: estimate.historyDates, shortWindow: estimate.shortWindow, expanded: true)
+            Text(verbatim: short)
+                .foregroundStyle(theme.fg2)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(theme.surface, in: Capsule())
+                .help(help)
+                .accessibilityLabel(Text(verbatim: help))
+        } else if let comparison = estimate.comparison {
+            comparisonBadge(comparison)
+        }
+    }
+
+    @ViewBuilder private var creditAmounts: some View {
+        Text(verbatim: strings(.quotaCredits)).foregroundStyle(theme.cost)
         if let tokens = estimate.tokens {
-            Text(verbatim: "\(strings(.quotaEstimate)) \(MenuBarNumberFormat.tokens(tokens))")
+            Text(verbatim: strings(.quotaEstimate) + " " + MenuBarNumberFormat.tokens(tokens))
                 .foregroundStyle(theme.accentText)
         }
         if let cost = estimate.availableCostMicros {
-            Text(verbatim: estimate.tokens == nil ? "\(strings(.quotaEstimate)) \(money(cost))" : money(cost))
-                .foregroundStyle(theme.cost)
+            Text(verbatim: "≈ " + money(cost)).foregroundStyle(theme.cost)
         }
     }
 
     private func money(_ value: Int64) -> String {
-        "≈" + MenuBarNumberFormat.money(value, currency: displayCurrency, usdToCny: usdToCny, compact: true)
+        MenuBarNumberFormat.money(value, currency: displayCurrency, usdToCny: usdToCny, compact: true)
     }
 
     private func comparisonBadge(_ comparison: PopoverQuotaComparison) -> some View {

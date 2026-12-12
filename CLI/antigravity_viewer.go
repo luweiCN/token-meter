@@ -57,29 +57,31 @@ func publishedAntigravityReadings(readings, verified []windowusage.Reading, quot
 	return readings
 }
 
-func antigravityViewerReadings(readings []windowusage.Reading, identities []identityPoint) []windowusage.Reading {
+func markIdentityConflicts(readings []windowusage.Reading, timeline map[string][]identityPoint) {
 	type second struct {
-		device string
-		at     int64
+		provider, device string
+		at               int64
 	}
 	hashes := map[second]string{}
-	for _, identity := range identities {
-		if identity.hash == "" {
-			continue
-		}
-		key := second{identity.device, identity.at}
-		if known, ok := hashes[key]; ok && known != identity.hash {
-			hashes[key] = ""
-		} else {
-			hashes[key] = identity.hash
+	for provider, identities := range timeline {
+		for _, identity := range identities {
+			if identity.hash == "" {
+				continue
+			}
+			key := second{provider, identity.device, identity.at}
+			if known, ok := hashes[key]; ok && known != identity.hash {
+				hashes[key] = ""
+			} else {
+				hashes[key] = identity.hash
+			}
 		}
 	}
 	// History timestamps are whole seconds. A current snapshot from a
 	// switch within that second can have the same values as the older login.
-	return slices.DeleteFunc(slices.Clone(readings), func(reading windowusage.Reading) bool {
-		hash, known := hashes[second{reading.Device, reading.At.Unix()}]
-		return reading.Provider == "antigravity" && known && (hash == "" || hash != reading.AccountHash)
-	})
+	for i, reading := range readings {
+		hash, known := hashes[second{reading.Provider, reading.Device, reading.At.Unix()}]
+		readings[i].IdentityConflict = known && (hash == "" || hash != reading.AccountHash)
+	}
 }
 
 func (q Quota) antigravityOrigin() string {

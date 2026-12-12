@@ -288,8 +288,9 @@ final class ProviderStore: ObservableObject {
         if !fromFileChange { refreshQuotaReport(force: true) }
     }
 
-    func quotaEstimate(for snapshot: ProviderUsageSnapshot) -> PopoverQuotaEstimate? {
-        quotaReport?.estimate(for: snapshot, settings: settingsSnapshot)
+    func quotaEstimate(for snapshot: ProviderUsageSnapshot, pool: String? = nil) -> PopoverQuotaEstimate? {
+        quotaReport?.estimate(for: snapshot, settings: settingsSnapshot,
+                              accountHash: snapshot.providerId == "codex" ? codexSnapshotAccount : nil, pool: pool)
     }
 
     func refreshQuotaReport(force: Bool = false) {

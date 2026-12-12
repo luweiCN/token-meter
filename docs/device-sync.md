@@ -141,6 +141,14 @@ Antigravity 额度详情和模型方案预览按本次请求取得的各设备�
 
 手机等新客户端可按[设备配对协议](device-pairing.md)实现同一套邀请与权限确认。
 
+### 额度窗口的估算依据
+
+桌面 `_quota-report`、`windows` 和手机 `quotaDetails` 使用同一套窗口估算。优先用本轮可归属的实测分段。本轮尚不可估时，按时间从近到远查找同一已识别账号、供应商、额度池和周期最近可估的一轮，跳过空轮。搜索不受界面展示轮数限制。已知套餐或周期变化、身份不明、归属冲突、跨池或快照时刻之后的记录都不能借用。Antigravity 的 Gemini 与 Claude/GPT 池各自查找。
+
+以选中轮次实测的分段折算整窗，再用本轮官方剩余比例估算当前可用 Token 与 API 等值。只显示有依据的维度，缺价保留 Token，缺 Token 保留金额，不把不同轮次的估值拼成一个结果。历史估算随本轮恢复可估自动退出。自然重置、当前进度、余额、`recordedUsage`、`basis.current`、本轮分段、模型明细及可比轮数不回填历史。方案整窗预算与当前可用量分开。
+
+窗口可附 `estimateContext`。其 `kind` 为 `current`（本轮估算）、`historical`（历史估算）、`reading`（只有可参考的历史读数）、`first`（已核实首次且完全没有历史）或 `unavailable`（缺少依据）。历史估算复用 `valuation` 或手机的 `estimate`，其中实际取用的 `samples` 标记 `historical: true`，`estimateContext.from` 和 `through` 给出取样时间范围。若有上次读数，`previous` 提供 `at`、可选的 `remainingPercent`，`adjacent` 为真才称上个窗口。时间均为 RFC 3339。旧来源缺少字段时可沿用有实证的读数和分段，单凭 `insufficient`、字段缺失或空列表不能判为首次。只有 `first` 才能显示「样本积累中」。本轮重置后尚未取得新读数时优先显示待刷新。
+
 ### 重置卡请求
 
 支持[手动使用重置卡](codex-reset-credit-automation.md#手动使用)的来源电脑只处理自己登录的 Codex 账号。授权范围见[确认与权限](device-pairing.md#确认与权限)。旧来源不提供该入口，原有用量和额度查询仍然可用。

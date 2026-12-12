@@ -7,10 +7,12 @@ import { Choice } from '../components/ui/choice.js';
 import { Input } from '../components/ui/input.js';
 import { ProviderDot } from './ProviderQuotaCard.js';
 import { usePlanPreview } from '../hooks/usePlanPreview.js';
+import { formatMoneyValue } from '../format.js';
 import { useI18n } from '../i18n/index.js';
+import { quotaWindowLabel } from '../providers.js';
 import type { ProviderQuota } from './quotaData.js';
 import {
-  parseBudgetShare, parseTokenCount, percentOfBudget, planInput, TOKEN_MILLION,
+  parseBudgetShare, parseTokenCount, percentOfBudget, planInput, TOKEN_MILLION, usesFullBudget,
   type TokenEstimatorScope, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool,
 } from './tokenEstimate.js';
 import type { ProviderTokenPlans, TokenPlanChange } from './tokenPlanStore.js';
@@ -135,10 +137,17 @@ function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault,
   }));
   const preview = usePlanPreview(requests);
   const previewReady = Boolean(preview?.items && sections.every(({ rows }, index) =>
-    !rows.length || (!preview.items?.[index]?.error && !preview.items?.[index]?.allocations.some((item) => item.issue))));
+    !rows.length || (preview.items?.[index] && !preview.items[index].error && !preview.items[index].allocations.some((item) => item.issue))));
   const validInputs = normalized.length > 0 && normalized.every((entry) =>
     sections.some(({ pool, scope }) => pool === (entry.pool ?? '') && scope.models.some(({ id }) => id === entry.modelId)) &&
     planInput(entry).quantity !== undefined);
+  const fullWindows = validInputs && previewReady && sections.every(({ scope, rows }, index) =>
+    !rows.length || ((scope.budgetSource === 'window' || scope.budgetSource === 'historicalWindow') &&
+      usesFullBudget(preview?.items?.[index], scope.budgetMicros) && rows.every(row => row.mode === 'share')));
+  const results = sections.flatMap(({ scope, rows }, index) => {
+    const estimate = preview?.items?.[index];
+    return estimate && rows.length ? [{ estimate, name: scope.pool === '3p' ? 'C/G' : scope.poolLabel }] : [];
+  });
   const canSave = name.trim() !== '' && previewReady && validInputs && !saving;
 
   function patch(key: string, fields: Partial<Draft>) {
@@ -180,7 +189,15 @@ function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault,
         const mode = rows[0]?.mode ?? 'share';
         const share = rows.reduce((sum, row) => sum + (row.mode === 'share' ? parseBudgetShare(row.value) ?? 0 : 0), 0);
         const label = scope.poolLabel || (pool === 'other' ? i18n.t('otherPool') : i18n.t('models'));
-        const seeScope = (item: TokenEstimatorScope) => item.label || i18n.t(item.providerOnly ? 'providerModels' : 'credits');
+        const seeScope = (item: TokenEstimatorScope) => {
+          if (item.providerOnly) return i18n.t('providerModels');
+          if (item.budgetSource === 'credits') return [item.label, i18n.t('credits')].filter(Boolean).join(' · ');
+          if (i18n.locale !== 'zh-CN') return item.label;
+          return item.label.replace(/\b\d+[hd]$/, part => quotaWindowLabel(part, i18n.locale));
+        };
+        const usesBudget = rows.some(row => row.mode === 'share');
+        const budgetLabel = scope.budgetSource === 'credits' ? 'creditBudget' :
+          scope.budgetSource === 'historicalWindow' ? 'historicalBudget' : 'fullWindowBudget';
 
         function changeMode(value: TokenPlanEntry['mode']) {
           setDraft((old) => old.map((entry) => {
@@ -203,10 +220,12 @@ function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault,
             </div>
           </header>
           <div className="tm-inline tm-reference">
+            {!scope.providerOnly && <span>{i18n.t('referenceWindow')}</span>}
             {choices.length > 1 ? <Choice label={i18n.t('referenceWindow')} value={scope.id}
               options={choices.map((item) => ({ value: item.id, label: seeScope(item) }))}
               onChange={(id) => setScopeIds((old) => ({ ...old, [pool]: id }))} /> : <span>{seeScope(scope)}</span>}
-            {scope.budgetMicros === undefined ? i18n.t('noBudget') : i18n.t('estimate', { amount: i18n.money(scope.budgetMicros) })}
+            {usesBudget && <span className="tm-budget">{scope.budgetMicros === undefined ? i18n.t('noBudget') :
+              i18n.t(budgetLabel, { value: i18n.money(scope.budgetMicros, true) })}</span>}
           </div>
           {rows.map((row) => {
             const allocation = estimate?.allocations.find(({ modelId }) => modelId === row.modelId);
@@ -220,7 +239,8 @@ function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault,
                   value={row.value} onChange={(event) => patch(row.key, { value: event.target.value })} />
                 <small>{row.mode === 'share' ? '%' : 'M'}</small>
               </div>
-              <AnimatedMetric className="tm-token tm-mono" value={allocation?.tokens} format={i18n.tokens} />
+              <AnimatedMetric className="tm-token tm-mono" value={allocation?.tokens}
+                format={value => i18n.t('estimate', { amount: i18n.tokens(value) })} />
               <Button type="button" size="icon-xs" variant="ghost" aria-label={i18n.t('removeModel', { model: model?.label ?? row.modelId })}
                 onClick={() => setDraft((old) => old.filter((item) => item.key !== row.key))}><X /></Button>
               {allocation?.issue && <span className="tm-warn">{i18n.t(model?.unavailable === 'price' ? 'noPrice' :
@@ -238,7 +258,7 @@ function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault,
           </footer>
         </section>;
       })}</div>
-      <PlanResult estimates={preview?.items?.filter((_, index) => sections[index].rows.length > 0) ?? []} />
+      <PlanResult results={results} fullWindows={fullWindows} />
     </div>
   </form>;
 }
@@ -248,21 +268,34 @@ function total(estimates: TokenPlanEstimate[], key: 'totalCostMicros' | 'totalTo
   return estimates.reduce((sum, item) => sum + (item[key] ?? 0), 0);
 }
 
-function PlanResult({ estimates }: { estimates: TokenPlanEstimate[] }) {
+function PlanResult({ results, fullWindows }: {
+  results: { estimate: TokenPlanEstimate; name?: string }[]; fullWindows: boolean;
+}) {
+  const estimates = results.map(result => result.estimate);
   const i18n = useI18n();
-  const price = (value?: number) => value === undefined ? i18n.t('dash') : i18n.usd(value, 4);
+  const price = (value?: number) => value === undefined ? i18n.t('dash') : formatMoneyValue(value, 'USD', i18n.locale, 0, 4);
   const list = estimates.flatMap((item) => item.allocations);
+  const days = list.flatMap(({ promptCache }) => promptCache ? [promptCache.days] : []);
+  const period = days.length ? [...new Set([Math.min(...days), Math.max(...days)])].map(i18n.n).join('–') : undefined;
   return <section className="tm-panel tm-plan-result">
-    <h3>{i18n.t('planResult')}</h3>
+    <header className="tm-inline flex-wrap">
+      <h3>{i18n.t('planResult')}</h3>
+      {period && <span className="tm-badge">{i18n.t('cacheObservation', { days: period })}</span>}
+    </header>
     <div className="tm-result-hero">
-      <span className="tm-muted">{i18n.t('estimatedAvailable')}</span>
+      <span className="tm-muted">{i18n.t(fullWindows ? 'estimatedFullTokens' : 'planTotalTokens')}</span>
       <AnimatedMetric className="tm-hero-number tm-token tm-mono" value={total(estimates, 'totalTokens')} format={i18n.tokens} />
-      <span className="tm-cost">{i18n.t('estimatePrice')} <AnimatedMetric value={total(estimates, 'totalCostMicros')}
-        format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} /></span>
+      <div className="tm-inline tm-mono flex-wrap">
+        <span className="tm-cost">{i18n.t('estimatePrice')} <AnimatedMetric value={total(estimates, 'totalCostMicros')}
+          format={(value) => i18n.t('estimate', { amount: i18n.money(value) })} /></span>
+        {results.length > 1 && results.every(({ name, estimate }) => name && estimate.totalTokens !== undefined && !estimate.error) &&
+          <small>{results.map(({ name, estimate }) => name + ' ' + i18n.tokens(estimate.totalTokens!)).join(' · ')}</small>}
+      </div>
     </div>
     {list.length > 0 && <section className="tm-detail-section">
       <h3>{i18n.t('modelCost')}</h3>
       <div className="tm-table-frame"><table>
+        <colgroup><col /><col className="w-[66px]" /><col className="w-[62px]" /><col className="w-[75px]" /></colgroup>
         <thead><tr><th>{i18n.t('model')}</th><th>{i18n.t('apiPrice')}</th><th>{i18n.t('cacheHit')}</th><th>{i18n.t('effectivePrice')}</th></tr></thead>
         <tbody>{list.map((row: TokenPlanAllocation, index) => <tr key={row.modelId + ':' + index}>
           <td className="truncate" title={row.label}>{row.label}</td>
@@ -273,9 +306,10 @@ function PlanResult({ estimates }: { estimates: TokenPlanEstimate[] }) {
           <td className="tm-ok" title={row.promptCache && i18n.t('observationDays', { count: row.promptCache.days })}>
             {row.promptCache ? i18n.percent(row.promptCache.medianHitRate) : i18n.t('dash')}
           </td>
-          <td className="tm-cost">{price(row.usdPerMillion)}</td>
+          <td className="tm-cost">{row.usdPerMillion === undefined ? i18n.t('dash') : i18n.usd(row.usdPerMillion, 4)}</td>
         </tr>)}</tbody>
       </table></div>
     </section>}
+    <p className="tm-plan-note">{i18n.t('planEstimateNote')}</p>
   </section>;
 }

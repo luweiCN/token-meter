@@ -373,6 +373,13 @@ export interface TokenPlanPreview {
   scope: { budgetMicros?: number; models: readonly QuotaPlannerModel[] };
 }
 
+export interface EstimateContext {
+  kind: 'current' | 'historical' | 'reading' | 'first' | 'unavailable';
+  from?: string;
+  through?: string;
+  previous?: { at: string; remainingPercent?: number; adjacent?: boolean };
+}
+
 export interface WindowView {
   id: string;
   label: string;
@@ -392,6 +399,7 @@ export interface WindowView {
   readingAt?: string;
   resetAt?: string;
   valuation?: QuotaValuation;
+  estimateContext?: EstimateContext;
   basis?: QuotaWindowBasis;
   recordedUsage?: WindowUsage;
   plannerModels?: QuotaPlannerModel[];

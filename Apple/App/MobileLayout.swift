@@ -19,6 +19,8 @@ struct MeterScroll<Content: View>: View {
     let layout: MobileLayout
     var spacing: CGFloat = 12
     var top: CGFloat = 8
+    var bottom: CGFloat = 24
+    var gutter: CGFloat? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -26,9 +28,9 @@ struct MeterScroll<Content: View>: View {
             VStack(alignment: .leading, spacing: spacing) {
                 content
             }
-            .padding(.horizontal, layout.gutter)
+            .padding(.horizontal, gutter ?? layout.gutter)
             .padding(.top, top)
-            .padding(.bottom, 24)
+            .padding(.bottom, bottom)
             .frame(maxWidth: layout.contentWidth)
             .frame(maxWidth: .infinity)
         }

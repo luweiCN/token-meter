@@ -360,7 +360,8 @@ func movementReadings(readings []Reading, percent bool) []Reading {
 		}
 		// Usage has one timestamp per five-minute bucket. Combine meter
 		// movements in that bucket before attributing its usage.
-		if len(points)-1 > baseline && bucketUnix(next.At) == bucketUnix(prev.At) {
+		if len(points)-1 > baseline && bucketUnix(next.At) == bucketUnix(prev.At) &&
+			(!percent || !prev.At.Equal(prev.At.Truncate(usageBucket))) {
 			points[len(points)-1] = next
 		} else {
 			points = append(points, next)
@@ -379,16 +380,16 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 	points := movementReadings(readings, percent)
 	var samples []MeterSample
 	cursor := points[0]
-	includeStart := percent
 	sampleStart := cursor.Used
 	sampleStartAt := cursor.At
 	epsilon := step * 1e-9
 	var progress, cost, tokens float64
-	unpriced := false
+	var unpriced, pricedZero, missingTokens bool
 	var sampleCacheRead, samplePrompt float64
 	sampleModels := make(map[string]weightedModelUsage)
 	resetSample := func() {
-		progress, cost, tokens, unpriced = 0, 0, 0, false
+		progress, cost, tokens = 0, 0, 0
+		unpriced, pricedZero, missingTokens = false, false, false
 		sampleCacheRead, samplePrompt = 0, 0
 		clear(sampleModels)
 	}
@@ -397,8 +398,14 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 			From: sampleStart, To: end, Tokens: pricedValue(tokens),
 			FromAt: sampleStartAt.UTC().Format(time.RFC3339), ToAt: cursor.At.UTC().Format(time.RFC3339),
 		}
+		if percent && missingTokens {
+			sample.Tokens = nil
+		}
 		if !unpriced {
 			sample.CostMicros = pricedValue(cost)
+			if percent && pricedZero && cost == 0 {
+				sample.CostMicros = roundedCount(0)
+			}
 		}
 		if percent || sample.CostMicros != nil || sample.Tokens != nil {
 			sample.CacheHitRate = sampleCacheRate(sampleCacheRead, samplePrompt)
@@ -410,13 +417,19 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 
 	for _, next := range points[1:] {
 		if next.Used < cursor.Used {
-			cursor, sampleStart, sampleStartAt, includeStart = next, next.Used, next.At, true
+			cursor, sampleStart, sampleStartAt = next, next.Used, next.At
 			resetSample()
 			continue
 		}
-		charges := usageBetween(cursor.At, next.At, usage, includeStart, readings[0].Provider)
+		from := cursor.At
+		if percent && cursor.Used == 0 {
+			// With a full first reading, cycleUsage has already checked
+			// whether the entire opening bucket is within this cycle.
+			from = from.Truncate(usageBucket)
+		}
+		charges := usageBetween(from, next.At, usage, percent, readings[0].Provider)
 		delta := next.Used - cursor.Used
-		cursor, includeStart = next, false
+		cursor = next
 		for left := delta; left > epsilon; {
 			take := math.Min(left, step-progress)
 			share := take / delta
@@ -434,6 +447,8 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 				sampleModels[model] = weighted
 			}
 			unpriced = unpriced || charges.unpriced
+			pricedZero = pricedZero || charges.pricedZero
+			missingTokens = missingTokens || charges.missingTokens
 			progress += take
 			left -= take
 			if progress < step-epsilon {
@@ -487,9 +502,9 @@ func sampleCacheRate(cacheRead, prompt float64) *float64 {
 }
 
 type measuredUsage struct {
-	cost, tokens, cacheRead, prompt int64
-	unpriced                        bool
-	models                          map[string]measuredModelUsage
+	cost, tokens, cacheRead, prompt     int64
+	unpriced, pricedZero, missingTokens bool
+	models                              map[string]measuredModelUsage
 }
 
 type measuredModelUsage struct {
@@ -497,17 +512,27 @@ type measuredModelUsage struct {
 }
 
 // The sample provider opts in to model attribution. Spent worth needs only the totals.
-func usageBetween(prev, next time.Time, usage []Usage, includeStart bool, sampleProvider ...string) measuredUsage {
+func usageBetween(prev, next time.Time, usage []Usage, percent bool, sampleProvider ...string) measuredUsage {
 	start, end := bucketUnix(prev), bucketUnix(next)
 	var found measuredUsage
 	for _, row := range usage {
-		sec := row.Start.UTC().Unix()
-		if row.Daily || sec < start || sec > end || (!includeStart && sec == start) {
+		if row.Daily {
+			continue
+		}
+		if percent {
+			// The bucket starting exactly at an observation belongs to the
+			// following interval. A bucket crossing it belongs to neither.
+			if row.Start.Before(prev) || row.Start.Add(usageBucket).After(next) {
+				continue
+			}
+		} else if sec := row.Start.Unix(); sec <= start || sec > end {
 			continue
 		}
 		found.cost += row.CostMicros
 		found.tokens += row.Tokens
-		found.unpriced = found.unpriced || row.UnknownCost > 0 || (row.Tokens > 0 && row.CostMicros <= 0)
+		found.unpriced = found.unpriced || row.UnknownCost > 0 || (row.Tokens > 0 && row.CostMicros <= 0 && !row.PricedZero)
+		found.pricedZero = found.pricedZero || row.PricedZero
+		found.missingTokens = found.missingTokens || (row.Tokens == 0 && row.CostMicros > 0)
 		if len(sampleProvider) == 0 {
 			continue
 		}

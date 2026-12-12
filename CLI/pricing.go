@@ -237,6 +237,7 @@ type customRate struct {
 	OutputPerMTok       *float64 `json:"outputPerMTok"`
 	CacheReadPerMTok    *float64 `json:"cacheReadPerMTok"`
 	CacheWrite5mPerMTok *float64 `json:"cacheWrite5mPerMTok"`
+	CacheWrite1hPerMTok *float64 `json:"cacheWrite1hPerMTok"`
 }
 
 func customRates(home string) map[string]customRate {
@@ -249,6 +250,32 @@ func customRates(home string) map[string]customRate {
 		return nil
 	}
 	return entries
+}
+
+// The desktop scanner resolves custom entries by the usage model key
+// (ModelNameNormalizer.canonical), with the first sorted key winning.
+func desktopRates(custom map[string]customRate) map[string]customRate {
+	rates := make(map[string]customRate, len(custom))
+	for _, key := range slices.Sorted(maps.Keys(custom)) {
+		model := canonicalPriceKey(key[strings.LastIndexByte(key, '/')+1:])
+		if _, found := rates[model]; !found && model != "" && model != "unknown" {
+			rates[model] = custom[key]
+		}
+	}
+	return rates
+}
+
+func customRateForModel(model string, custom map[string]customRate) (customRate, bool) {
+	entry, has := custom[model]
+	if !has {
+		entry, has = custom[canonicalPriceKey(model)]
+	}
+	if !has {
+		if key := claudeEffortPriceKey(model); key != "" {
+			entry, has = custom[key]
+		}
+	}
+	return entry, has
 }
 
 // quote is the base card plus an explicit custom-pricing overlay. Missing
@@ -264,15 +291,7 @@ func (c catalog) quote(model string, custom map[string]customRate) (rate, bool) 
 			base, ok = c.modelPrice(trimmed)
 		}
 	}
-	entry, has := custom[model]
-	if !has {
-		entry, has = custom[canonicalPriceKey(model)]
-	}
-	if !has {
-		if key := claudeEffortPriceKey(model); key != "" {
-			entry, has = custom[key]
-		}
-	}
+	entry, has := customRateForModel(model, custom)
 	if !has {
 		if !ok {
 			return rate{}, false

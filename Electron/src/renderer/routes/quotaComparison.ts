@@ -7,7 +7,7 @@ const CHANGE_THRESHOLD_PERCENT = 10;
 export function pricedQuotaSegments(samples: readonly MeterSample[] = []) {
   return samples.flatMap((sample) => {
     const { from, to, costMicros } = sample;
-    return !sample.costExcluded && from >= 0 && to <= 100 + EPSILON &&
+    return !sample.historical && !sample.costExcluded && from >= 0 && to <= 100 + EPSILON &&
       Math.abs(to - from - STEP) < EPSILON &&
       costMicros !== undefined && Number.isFinite(costMicros) && costMicros >= 0
       ? [{ ...sample, costMicros }]

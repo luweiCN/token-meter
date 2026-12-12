@@ -1,8 +1,10 @@
 import { useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react';
 
-import type { MeterSample, QuotaWindowBasis } from '../api.js';
+import type { EstimateContext, MeterSample, QuotaWindowBasis } from '../api.js';
 
 import { pricedQuotaSegments, historicalRounds } from '../routes/quotaComparison.js';
+import { quotaDate } from '../routes/quotaForecast.js';
+import { parseUtcTimestamp } from '../format.js';
 import { useI18n } from '../i18n/index.js';
 import { Button } from '../components/ui/button.js';
 
@@ -58,7 +60,7 @@ function makePlot(basis: QuotaWindowBasis) {
   const intervals = Math.ceil(largest / step);
   const costTicks = Array.from({ length: intervals + 1 }, (_, index) => (intervals - index) * step);
   const y = (dollars: number) => padding + (1 - dollars / costTicks[0]) * (height - 2 * padding);
-  const lines = series.map(line => ({
+  const lines = series.filter(line => line.segments.length).map(line => ({
     ...line,
     paths: line.runs.map(run => {
       if (run.length === 1) {
@@ -72,14 +74,23 @@ function makePlot(basis: QuotaWindowBasis) {
   return { lines, costTicks, y };
 }
 
-export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
+export function QuotaTrendChart({ basis, previous }: { basis: QuotaWindowBasis; previous?: EstimateContext['previous'] }) {
   const i18n = useI18n();
-  const label = (index: number) => index === 0 ? i18n.t('currentWindow')
-    : index === 1 ? i18n.t('previousWindow') : i18n.t('earlierWindow', { count: index });
+  const last = basis.previous?.readings?.at(-1);
+  const label = (index: number) => {
+    if (index === 0) return i18n.t('currentRound');
+    const at = index === 1 ? last?.at : basis.earlier?.[index - 2]?.through;
+    if (!at || !Number.isFinite(parseUtcTimestamp(at))) return i18n.t('pastWindow');
+    if (index === 1 && previous?.adjacent && last && previous.at === last.at &&
+      (previous.remainingPercent === undefined || previous.remainingPercent === last.remainingPercent)) {
+      return i18n.t('previousWindow');
+    }
+    return quotaDate(at, i18n.locale);
+  };
   const { lines, costTicks, y } = useMemo(() => makePlot(basis), [basis]);
   const [selection, setSelection] = useState<number>();
   const [hidden, setHidden] = useState<string[]>([]);
-  if (!lines.some(line => line.segments.length > 0)) return <p className="quota-meta">{i18n.t('pending')}</p>;
+  if (!lines.length) return null;
 
   const visible = lines.filter(line => !hidden.includes(line.key));
   const positions = [...new Set(visible.flatMap(line => line.segments.map(position)))].sort((a, b) => a - b);
@@ -116,10 +127,11 @@ export function QuotaTrendChart({ basis }: { basis: QuotaWindowBasis }) {
     setHidden(keys => keys.includes(key) ? keys.filter(item => item !== key) : [...keys, key]);
   }
 
+  const trend = i18n.t('trend', { count: lines.length });
   return (
-    <section className="quota-basis-chart" aria-label={i18n.t('trend')}>
+    <section className="quota-basis-chart" aria-label={trend}>
       <div className="quota-basis-chart-heading">
-        <strong>{i18n.t('perSegment')}</strong>
+        <strong title={i18n.t('perSegment')}>{trend}</strong>
         <div className="quota-basis-legend">
           {lines.map(line => <Button key={line.key} size="xs" variant="ghost" type="button" data-cycle={line.key}
             disabled={line.segments.length === 0} aria-pressed={line.segments.length > 0 && !hidden.includes(line.key)}

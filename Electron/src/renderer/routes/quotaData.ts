@@ -1,8 +1,9 @@
 import type { MenubarWindowOrder, WindowAccount, WindowAmount, WindowProviderPlan, WindowReport, WindowView } from '../api.js';
 import { parseUtcTimestamp } from '../format.js';
-import { QUOTA_PROVIDERS, quotaProviderLabel } from '../providers.js';
+import { QUOTA_PROVIDERS, quotaProviderLabel, quotaWindowLabel } from '../providers.js';
 import { quotaPoolId, type TokenEstimatorScope, type TokenQuotaPool } from './tokenEstimate.js';
 import { compareQuotaRounds } from './quotaComparison.js';
+import { quotaEvidence } from './quotaForecast.js';
 
 interface QuotaPool {
   id: TokenQuotaPool;
@@ -31,13 +32,20 @@ export function displayedBalances(account: WindowAccount): WindowAmount[] {
   const balances = account.balances ?? [];
   const unique = new Set<string>();
   const reported = balances.filter((balance) => {
-    if (!hasReportedAmount(balance)) return false;
+    if (!hasReportedAmount(balance) && !(balance.amount.trim() && account.provider === 'antigravity' &&
+      isCreditAmount(account.provider, balance))) return false;
     const key = JSON.stringify([balance.label, balance.unit, balance.amount]);
     if (unique.has(key)) return false;
     unique.add(key);
     return true;
   });
   return reported.length || account.windows.length ? reported : balances.slice(0, 1);
+}
+
+export function quotaBalances(account: WindowAccount, spending?: WindowAmount) {
+  const balances = displayedBalances(account).filter(balance => balance !== spending);
+  const credits = account.provider === 'antigravity' ? balances.filter(balance => isCreditAmount(account.provider, balance)) : [];
+  return { credits, other: balances.filter(balance => !credits.includes(balance)) };
 }
 
 function isIdentified(account: WindowAccount): boolean {
@@ -57,7 +65,7 @@ function isWeekly(window: WindowView) {
   return /weekly|(?:^|[-_\s])7d\b|7\s*(?:days?|天|日)|每周/i.test(window.id + ' ' + window.label);
 }
 
-function isShort(window: WindowView) {
+export function isShort(window: WindowView) {
   return /(?:^|[-_\s])5h\b|5\s*(?:hours?|小时)/i.test(window.id + ' ' + window.label);
 }
 
@@ -122,7 +130,7 @@ export function quotaPools(provider: string, windows: WindowView[]): QuotaPool[]
   }
   const pools: Record<Exclude<TokenQuotaPool, ''>, QuotaPool> = {
     gemini: { id: 'gemini', name: 'Gemini', windows: [] },
-    '3p': { id: '3p', name: 'Claude / GPT', windows: [] },
+    '3p': { id: '3p', name: 'Claude/GPT', windows: [] },
     other: { id: 'other', name: '', windows: [] },
   };
   for (const window of windows) {
@@ -144,12 +152,14 @@ function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorSco
     for (const pool of quotaPools(account.provider, account.windows)) {
       for (const item of pool.windows) {
         const id = plannerScopeId(account, 'window', item.window.id);
+        const evidence = quotaEvidence(item.window);
         scopes.set(id, {
           id,
           pool: pool.id,
           poolLabel: pool.name || undefined,
           label: [identity, pool.name, item.label].filter(Boolean).join(' · '),
-          budgetMicros: item.window.valuation?.fullCostMicros,
+          budgetSource: evidence.historical ? 'historicalWindow' : 'window',
+          budgetMicros: evidence.valuation?.fullCostMicros,
           models: item.window.plannerModels ?? [],
         });
       }
@@ -160,6 +170,7 @@ function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorSco
       scopes.set(id, {
         id,
         label: identity ?? '',
+        budgetSource: 'credits',
         budgetMicros: balance.valuation?.costMicros,
         models: balance.plannerModels ?? account.windows.find((window) => window.plannerModels?.length)?.plannerModels ?? [],
       });
@@ -214,14 +225,17 @@ export function quotaSelection(account: WindowAccount, id: string) {
 
 export function quotaAlert(window: WindowView) {
   const remaining = remainingPercent(window);
-  return (remaining !== undefined && remaining <= 20) || compareQuotaRounds(window.basis).status === 'shrink';
+  const evidence = quotaEvidence(window);
+  return (!evidence.expired && remaining !== undefined && remaining <= 20) ||
+    compareQuotaRounds(evidence.comparisonBasis).status === 'shrink';
 }
 
 export function quotaTitle(quota: ProviderQuota, account: WindowAccount) {
   return isIdentified(account) && account.label !== quota.name ? `${quota.name} · ${account.label}` : quota.name;
 }
 
-export function windowName(account: WindowAccount, window: WindowView) {
+export function windowName(account: WindowAccount, window: WindowView, locale?: string) {
   const pool = quotaPools(account.provider, [window])[0];
-  return [pool?.name, pool?.windows[0].label ?? window.label].filter(Boolean).join(' · ');
+  const label = pool?.windows[0].label ?? window.label;
+  return [pool?.name, locale === 'zh-CN' ? quotaWindowLabel(label, locale) : label].filter(Boolean).join(' · ');
 }

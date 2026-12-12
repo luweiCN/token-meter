@@ -42,13 +42,15 @@ export function formatReportedTokens(value: number, unreportedEvents: number, da
 
 const creditNumberFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 
-export function formatCreditAmount(amount: number | string): string {
+const creditBalanceFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function formatCreditAmount(amount: number | string, fixed = false): string {
   const value = typeof amount === 'string' ? amount.replaceAll(',', '') : amount;
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return String(amount);
   if (numeric !== 0 && Math.abs(numeric) < 0.01) return numeric < 0 ? '>-0.01' : '<0.01';
   // Intl formats the decimal text directly, including values beyond Number.MAX_SAFE_INTEGER.
-  return creditNumberFormat.format(value as number | `${number}`);
+  return (fixed ? creditBalanceFormat : creditNumberFormat).format(value as number | `${number}`);
 }
 
 /// Credits 以 10^-12 的整数存储。主进程以文本传 Int64，避免超过

@@ -42,15 +42,33 @@ struct PopoverQuotaReport: Decodable {
         let label: String
         let remainingPercent: Double?
         let resetAt: String?
+        let readingAt: String?
+        let conflict: Bool?
+        let incomplete: Bool?
+        let estimateContext: EstimateContext?
         let valuation: Valuation?
         let modelPlan: ModelPlan?
         let basis: Basis?
+    }
+
+    struct EstimateContext: Decodable {
+        struct Previous: Decodable {
+            let at: String
+            let remainingPercent: Double?
+            let adjacent: Bool?
+        }
+        let kind: String
+        let from: String?
+        let through: String?
+        let previous: Previous?
     }
 
     struct Valuation: Decodable {
         let costMicros: Int64?
         let fullCostMicros: Int64?
         let tokens: Int64?
+        let fullTokens: Int64?
+        let samples: [Sample]?
     }
 
     struct ModelPlan: Decodable {
@@ -75,38 +93,62 @@ struct PopoverQuotaReport: Decodable {
 
     struct Cycle: Decodable {
         let samples: [Sample]?
+        var readings: [EstimateContext.Previous]?
     }
 
     struct Sample: Decodable {
+        struct Model: Decodable {
+            let unknownCost: Int64?
+        }
         let from: Double
         let to: Double
         let costMicros: Double?
         let costExcluded: Bool?
+        var tokens: Int64?
+        var tokenExcluded: Bool?
+        var historical: Bool?
+        var fromAt: String?
+        var toAt: String?
+        var models: [Model]?
+
+        var usedHistory: Bool {
+            historical == true && ((costMicros != nil && costExcluded != true) || (tokens != nil && tokenExcluded != true))
+        }
+    }
+
+    static func timestamp(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return (try? Date.ISO8601FormatStyle().parse(value))
+            ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
     }
 
     func estimate(
-        for snapshot: ProviderUsageSnapshot, settings: SettingsSnapshot?, now: Date = Date()
+        for snapshot: ProviderUsageSnapshot, settings: SettingsSnapshot?, now: Date = Date(),
+        accountHash: String? = nil, pool: String? = nil
     ) -> PopoverQuotaEstimate? {
-        guard settings?.providerOverrides.first(where: { $0.providerId == snapshot.providerId })?
+        guard snapshot.status != .error, settings?.providerOverrides.first(where: { $0.providerId == snapshot.providerId })?
             .showPlanInPopover != false else { return nil }
+        let isAGY = snapshot.providerId == AntigravityQuota.providerID
         let primary = snapshot.groups.first {
             switch snapshot.providerId {
             case "codex": return $0.id == "codex"
-            case AntigravityQuota.providerID: return $0.id == "gemini"
+            case AntigravityQuota.providerID: return $0.id == (pool ?? "gemini")
             default: return $0.title == snapshot.displayName
             }
-        } ?? snapshot.groups.first
+        } ?? (isAGY ? nil : snapshot.groups.first)
         let order = settings?.menuBarAppearance.windowOrder ?? .longFirst
         let metrics = primary?.items.filter {
             $0.kind == .quota && ($0.remainingPercent != nil || $0.usedPercent != nil)
         } ?? []
-        guard let metric = metrics.min(by: { priority($0, order: order) < priority($1, order: order) }),
-              let match = currentWindow(for: snapshot.providerId, metric: metric, now: now) else { return nil }
-        let exhausted = QuotaDisplayModel.remainingPercent(metric) <= 0
-            || match.window.remainingPercent.map { $0 <= 0 } == true
+        guard let primary, let metric = metrics.min(by: { priority($0, order: order) < priority($1, order: order) }),
+              let match = currentWindow(for: snapshot, accountHash: accountHash, metric: metric, now: now) else { return nil }
+        let label = QuotaDisplayModel.shortWindowLabel(metric)
+        let poolName = primary.id == "gemini" ? "Gemini" : primary.title
         return PopoverQuotaEstimate(
-            window: match.window, label: QuotaDisplayModel.shortWindowLabel(metric),
-            exhausted: exhausted, account: match.account
+            window: match.window, label: isAGY ? poolName + " · " + label : label,
+            exhausted: QuotaDisplayModel.remainingPercent(metric) <= 0, account: match.account,
+            fresh: now.timeIntervalSince(snapshot.fetchedAt) < QuotaDisplayModel.staleInterval && snapshot.status == .ok,
+            shortWindow: (metric.windowDurationMinutes ?? 0) < 24 * 60
         )
     }
 
@@ -118,30 +160,30 @@ struct PopoverQuotaReport: Decodable {
     }
 
     private func currentWindow(
-        for provider: String, metric: UsageMetric, now: Date
+        for snapshot: ProviderUsageSnapshot, accountHash: String?, metric: UsageMetric, now: Date
     ) -> (account: Account, window: Window)? {
-        let source = groups ?? accounts ?? []
-        let candidates = source.filter { $0.provider == provider }
-        let localAccounts = candidates.filter { account in
-            guard let localDevice else { return false }
-            return account.devices?.contains { $0.id == localDevice } == true
+        guard let remaining = metric.remainingPercent ?? metric.usedPercent.map({ 100 - $0 }),
+              metric.resetAt.map({ $0 > now }) != false else { return nil }
+        let matches = (groups ?? accounts ?? []).compactMap { account -> (Account, Window)? in
+            guard account.provider == snapshot.providerId,
+                  let window = account.windows?.first(where: { $0.id == metric.id }),
+                  window.conflict != true,
+                  let percent = window.remainingPercent, abs(percent - remaining) < 0.000001 else { return nil }
+            if let localDevice, account.devices?.contains(where: { $0.id == localDevice }) != true { return nil }
+            if let accountHash, account.hash != accountHash { return nil }
+            if let text = window.readingAt {
+                // The local snapshot can lag a multi-device report, even with an identical reset date.
+                guard let stamp = Self.timestamp(text), abs(stamp.timeIntervalSince(snapshot.fetchedAt)) < 1 else { return nil }
+            } else if window.estimateContext != nil {
+                return nil
+            }
+            if window.resetAt != nil || metric.resetAt != nil {
+                guard let reset = Self.timestamp(window.resetAt), reset > now,
+                      let expected = metric.resetAt, abs(expected.timeIntervalSince(reset)) <= 1 else { return nil }
+            }
+            return (account, window)
         }
-        let accounts = localAccounts.isEmpty ? candidates : localAccounts
-        let windows = accounts.compactMap { account in
-            account.windows?.first { $0.id == metric.id }.map { (account: account, window: $0) }
-        }
-        let formatter = ISO8601DateFormatter()
-        let current = windows.filter { candidate in
-            guard let resetText = candidate.window.resetAt else { return true }
-            guard let reset = formatter.date(from: resetText), reset > now else { return false }
-            return metric.resetAt.map { abs($0.timeIntervalSince(reset)) <= 1 } ?? true
-        }
-        if current.count == 1 { return current.first }
-        guard let remaining = metric.remainingPercent ?? metric.usedPercent.map({ 100 - $0 }) else { return nil }
-        let matchingReadings = current.filter {
-            $0.window.remainingPercent.map { abs($0 - remaining) < 0.000001 } ?? false
-        }
-        return matchingReadings.count == 1 ? matchingReadings.first : nil
+        return matches.count == 1 ? matches.first : nil
     }
 }
 
@@ -188,7 +230,7 @@ struct PopoverQuotaComparison: Equatable {
 
     private static func pricedSegments(_ cycle: PopoverQuotaReport.Cycle?) -> [(from: Double, to: Double, cost: Double)] {
         (cycle?.samples ?? []).compactMap { sample in
-            guard sample.costExcluded != true, sample.from >= 0, sample.to <= 100 + epsilon,
+            guard sample.historical != true, sample.costExcluded != true, sample.from >= 0, sample.to <= 100 + epsilon,
                   abs(sample.to - sample.from - step) < epsilon,
                   let cost = sample.costMicros, cost.isFinite, cost >= 0 else { return nil }
             return (sample.from, sample.to, cost)
@@ -207,7 +249,16 @@ struct PopoverQuotaEstimate {
     }
 
     let windowLabel: String
+    let fullTokens: Int64?
     let fullCostMicros: Int64?
+    let windowTokens: Int64?
+    let windowCostMicros: Int64?
+    let historical: Bool
+    let historyDates: [Date]
+    let shortWindow: Bool
+    let previous: PopoverQuotaReport.EstimateContext.Previous?
+    let collecting: Bool
+    let unknownPrice: Bool
     let comparison: PopoverQuotaComparison?
     let source: Source
     private let projection: Projection?
@@ -218,9 +269,32 @@ struct PopoverQuotaEstimate {
     var models: [Model] { projection?.models ?? [] }
 
     init?(
-        window: PopoverQuotaReport.Window, label: String, exhausted: Bool, account: PopoverQuotaReport.Account
+        window: PopoverQuotaReport.Window, label: String, exhausted: Bool, account: PopoverQuotaReport.Account,
+        fresh: Bool, shortWindow: Bool
     ) {
-        if exhausted {
+        let context = window.estimateContext
+        let value = context == nil || context?.kind == "current" || context?.kind == "historical" ? window.valuation : nil
+        windowTokens = value?.tokens
+        windowCostMicros = value?.costMicros
+        fullTokens = value?.fullTokens
+        fullCostMicros = value?.fullCostMicros
+        let hasEstimate = windowTokens != nil || windowCostMicros != nil || fullTokens != nil || fullCostMicros != nil
+        let samples = value?.samples ?? window.basis?.current.samples ?? []
+        let borrowed = samples.filter(\.usedHistory)
+        historical = hasEstimate && (context?.kind == "historical" || (context == nil && !borrowed.isEmpty))
+        let dates = [context?.from, context?.through].compactMap(PopoverQuotaReport.timestamp)
+        historyDates = dates.isEmpty
+            ? borrowed.flatMap { [$0.fromAt, $0.toAt] }.compactMap(PopoverQuotaReport.timestamp).sorted() : dates
+        self.shortWindow = shortWindow
+        unknownPrice = value?.costMicros == nil && samples.contains { sample in
+            sample.models?.contains { ($0.unknownCost ?? 0) > 0 } == true
+        }
+        let lastReading = context == nil ? window.basis?.previous?.readings?.last : context?.previous
+        previous = hasEstimate ? nil : lastReading
+        collecting = fresh && context?.kind == "first" && window.incomplete != true &&
+            window.valuation == nil && previous == nil && window.basis?.previous == nil &&
+            window.basis?.earlier?.isEmpty != false && !unknownPrice
+        if exhausted && account.provider != AntigravityQuota.providerID {
             projection = (account.balances ?? []).lazy.filter {
                 $0.hasCredits(for: account.provider)
             }.compactMap {
@@ -228,13 +302,13 @@ struct PopoverQuotaEstimate {
             }.first
             source = projection == nil ? .exhausted : .credits
         } else {
-            projection = Projection(valuation: window.valuation, plan: window.modelPlan)
-            source = .window
+            projection = Projection(valuation: value, plan: window.modelPlan)
+            source = exhausted ? .exhausted : .window
         }
-        fullCostMicros = window.valuation?.fullCostMicros
-        guard exhausted || projection != nil || fullCostMicros != nil else { return nil }
+        guard exhausted || hasEstimate || collecting || unknownPrice ||
+                PopoverQuotaReport.timestamp(previous?.at) != nil else { return nil }
         windowLabel = label
-        comparison = PopoverQuotaComparison(basis: window.basis)
+        comparison = historical ? nil : PopoverQuotaComparison(basis: window.basis)
     }
 
     private struct Projection {
@@ -246,7 +320,7 @@ struct PopoverQuotaEstimate {
         init?(valuation: PopoverQuotaReport.Valuation?, plan: PopoverQuotaReport.ModelPlan?,
               usesCredits: Bool = false) {
             guard let valuation else { return nil }
-            availableCostMicros = Self.positive(valuation.costMicros)
+            availableCostMicros = valuation.costMicros
             let factor: Double?
             if let availableCostMicros, let cost = plan?.totalCostMicros,
                cost > 0, plan?.error?.isEmpty != false {
@@ -256,7 +330,7 @@ struct PopoverQuotaEstimate {
             }
             // The CLI prices the plan. Scale its quantities to the remaining share of that budget.
             let modeledTokens = Self.remainingTokens(plan?.totalTokens, factor: factor)
-            tokens = modeledTokens ?? (plan == nil || usesCredits ? Self.positive(valuation.tokens) : nil)
+            tokens = usesCredits ? modeledTokens ?? valuation.tokens : valuation.tokens
             guard tokens != nil || availableCostMicros != nil else { return nil }
             planName = modeledTokens == nil ? nil : plan?.name
             if let allocations = plan?.allocations, modeledTokens != nil, (1...2).contains(allocations.count) {

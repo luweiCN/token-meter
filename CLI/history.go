@@ -129,6 +129,7 @@ type windowFilter struct {
 	viewerWindow     string
 	viewerSavedPlans bool
 	missingUsage     map[string][]usageGap
+	verifiedHistory  map[string]bool
 }
 
 type usageGap struct {
@@ -145,6 +146,25 @@ func (filter windowFilter) incompleteUsage(item windowusage.Account, window wind
 		for _, gap := range filter.missingUsage[link.ID] {
 			if gap.provider == "" || gap.provider == item.Provider && gap.start.Before(recorded.Through) &&
 				gap.end.After(recorded.From) && windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.model) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Missing history can hide a prior window even when the current interval
+// has complete usage. A daily total alone cannot establish its owner.
+func (filter windowFilter) incompleteHistory(item windowusage.Account, window windowusage.Estimate) bool {
+	for _, link := range item.Links {
+		if !filter.verifiedHistory[link.ID] {
+			return true
+		}
+	}
+	for _, gaps := range filter.missingUsage {
+		for _, gap := range gaps {
+			if gap.provider == "" || gap.provider == item.Provider && gap.start.Before(window.ReadingAt) &&
+				windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.model) {
 				return true
 			}
 		}
@@ -193,32 +213,33 @@ type windowDevice struct {
 }
 
 type windowView struct {
-	ID                string                   `json:"id"`
-	Label             string                   `json:"label"`
-	TimeProgress      *float64                 `json:"timeProgress,omitempty"`
-	OfficialUsed      *float64                 `json:"officialUsed,omitempty"`
-	ObservedSpan      *float64                 `json:"observedSpan,omitempty"`
-	PartialStart      bool                     `json:"partialStart,omitempty"`
-	Tokens            int64                    `json:"tokens"`
-	CostMicros        int64                    `json:"costMicros"`
-	FullTokens        *int64                   `json:"fullTokens,omitempty"`
-	FullCostMicros    *int64                   `json:"fullCostMicros,omitempty"`
-	RemainTokens      *int64                   `json:"remainTokens,omitempty"`
-	RemainCostMicros  *int64                   `json:"remainCostMicros,omitempty"`
-	RemainingPercent  *float64                 `json:"remainingPercent,omitempty"`
-	Conflict          bool                     `json:"conflict,omitempty"`
-	Incomplete        bool                     `json:"incomplete,omitempty"`
-	ReadingAt         string                   `json:"readingAt,omitempty"`
-	WorthMedianMicros *int64                   `json:"worthMedianMicros,omitempty"`
-	WorthMeanMicros   *int64                   `json:"worthMeanMicros,omitempty"`
-	WorthSlices       int                      `json:"worthSlices,omitempty"`
-	WorthSpent        bool                     `json:"worthSpent,omitempty"`
-	ResetAt           string                   `json:"resetAt,omitempty"`
-	Valuation         *windowusage.Valuation   `json:"valuation,omitempty"`
-	Basis             *windowusage.WindowBasis `json:"basis,omitempty"`
-	PlannerModels     []plannerModel           `json:"plannerModels,omitempty"`
-	ModelPlan         *tokenPlanResult         `json:"modelPlan,omitempty"`
-	RecordedUsage     *windowusage.WindowUsage `json:"recordedUsage,omitempty"`
+	ID                string                       `json:"id"`
+	Label             string                       `json:"label"`
+	TimeProgress      *float64                     `json:"timeProgress,omitempty"`
+	OfficialUsed      *float64                     `json:"officialUsed,omitempty"`
+	ObservedSpan      *float64                     `json:"observedSpan,omitempty"`
+	PartialStart      bool                         `json:"partialStart,omitempty"`
+	Tokens            int64                        `json:"tokens"`
+	CostMicros        int64                        `json:"costMicros"`
+	FullTokens        *int64                       `json:"fullTokens,omitempty"`
+	FullCostMicros    *int64                       `json:"fullCostMicros,omitempty"`
+	RemainTokens      *int64                       `json:"remainTokens,omitempty"`
+	RemainCostMicros  *int64                       `json:"remainCostMicros,omitempty"`
+	RemainingPercent  *float64                     `json:"remainingPercent,omitempty"`
+	Conflict          bool                         `json:"conflict,omitempty"`
+	Incomplete        bool                         `json:"incomplete,omitempty"`
+	ReadingAt         string                       `json:"readingAt,omitempty"`
+	WorthMedianMicros *int64                       `json:"worthMedianMicros,omitempty"`
+	WorthMeanMicros   *int64                       `json:"worthMeanMicros,omitempty"`
+	WorthSlices       int                          `json:"worthSlices,omitempty"`
+	WorthSpent        bool                         `json:"worthSpent,omitempty"`
+	ResetAt           string                       `json:"resetAt,omitempty"`
+	Valuation         *windowusage.Valuation       `json:"valuation,omitempty"`
+	EstimateContext   *windowusage.EstimateContext `json:"estimateContext,omitempty"`
+	Basis             *windowusage.WindowBasis     `json:"basis,omitempty"`
+	PlannerModels     []plannerModel               `json:"plannerModels,omitempty"`
+	ModelPlan         *tokenPlanResult             `json:"modelPlan,omitempty"`
+	RecordedUsage     *windowusage.WindowUsage     `json:"recordedUsage,omitempty"`
 }
 
 type windowPrice struct {
@@ -1110,6 +1131,26 @@ func (s *Store) windowsCommand(args []string, details bool) error {
 			if window.FullTokens != nil {
 				fmt.Printf("  整窗约 %d", *window.FullTokens)
 			}
+			if window.FullCostMicros != nil {
+				fmt.Printf("  API 等值约 $%.2f", float64(*window.FullCostMicros)/1e6)
+			}
+			if window.RemainTokens != nil {
+				fmt.Printf("  可用约 %d tokens", *window.RemainTokens)
+			}
+			if window.RemainCostMicros != nil {
+				fmt.Printf("  可用 API 等值约 $%.2f", float64(*window.RemainCostMicros)/1e6)
+			}
+			if c := window.EstimateContext; c != nil {
+				switch c.Kind {
+				case windowusage.EstimateHistorical:
+					fmt.Printf("  历史估算 %s – %s", c.From, c.Through)
+				case windowusage.EstimateReading:
+					fmt.Printf("  历史读数 %s", c.Previous.At.Format(time.RFC3339))
+					if c.Previous.RemainingPercent != nil {
+						fmt.Printf("  剩余 %.0f%%", *c.Previous.RemainingPercent)
+					}
+				}
+			}
 			fmt.Println()
 		}
 	}
@@ -1166,6 +1207,27 @@ func withWindowCounts(usage windowusage.Usage, counts Counts) windowusage.Usage 
 	usage.Input, usage.Output = counts.Input, counts.Output
 	usage.CacheRead, usage.CacheWrite = counts.CacheRead, counts.CacheWrite
 	return usage
+}
+
+// Older fine_usage rows acquired unknown_cost=0 on migration. Only a
+// reconciled local desktop projection can attest to a user-priced zero.
+func (f fineObservation) localPricedZero(local string, book catalog, custom map[string]customRate) bool {
+	if f.Device != local || f.Source != "desktop" || f.Events <= 0 || f.UnknownCost != 0 || f.CostMicros != 0 ||
+		f.day == nil || !f.day.proven || f.day.partial || f.day.ambiguous || len(custom) == 0 {
+		return false
+	}
+	entry, ok := customRateForModel(f.Model, custom)
+	if !ok {
+		return false
+	}
+	quoted, ok := book.quote(f.Model, custom)
+	if !ok {
+		return false
+	}
+	free := func(n int64, price *float64) bool { return n == 0 || price != nil && *price == 0 }
+	return free(f.Input, quoted.InputPerMTok) && free(f.Output, quoted.OutputPerMTok) &&
+		free(f.CacheRead, quoted.CacheReadPerMTok) && free(f.CacheWrite, quoted.CacheWrite5mPerMTok) &&
+		free(f.CacheWrite, entry.CacheWrite1hPerMTok)
 }
 
 func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
@@ -1277,11 +1339,15 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		return windowReport{}, err
 	}
 	rows.Close()
+	markIdentityConflicts(readings, timeline)
 	var segment, totals, plannerHistory []windowusage.Usage
 	providerHistory := map[string][]windowusage.Usage{}
 	priceBook, priceErr := prices(s.home)
+	custom := customRates(s.home)
+	desktopCustom := desktopRates(custom)
 	partial := false
 	filter.missingUsage = make(map[string][]usageGap)
+	filter.verifiedHistory = map[string]bool{s.id: true}
 	deviceID := filter.device
 	if deviceID == "local" {
 		deviceID = s.id
@@ -1292,6 +1358,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			return windowReport{}, err
 		}
 		device := source.Origin
+		if source.UsageProjection != nil && !c.behind {
+			filter.verifiedHistory[device] = true
+		}
 		if c.behind || source.Revision == 0 || source.PartialSources > 0 {
 			filter.missingUsage[device] = []usageGap{{}}
 		}
@@ -1321,15 +1390,20 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 				Alias: aliases[row.Device+"\x00"+provider], Agent: row.Agent, Model: row.Model,
 				Start: start, AccountingDay: f.date(),
 			}, row.counts())
-			if priceErr == nil && row.UnknownCost > 0 && row.UnknownCost == row.Events && row.CostMicros == 0 {
+			allUnpriced := row.UnknownCost > 0 && row.UnknownCost == row.Events
+			if priceErr == nil && row.CostMicros == 0 && (allUnpriced || row.UnknownCost == 0 && usage.Tokens > 0) {
 				counts := Counts{Input: row.Input, Output: row.Output, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite}
 				if cost, ok := priceBook.estimateUnpricedBucket(row.Model, counts); ok {
-					usage.CostMicros, usage.UnknownCost = cost, 0
+					usage.PricedZero = cost == 0 && usage.Tokens > 0
+					if allUnpriced {
+						usage.CostMicros, usage.UnknownCost = cost, 0
+					}
+				}
+				if !usage.PricedZero && !allUnpriced && !c.behind {
+					usage.PricedZero = f.localPricedZero(s.id, priceBook, desktopCustom)
 				}
 			}
-			if provider != "antigravity" || row.AccountHash != "" {
-				segment = append(segment, usage)
-			}
+			segment = append(segment, usage)
 			if calendar && filter.viewerPlanner && provider == filter.provider && provider != "antigravity" {
 				plannerHistory = append(plannerHistory, usage)
 			}
@@ -1412,7 +1486,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	now := time.Now()
 	labels := readWindowLabels(s.home)
 	if filter.viewerQuotas {
-		report := windowReport{Note: note, viewerReadings: antigravityViewerReadings(readings, timeline["antigravity"])}
+		report := windowReport{Note: note, viewerReadings: slices.DeleteFunc(slices.Clone(readings), func(r windowusage.Reading) bool {
+			return r.IdentityConflict
+		})}
 		readings = publishedAntigravityReadings(readings, report.viewerReadings, filter.viewerAGY)
 		var planner *quotaPlannerCatalog
 		var plans map[string]tokenPlan
@@ -1420,7 +1496,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			plans = s.activeTokenPlans()
 		}
 		if filter.viewerPlanner || len(plans) > 0 {
-			planner = s.plannerCatalog(priceBook, customRates(s.home), plans)
+			planner = s.plannerCatalog(priceBook, custom, plans)
 		}
 		if filter.viewerPlanner && filter.provider != "antigravity" {
 			report.viewerModels = planner.viewerModels(now, filter.provider, filter.viewerWindow, plannerHistory)
@@ -1435,7 +1511,6 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	}
 	accounts := windowusage.Current(now, readings, segment, totals)
 	grouped := windowusage.Assign(now, readings, segment, totals, labels)
-	custom := customRates(s.home)
 	var planner *quotaPlannerCatalog
 	if filter.details {
 		planner = s.plannerCatalog(priceBook, custom, s.activeTokenPlans())
@@ -1551,12 +1626,19 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 			FullTokens: window.FullTokens, FullCostMicros: window.FullCostMicros, RemainTokens: window.RemainTokens,
 			RemainCostMicros: window.RemainCostMicros, RemainingPercent: window.RemainingPercent, Conflict: window.Conflict,
 			Incomplete: window.Incomplete, ReadingAt: window.ReadingAt.UTC().Format(time.RFC3339),
+			Valuation: window.Valuation, EstimateContext: window.EstimateContext,
 			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices, WorthSpent: window.WorthSpent,
 		}
 		missing := filter.incompleteUsage(item, window)
 		row.Incomplete = row.Incomplete || missing
+		if row.EstimateContext != nil && row.EstimateContext.Kind == windowusage.EstimateFirst && filter.incompleteHistory(item, window) {
+			row.EstimateContext = &windowusage.EstimateContext{Kind: windowusage.EstimateUnavailable}
+		}
+		if !window.ResetAt.IsZero() {
+			row.ResetAt = window.ResetAt.UTC().Format(time.RFC3339)
+		}
 		if grouped && (filter.details || filter.viewerQuotas) {
-			row.Valuation, row.Basis = window.Valuation, window.Basis
+			row.Basis = window.Basis
 			row.RecordedUsage = window.RecordedUsage
 			if missing {
 				usage := *window.RecordedUsage
@@ -1579,9 +1661,6 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 				}) {
 					row.ModelPlan = plan.result(pool, tokenPlanScope{BudgetMicros: budget, Models: row.PlannerModels})
 				}
-			}
-			if !window.ResetAt.IsZero() {
-				row.ResetAt = window.ResetAt.UTC().Format(time.RFC3339)
 			}
 		}
 		view.Windows = append(view.Windows, row)

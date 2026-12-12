@@ -62,6 +62,7 @@ struct UsageReport: Codable, Sendable {
             var observedAt: String? = nil
             var estimate: QuotaValuation? = nil
             var estimateStatus: String? = nil
+            var estimateContext: QuotaEstimateContext? = nil
             var previousResetAt: String? = nil
             var recordedUsage: QuotaWindowUsage? = nil
             var basis: QuotaWindowBasis? = nil
@@ -135,6 +136,19 @@ struct UsageReport: Codable, Sendable {
             }
         }.sorted { $0.reset < $1.reset }
     }
+}
+
+struct QuotaEstimateContext: Codable, Sendable {
+    struct Previous: Codable, Sendable {
+        let at: String
+        let remainingPercent: Double?
+        let adjacent: Bool?
+    }
+
+    let kind: String
+    let from: String?
+    let through: String?
+    let previous: Previous?
 }
 
 struct QuotaWindowBasis: Codable, Sendable {
