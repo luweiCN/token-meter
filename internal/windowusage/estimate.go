@@ -89,19 +89,141 @@ func loginHistory(latest Reading, groups []*accountGroup) ([]quotaCycle, []Readi
 func measureCycles(cycles []quotaCycle, usage []Usage) {
 	for i := range cycles {
 		c := &cycles[i]
-		latest := map[string]float64{}
-		for _, r := range c.readings {
-			latest[r.Device] = r.Used
-		}
-		low, high := c.last().Used, c.last().Used
-		for _, used := range latest {
-			low, high = min(low, used), max(high, used)
-		}
-		c.conflict = high-low >= ConflictPoints || i > 0 && !cycles[i-1].last().At.Before(c.readings[0].At)
+		c.conflict = cycleConflict(*c) || i > 0 && !cycles[i-1].last().At.Before(c.readings[0].At)
 		if len(c.readings) > 1 && c.anchored() {
 			c.samples = percentageSamples(c.readings, cycleUsage(usage, cycles, i))
 		}
 	}
+	markCodexSameResetRegressions(cycles)
+}
+
+func isCodexCycle(c quotaCycle) bool {
+	return len(c.readings) > 0 && c.readings[0].Provider == "codex"
+}
+
+func differentCyclePeriod(a, b quotaCycle) bool {
+	return a.duration > 0 && b.duration > 0 && a.duration != b.duration
+}
+
+// Two Codex segments without an advancing reset boundary belong to the same
+// reset window. A drop across them is a regression, not a new cycle.
+func sameCodexResetBoundary(prior, curr quotaCycle) bool {
+	if prior.latestReset.IsZero() {
+		return false
+	}
+	if !curr.earliestReset.IsZero() {
+		return curr.earliestReset.Sub(prior.latestReset) < crossDeviceResetTolerance
+	}
+	return len(curr.readings) > 0 && curr.readings[0].At.Before(prior.latestReset)
+}
+
+// A pure same-reset Codex segment (e.g., an early first reading split by strict
+// fits bounds) is neither a prior cycle to borrow nor a regression; skip it so
+// history search can still reach the real previous cycle.
+func skippableSameResetCodexSegment(latest Reading, next, cycle quotaCycle) bool {
+	if cycle.conflict || next.conflict || !monotonicVerifiedCodexCycle(cycle) || !monotonicVerifiedCodexCycle(next) {
+		return false
+	}
+	a, b := cycle.readings[0], next.readings[0]
+	if a.AccountHash != latest.AccountHash || b.AccountHash != latest.AccountHash ||
+		a.WindowID != latest.WindowID || b.WindowID != latest.WindowID ||
+		a.Duration != latest.Duration || b.Duration != latest.Duration {
+		return false
+	}
+	return MatchingReset(cycle.earliestReset, next.latestReset) &&
+		MatchingReset(cycle.latestReset, next.earliestReset) &&
+		b.Used >= cycle.last().Used-1e-6
+}
+
+func markCodexSameResetRegressions(cycles []quotaCycle) {
+	for i := 1; i < len(cycles); i++ {
+		if !isCodexCycle(cycles[i]) {
+			continue
+		}
+		currMin := cycles[i].readings[0].Used
+		for _, r := range cycles[i].readings[1:] {
+			currMin = min(currMin, r.Used)
+		}
+		for j := i - 1; j >= 0; j-- {
+			if !isCodexCycle(cycles[j]) || differentCyclePeriod(cycles[j], cycles[i]) {
+				break
+			}
+			if cycles[j].latestReset.IsZero() {
+				continue
+			}
+			if !sameCodexResetBoundary(cycles[j], cycles[i]) {
+				break
+			}
+			priorMax := cycles[j].readings[0].Used
+			for _, r := range cycles[j].readings[1:] {
+				priorMax = max(priorMax, r.Used)
+			}
+			if currMin < priorMax-1e-6 {
+				cycles[j].conflict = true
+				cycles[i].conflict = true
+			}
+		}
+	}
+}
+
+func cycleConflict(c quotaCycle) bool {
+	if len(c.readings) == 0 {
+		return false
+	}
+	if c.readings[0].Provider == "codex" {
+		if !codexMonotonicSeries(c.readings) {
+			return true
+		}
+		if monotonicVerifiedCodexCycle(c) {
+			return false
+		}
+	}
+	latest := map[string]float64{}
+	for _, r := range c.readings {
+		latest[r.Device] = r.Used
+	}
+	low, high := c.last().Used, c.last().Used
+	for _, used := range latest {
+		low, high = min(low, used), max(high, used)
+	}
+	return high-low >= ConflictPoints
+}
+
+func codexMonotonicSeries(readings []Reading) bool {
+	maxUsed := readings[0].Used
+	for i := 1; i < len(readings); i++ {
+		prev, r := readings[i-1], readings[i]
+		if r.At.Equal(prev.At) && !(math.Abs(r.Used-prev.Used) <= 1e-6) {
+			return false
+		}
+		if !(r.Used >= maxUsed-1e-6) {
+			return false
+		}
+		if r.Used > maxUsed {
+			maxUsed = r.Used
+		}
+	}
+	return true
+}
+
+// A verified Codex login observes one shared monotonic counter across devices.
+// Older readings from idle or offline devices lag behind newer ones without
+// disagreeing, provided every reading in the cycle has the same verified
+// identity, pool, period, matching reset boundary, same-second agreement, and no regression.
+func monotonicVerifiedCodexCycle(c quotaCycle) bool {
+	first := c.readings[0]
+	if first.Provider != "codex" || first.AccountHash == "" || first.Duration <= 0 ||
+		c.earliestReset.IsZero() || !MatchingReset(c.earliestReset, c.latestReset) ||
+		!verifiedCycle(first, c.readings) || !codexMonotonicSeries(c.readings) {
+		return false
+	}
+	for _, r := range c.readings {
+		if r.Provider != "codex" || r.WindowID != first.WindowID || !r.HasPercent ||
+			r.Duration != first.Duration || r.ResetAt.IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 // A duration alone can disprove membership, but cannot locate a reset
@@ -117,17 +239,21 @@ func (c quotaCycle) anchored() bool {
 	return c.fits(last)
 }
 
+func validReading(r Reading) bool {
+	return !r.IdentityConflict && !r.At.IsZero() &&
+		r.Remaining >= 0 && r.Remaining <= 100 &&
+		math.Abs(r.Used+r.Remaining-100) <= 1e-6 &&
+		(r.ResetAt.IsZero() || r.At.Before(r.ResetAt))
+}
+
 // A device alias or a login inferred by Assign is not an observation of
 // the owner of a reading. Check the original observations before extrapolating.
 func verifiedCycle(latest Reading, cycle []Reading) bool {
 	for i, r := range cycle {
-		if r.IdentityConflict || r.AccountHash != latest.AccountHash || r.At.IsZero() ||
-			differentPeriod(latest, r) ||
-			r.Remaining < 0 || r.Remaining > 100 || math.Abs(r.Used+r.Remaining-100) > 1e-6 ||
-			(!r.ResetAt.IsZero() && !r.At.Before(r.ResetAt)) {
+		if !validReading(r) || r.AccountHash != latest.AccountHash || differentPeriod(latest, r) {
 			return false
 		}
-		if i > 0 && r.At.Equal(cycle[i-1].At) && math.Abs(r.Remaining-cycle[i-1].Remaining) > 1e-6 {
+		if i > 0 && r.At.Equal(cycle[i-1].At) && !(math.Abs(r.Remaining-cycle[i-1].Remaining) <= 1e-6) {
 			return false
 		}
 	}
@@ -222,6 +348,9 @@ func (open *Estimate) considerHistory(latest Reading, next, cycle quotaCycle, ca
 	// A change of period is a boundary, even if an older period matches again.
 	if (cycle.duration > 0 && latest.Duration > 0 && cycle.duration != latest.Duration) || !last.At.Before(next.readings[0].At) {
 		return false
+	}
+	if latest.Provider == "codex" && sameCodexResetBoundary(cycle, next) {
+		return skippableSameResetCodexSegment(latest, next, cycle)
 	}
 	context := open.EstimateContext
 	// AGY can rebase an allowance before its scheduled reset on a plan change.
