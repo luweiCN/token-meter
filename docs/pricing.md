@@ -4,7 +4,7 @@ TokenMeter 保留来源上报的 Token 和 USD 成本；需要本地换算时，
 
 ## 价格来源与规则
 
-`scripts/update-pricing.sh` 从 [LiteLLM 价格数据](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)生成快照，`scripts/pricing-overrides.json` 保存有出处的人工补充。生成与读取契约由 `scripts/test_transform_pricing.py` 和 Swift 定价测试共同验证。
+`scripts/update-pricing.sh` 从 [LiteLLM 价格数据](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)生成快照，`scripts/pricing-overrides.json` 保存有出处的人工补充。
 
 - 基础输入、输出价必须完整；缓存读、5 分钟写、1 小时写各自保存单价。`null` 或缺失表示未知，`0` 表示免费。不能套用其他模型的缓存折扣，也不把缺失价当成零。
 - `longContext` 是按 `thresholdTokens` 严格递增的列表，每档拥有独立费率。按单次请求的普通输入、缓存读取、缓存写入之和选档，不包含输出或 reasoning 的重复计数。严格超过阈值后切档，并将该档费率用于整次请求。`K` 使用 1,000 Token。
@@ -47,7 +47,9 @@ Grok Build 把会话模型写成基础名加末尾 `-build`（`grok-4.7-build`�
 
 读取旧缓存和用户配置时，旧 `longContext` 单对象转换为单元素列表；内部计算和新写入只有列表格式。未知缓存单价保持可空，不补造历史价格。
 
-CI 按快照格式发布 `litellm-pricing-v2.json` 与对应 SHA-256 文件。macOS App 和 Linux 常驻设备服务在启动时及每小时检查快照。缓存缺失或校验和变化时下载并验证完整快照，成功后原子替换缓存。macOS 检查失败后 15 分钟重试，Linux 在下一轮重试。设备用新价格重算本机账本，配对设备在后续同步中收到更新后的费用。
+[定价工作流](../.github/workflows/pricing-data.yml)每日定时运行，也可在 GitHub Actions 手动触发。工作流生成快照并构建 `TokenMeterIndex`，通过打包资源检查解码价表，沿用客户端对模型数量、费率和分档的要求。检查通过后，工作流将 `litellm-pricing-v2.json` 和对应的 SHA-256 文件发布到 [pricing-data](https://github.com/luweiCN/token-meter/releases/tag/pricing-data)。
+
+macOS App 和 Linux 常驻设备服务在启动时及每小时检查快照。缓存缺失或校验和变化时下载并验证完整快照，成功后原子替换缓存。macOS 检查失败后 15 分钟重试，Linux 在下一轮重试。设备用新价格重算本机账本，配对设备在后续同步中收到更新后的费用。
 
 本地缓存和下载检查时间按格式隔离。在线快照已提供的模型优先使用在线价，随包快照补齐其中缺少的模型。旧的无版本资产保留最后一份兼容快照，旧客户端需要升级才能获取后续价格。旧资产和单对象解码只服务旧客户端及旧配置迁移，结束兼容支持并迁移旧缓存和用户配置后可一并移除。
 
