@@ -1,6 +1,6 @@
 # TokenMeter Mobile 2.5 — Design Tokens、信息架构与双语交互规范
 
-> 本文档是 TokenMeter 移动端（iPhone / iPad / WidgetKit）2.5 视觉升级的权威设计规范，与唯一视觉源文件 [token-meter-mobile.pen](token-meter-mobile.pen) 及桌面端 2.5 规范 [docs/desktop/design-tokens.md](../desktop/design-tokens.md) 同源对齐，供 SwiftUI 与 WidgetKit 开发直接落地。
+> 本规范适用于 TokenMeter 的 iPhone、iPad 和 WidgetKit 界面。窗口详情以 [PenDeck 画板](#7-设计稿画板总览与高清预览) 为准，跨端色板与[桌面端规范](../desktop/design-tokens.md)同源。
 
 ---
 
@@ -20,7 +20,7 @@
 
 ## 2. SwiftUI `MeterColors` 双主题精确映射
 
-以下色值直接取代 `Apple/Shared/MeterColors.swift` 中的历史 Coolnight 色板，主 App 与全部 WidgetKit 扩展共用同一套语义色（均满足 WCAG AA 对比度）：
+主 App 与 WidgetKit 扩展共用 `Apple/Shared/MeterColors.swift` 中的语义色。
 
 | `MeterColors` 槽位 | 对应桌面 Token | Dark（默认） | Light（原生瓷白） | 用途说明 |
 | --- | --- | --- | --- | --- |
@@ -36,8 +36,8 @@
 | `secondary` *(新增)* | `--fg-secondary` | `0x94A3B8` | `0x475569` | 次级标签、区块标题、来源设备行（~6.7:1 / ~7.0:1） |
 | `muted` | `--fg-muted` | `0x738299` | `0x64748B` | 辅助说明、重置时间、缓存命中率、未选中 Tab（~4.7:1 / ~4.8:1） |
 | `token` | `--accent` | `0x22D3EE` | `0x0891B2` | Token 主读数、选中导航色、链接强调 |
-| `primary` | `--accent-solid` | `0x06B6D4` | `0x0891B2` | 主按钮、主题选择器激活项实心底 |
-| `onPrimary` | `--on-accent` | `0x04151C` | **`0xFFFFFF`** | 主按钮文字（**浅色模式强制纯白，修正旧版黑字对比度错误**） |
+| `primary` | `--accent-solid` | `0x06B6D4` | `0x0891B2` | 主按钮、主题选择器和窗口详情选中项的实色背景 |
+| `onPrimary` | `--on-accent` | `0x04151C` | `0xFFFFFF` | 实色主背景上的文字，深色主题用深字，浅色主题用白字 |
 | `cost` | `--cost` | `0xA78BFA` | `0x7C3AED` | API 等值花费、可用估值、整窗估值、积分余额 |
 | `costFill` *(新增)* | `--tint-cost` | `0xA78BFA` @ 11% | `0x7C3AED` @ 8% | `API 等值` / `Credits` 微标底色 |
 | `tokenBar` | — | `0x1B3E4B` | `0xBAE6FD` | 近 7 天柱图非今日柱（今日柱使用 `token`） |
@@ -165,7 +165,7 @@
      - 供应商账户卡**第一层直接亮出**：窗口名 + 倒计时 + 剩余 % + 连续进度条 + **`可用 ≈ $88` + `整窗 ≈ $142` + 防缩水徽章（`较近4轮 -14%` / `稳定 +2%` / `样本积累中`）**；设定默认 Token 方案时在进度条下方嵌入一行安静的模型余量预估条（单模型单行、多模型紧凑枚举）。
    - **窗口详情抽屉（`QuotaDetailSheet`）**：
      - 顶部毛玻璃导航栏增加**显式圆形关闭按钮（`×`）**，支持点按关闭与手势下拉关闭；
-     - 窗口切换分段控件 → 官方余量 Hero 卡（含连续进度条与采集设备/时间）；
+     - 顶部标签只显示窗口名或「余额」。整排保留 `line` 边框，选中项使用 `primary` 实底与 `onPrimary` 文字，深色保留 `edge` 内描边，浅色保留轻阴影。两项等宽，超过两项时单行横滑并定位到选中项，辅助功能大字号使用系统菜单。余量、估值或余额显示在下方详情卡。
      - **3 格轮次对比汇总**（置于 4 轮折线图上方）：`本轮整窗` | `近 4 轮均值` | `较均值`（缩水超阈值时附琥珀微描边警示）；
      - `估算依据 · 近 4 轮走势` 折线图（`0%–100%` 每 5% 分段）+ **近期样本（5% 分段归因卡）** + `本窗模型明细`：
        - 每条 5% 样本行除消耗进度、采集设备/时间与 API 等值费用外，必须补充两项关键归因信息：
@@ -232,7 +232,8 @@
 
 ## 7. 设计稿画板总览与高清预览
 
-- **唯一 `.pen` 权威源文件**：[docs/mobile/token-meter-mobile.pen](token-meter-mobile.pen)
+- 窗口详情见 PenDeck `token-meter/mobile` 第 5 版的「窗口详情」页 `o4yq3`，含中文深色窗口 `VQJFb`、英文浅色窗口 `PbufU`、中文浅色余额 `x1Cia` 和英文深色大字号菜单 `nBktc`。[查看画板](https://pendeck.luwei.host/d/token-meter/mobile)
+- [2.5 整页设计参考](token-meter-mobile.pen)
 - **高清逐画板预览图目录**：`docs/mobile/previews/`
 
 | 序号 | 画板名称 | 尺寸 | 覆盖核心场景 | 预览图 |

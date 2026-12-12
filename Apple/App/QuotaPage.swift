@@ -570,10 +570,10 @@ struct QuotaDetailSheet: View {
         let title: (Scope) -> String = { value in
             if value == .balance { return tr("余额") }
             guard let window = windows.first(where: { value == .window($0.id) }) else { return "" }
-            return windowTitle(account, window) + " · " + quotaAmount(window)
+            return windowTitle(account, window)
         }
         return MeterChoice(title: tr("额度窗口"), choices: choices, selection: selection, label: title,
-                           styled: true, scrollable: choices.count > 2)
+                           styled: true, prominent: true, scrollable: choices.count > 2)
             .accessibilityIdentifier("quota-window-choice")
     }
 }

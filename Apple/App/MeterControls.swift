@@ -543,6 +543,7 @@ struct MeterChoice<Value: Hashable>: View {
 
     private func segment(_ value: Value) -> some View {
         let chosen = selection == value
+        let flatSelection = prominent && raised
         let shape = RoundedRectangle(cornerRadius: segmentRadius)
         let fill = prominent ? MeterColors.primary : scheme == .light ? Color.white : raised ? MeterColors.surface : MeterColors.raised
         return Button {
@@ -560,11 +561,11 @@ struct MeterChoice<Value: Hashable>: View {
                 .background {
                     if chosen {
                         shape.fill(fill)
-                            .shadow(color: scheme == .light && !prominent ? .black.opacity(0.07) : .clear, radius: 2, y: 1)
+                            .shadow(color: scheme == .light && !flatSelection ? .black.opacity(0.07) : .clear, radius: 2, y: 1)
                     }
                 }
                 .overlay {
-                    if chosen && !prominent && !compact && scheme == .dark {
+                    if chosen && !flatSelection && !compact && scheme == .dark {
                         shape.strokeBorder(MeterColors.edge)
                     }
                 }

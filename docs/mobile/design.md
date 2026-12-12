@@ -1,6 +1,6 @@
 # TokenMeter 移动端设计
 
-[2.5 视觉规范与双语术语](design-tokens.md) · [Pencil 稿](token-meter-mobile.pen) · [高清预览图](previews/) · [运行与验证](implementation.md)
+[2.5 视觉规范与双语术语](design-tokens.md) · [窗口详情与画板索引](design-tokens.md#7-设计稿画板总览与高清预览) · [高清预览图](previews/) · [运行与验证](implementation.md)
 
 打开应用先看今日 Token、估算费用、数据来源和当前额度。通过设备、模型和日期追查统计。日期和费用沿用来源账本。
 
