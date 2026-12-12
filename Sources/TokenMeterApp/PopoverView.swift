@@ -190,6 +190,8 @@ enum MenuBarNumberFormat {
 
 struct PopoverView: View {
     @ObservedObject var store: ProviderStore
+    @ObservedObject var resetCards: MenuResetCards
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measuredContentHeight: CGFloat = 0
     @AppStorage("menubarTheme") private var themeName = "dark"
     /// 手风琴展开态（用户裁定：默认第一家展开、任意时刻至多一家）。
@@ -277,75 +279,20 @@ struct PopoverView: View {
             // 纯 SwiftUI 滚动区：AppKit 滚动容器与 SwiftUI 内容之间的高度信号
             // 无论怎么接都差一拍（诊断日志：展开居中跳 ±60.5、收起文档卡 732、
             // offset 被推到 236 再回弹），树内没有 AppKit 边界后这一类问题整体消失。
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: 6)
-
-                    if store.settingsSnapshot?.menuBarAppearance.showPeakSection != false,
-                       store.peakPricingRows.contains(where: { $0.tier.phase(at: Date()) != .notYetEffective }) {
-                        SectionBlock(title: strings("峰谷时段", "Peak pricing")) {
-                            PeakPricingSection(rows: store.peakPricingRows)
-                        }
-                        PanelDivider()
-                    }
-
-                    let machines = store.dailyNodeSummary?.visibleMachines ?? []
-                    let models = store.dailyModels
-                    if !machines.isEmpty || !store.dailyAgents.isEmpty || models?.rows.isEmpty == false {
-                        DailyUsageGrid(
-                            machines: machines,
-                            agents: store.dailyAgents,
-                            models: models,
-                            displayCurrency: store.displayCurrency,
-                            usdToCny: store.exchangeRate.usdToCny
-                        )
-                        if let models, models.total.unknownCost > 0 {
-                            UnknownNote(summary: models)
-                        }
-                        PanelDivider()
-                    }
-
-                    if !store.displayProviderSnapshots.isEmpty {
-                        SectionBlock(title: strings("账户额度", "Account quotas")) {
-                            VStack(spacing: 8) {
-                                ForEach(store.displayProviderSnapshots, id: \.providerId) { snapshot in
-                                    QuotaGroupView(
-                                        snapshot: snapshot,
-                                        strings: strings,
-                                        isExpanded: resolvedExpandedProviderId == snapshot.providerId,
-                                        isRefreshing: store.isRefreshingQuota(for: snapshot.providerId),
-                                        estimate: store.quotaEstimate(for: snapshot),
-                                        displayCurrency: store.displayCurrency,
-                                        usdToCny: store.exchangeRate.usdToCny,
-                                        onToggleExpanded: {
-                                            expandedProviderId = resolvedExpandedProviderId == snapshot.providerId
-                                                ? "" : snapshot.providerId
-                                        }
-                                    ) {
-                                        Task { await store.retryQuota(for: snapshot.providerId) }
-                                    }
-                                }
-                            }
+            ScrollViewReader { scroll in
+                scrollingContent
+                    .onChange(of: resetCards.state.selection?.id) { id in
+                        guard id != nil else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                            scroll.scrollTo(ResetScrollTarget.actions)
                         }
                     }
-
-                    // 尾部不再垫高（用户裁定：面板要比精确贴合再紧一点）。
-                    // 底部留白由末区块自带的 12 底边距提供。今日模型行数变化会让
-                    // 面板高度自然波动（精确贴合内容），别用垫条去补内容行数的增减。
-                    Color.clear.frame(height: 0)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.bg)
-                .background(ThinScrollerStyler())
-                .readHeight { height in
-                    if abs(measuredContentHeight - height) > 0.5 {
-                        measuredContentHeight = height
-                        onPreferredHeightChange(panelHeight)
+                    .overlayPreferenceValue(ResetCardAnchor.self) { anchor in
+                        if let anchor, let notice = resetCards.state.notice {
+                            ResetNoticeOverlay(anchor: anchor, notice: notice, dismiss: resetCards.dismissNotice)
+                        }
                     }
-                }
             }
-            .background(theme.bg)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(spacing: 0) {
                 PanelDivider()
@@ -365,14 +312,91 @@ struct PopoverView: View {
         .environment(\.mbTheme, theme)
         .environment(\.colorScheme, themeName == "light" ? .light : .dark)
         .onAppear {
+            resetCards.setExpanded(resolvedExpandedProviderId == "codex")
             onPreferredHeightChange(panelHeight)
         }
+        .onChange(of: resolvedExpandedProviderId) { id in resetCards.setExpanded(id == "codex") }
+        .onChange(of: store.menuResetContext) { _ in resetCards.update() }
         .onChange(of: themeName) { _ in
             onThemeChange()
         }
         .task {
             await store.refreshNotificationAuthorizationState()
         }
+    }
+
+    private var scrollingContent: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(height: 6)
+
+                if store.settingsSnapshot?.menuBarAppearance.showPeakSection != false,
+                   store.peakPricingRows.contains(where: { $0.tier.phase(at: Date()) != .notYetEffective }) {
+                    SectionBlock(title: strings("峰谷时段", "Peak pricing")) {
+                        PeakPricingSection(rows: store.peakPricingRows)
+                    }
+                    PanelDivider()
+                }
+
+                let machines = store.dailyNodeSummary?.visibleMachines ?? []
+                let models = store.dailyModels
+                if !machines.isEmpty || !store.dailyAgents.isEmpty || models?.rows.isEmpty == false {
+                    DailyUsageGrid(
+                        machines: machines,
+                        agents: store.dailyAgents,
+                        models: models,
+                        displayCurrency: store.displayCurrency,
+                        usdToCny: store.exchangeRate.usdToCny
+                    )
+                    if let models, models.total.unknownCost > 0 {
+                        UnknownNote(summary: models)
+                    }
+                    PanelDivider()
+                }
+
+                if !store.displayProviderSnapshots.isEmpty {
+                    SectionBlock(title: strings("账户额度", "Account quotas")) {
+                        VStack(spacing: 8) {
+                            ForEach(store.displayProviderSnapshots, id: \.providerId) { snapshot in
+                                QuotaGroupView(
+                                    snapshot: snapshot,
+                                    strings: strings,
+                                    resetCards: snapshot.providerId == "codex" ? resetCards : nil,
+                                    isExpanded: resolvedExpandedProviderId == snapshot.providerId,
+                                    isRefreshing: store.isRefreshingQuota(for: snapshot.providerId),
+                                    estimate: store.quotaEstimate(for: snapshot),
+                                    displayCurrency: store.displayCurrency,
+                                    usdToCny: store.exchangeRate.usdToCny,
+                                    onToggleExpanded: {
+                                        resetCards.cancelSelection()
+                                        expandedProviderId = resolvedExpandedProviderId == snapshot.providerId
+                                            ? "" : snapshot.providerId
+                                    }
+                                ) {
+                                    Task { await store.retryQuota(for: snapshot.providerId) }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 尾部不再垫高（用户裁定：面板要比精确贴合再紧一点）。
+                // 底部留白由末区块自带的 12 底边距提供。今日模型行数变化会让
+                // 面板高度自然波动（精确贴合内容），别用垫条去补内容行数的增减。
+                Color.clear.frame(height: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.bg)
+            .background(ThinScrollerStyler())
+            .readHeight { height in
+                if abs(measuredContentHeight - height) > 0.5 {
+                    measuredContentHeight = height
+                    onPreferredHeightChange(panelHeight)
+                }
+            }
+        }
+        .background(theme.bg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var sourceLineText: String {
@@ -1054,7 +1078,7 @@ private struct PeakPhaseRow: View {
     }
 }
 
-private struct DisclosureChevron: View {
+struct DisclosureChevron: View {
     let isExpanded: Bool
     @Environment(\.mbTheme) private var theme
 
@@ -1320,17 +1344,18 @@ struct QuotaDisplayModel {
     let menuBarWindows: [Ring]
     let rings: [Ring]
     let bars: [Bar]
-    let resetCredits: ResetCreditSummary?
+    let resetState: ResetCardState?
     let creditDetails: [DetailRow]
     let accountBalance: AccountBalanceDisplay?
     let usesCredits: Bool
 
     var hasDetails: Bool {
         staleMinutes != nil || alertMessage != nil || !rings.isEmpty || !bars.isEmpty
-            || (resetCredits?.availableCount ?? 0) > 0 || !creditDetails.isEmpty
+            || resetState != nil || !creditDetails.isEmpty
     }
 
-    init(snapshot: ProviderUsageSnapshot, now: Date = Date(), strings: MenuBarStrings = .chinese) {
+    init(snapshot: ProviderUsageSnapshot, now: Date = Date(), strings: MenuBarStrings = .chinese,
+         resetState: ResetCardState? = nil) {
         name = snapshot.displayName
         badge = Self.badgeText(snapshot.displayName)
         let accountBalance = snapshot.accountCredits?.displayBalance(strings: strings)
@@ -1499,7 +1524,8 @@ struct QuotaDisplayModel {
             alertTime = nil
         }
 
-        resetCredits = snapshot.resetCredits
+        let cards = resetState ?? ResetCardState.readOnly(snapshot)
+        self.resetState = cards?.visible == true ? cards : nil
         let quantities = labeledMetrics.flatMap { entry -> [DetailRow] in
             let m = entry.metric
             guard m.usedPercent == nil, m.remainingPercent == nil else { return [] }
@@ -1531,7 +1557,7 @@ struct QuotaDisplayModel {
             }
         }
         let canUseHeader = summarySegments.isEmpty && snapshot.status == .ok && !isWarn
-            && accountBalance == nil && extras.isEmpty && (resetCredits?.availableCount ?? 0) == 0
+            && accountBalance == nil && extras.isEmpty && self.resetState == nil
         let summary = snapshot.summary?.trimmingCharacters(in: .whitespacesAndNewlines)
         let promotesSingleAmount = quantities.count == 1 && quantities[0].id.first?.hasSuffix("-billing") != true
         if canUseHeader, promotesSingleAmount, let row = quantities.first {
@@ -1673,6 +1699,7 @@ struct QuotaDisplayModel {
 struct QuotaGroupView: View {
     @Environment(\.menuBarStrings) private var strings
     let snapshot: ProviderUsageSnapshot
+    let resetCards: MenuResetCards?
     /// 展开态由列表层受控（手风琴：至多一家展开），不再各组自持。
     let isExpanded: Bool
     let isRefreshing: Bool
@@ -1688,6 +1715,7 @@ struct QuotaGroupView: View {
     init(
         snapshot: ProviderUsageSnapshot,
         strings: MenuBarStrings,
+        resetCards: MenuResetCards? = nil,
         isExpanded: Bool,
         isRefreshing: Bool = false,
         estimate: PopoverQuotaEstimate?,
@@ -1697,6 +1725,7 @@ struct QuotaGroupView: View {
         onRetry: @escaping () -> Void
     ) {
         self.snapshot = snapshot
+        self.resetCards = resetCards
         self.isExpanded = isExpanded
         self.isRefreshing = isRefreshing
         self.estimate = estimate
@@ -1704,7 +1733,7 @@ struct QuotaGroupView: View {
         self.usdToCny = usdToCny
         self.onToggleExpanded = onToggleExpanded
         self.onRetry = onRetry
-        self.model = QuotaDisplayModel(snapshot: snapshot, strings: strings)
+        self.model = QuotaDisplayModel(snapshot: snapshot, strings: strings, resetState: resetCards?.state)
     }
 
     var body: some View {
@@ -1749,8 +1778,8 @@ struct QuotaGroupView: View {
                             BarRowCard(bar: model.bars[i])
                         }
 
-                        if let credits = model.resetCredits, credits.availableCount > 0 {
-                            ResetCardsGroup(summary: credits)
+                        if let state = model.resetState {
+                            ResetCardsGroup(state: state, cards: resetCards)
                         }
                         ForEach(model.creditDetails, content: creditDetail)
                     }
@@ -1798,7 +1827,7 @@ struct QuotaGroupView: View {
         if canExpand {
             Button(action: onToggleExpanded) { summaryHeader }
                 .buttonStyle(.plain)
-                .focusable(false)
+                .focusable(resetCards != nil || model.resetState != nil)
         } else {
             summaryHeader.accessibilityElement(children: .combine)
         }
@@ -2331,131 +2360,6 @@ private struct BarRowCard: View {
                 .fill(theme.surface)
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.border, lineWidth: 1))
         )
-    }
-}
-
-// MARK: - 重置卡组（.rcgroup：虚线框，可展开）
-
-private struct ResetCardsGroup: View {
-    @Environment(\.menuBarStrings) private var strings
-    let summary: ResetCreditSummary
-    @Environment(\.mbTheme) private var theme
-    @State private var expanded = false
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            content(now: context.date)
-        }
-    }
-
-    private func content(now: Date) -> some View {
-        let earliest = ResetCreditDisplay.items(for: summary, now: now)
-            .first { $0.credit.expiresAt != nil }
-
-        return VStack(spacing: 0) {
-            Button {
-                expanded.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.accent)
-
-                    let count = summary.availableCount
-                    (Text(strings("重置卡 ", "Reset cards · "))
-                     + Text(strings("\(count) 张", "\(count)")).fontWeight(.semibold))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(theme.fg)
-
-                    Spacer(minLength: 8)
-
-                    if let earliest {
-                        Text(strings.resetCreditLifetime(earliest, now: now))
-                            .font(.system(size: 10))
-                            .foregroundStyle(theme.muted)
-                            .lineLimit(1)
-                            .help(strings("最快到期的重置卡", "Next reset card to expire"))
-                    }
-
-                    DisclosureChevron(isExpanded: expanded)
-                        .animation(.easeOut(duration: 0.15), value: expanded)
-                }
-                .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-
-            if expanded {
-                VStack(spacing: 8) {
-                    ForEach(summary.credits.indices, id: \.self) { i in
-                        ResetCardRow(item: ResetCreditDisplay.item(
-                            index: i + 1, credit: summary.credits[i], now: now
-                        ), now: now)
-                    }
-                }
-                .padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(theme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        )
-    }
-}
-
-private struct ResetCardRow: View {
-    @Environment(\.menuBarStrings) private var strings
-    let item: ResetCreditDisplayItem
-    let now: Date
-    @Environment(\.mbTheme) private var theme
-
-    private var lifetimeColor: Color {
-        switch item.tone {
-        case .ok: return theme.accent
-        case .warning: return theme.warn
-        case .bad: return theme.danger
-        }
-    }
-
-    private func shortDate(_ date: Date?) -> String {
-        guard let date else { return "—" }
-        return strings.date(date, .dateTime.month(.defaultDigits).day())
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("#\(item.index)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(theme.muted)
-                Text(strings("\(shortDate(item.credit.issuedAt)) 发放", "Issued \(shortDate(item.credit.issuedAt))"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.fg2)
-                Spacer(minLength: 8)
-                if item.credit.expiresAt != nil {
-                    Text(strings.resetCreditLifetime(item, now: now))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(item.tone == .ok ? theme.fg : lifetimeColor)
-                        .monospacedDigit()
-                }
-            }
-
-            if let issuedAt = item.credit.issuedAt,
-               let expiresAt = item.credit.expiresAt,
-               expiresAt > issuedAt {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(theme.surface2)
-                        Capsule()
-                            .fill(lifetimeColor)
-                            .frame(width: proxy.size.width * CGFloat(item.progress))
-                    }
-                }
-                .frame(height: 4)
-            }
-        }
-        .padding(.top, 4)
     }
 }
 

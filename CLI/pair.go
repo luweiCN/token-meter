@@ -32,9 +32,9 @@ func (s *Store) pairPreflight(id, role string) error {
 
 func pairRoleName(role string) string {
 	if role == "viewer" {
-		return "只读查看"
+		return "查看用量与使用 Codex 重置卡"
 	}
-	return "双向同步（彼此可查看已同步的用量）"
+	return "双向同步（彼此可查看已同步的用量，使用 Codex 重置卡只需在发起端确认）"
 }
 func printPairEvent(w io.Writer, p device.PairEvent) error {
 	var msg string
@@ -90,7 +90,7 @@ func (s *Store) pairIO(ctx context.Context, args []string, in io.Reader, out io.
 		return errors.New(msg)
 	}
 	if *role != "peer" && *role != "viewer" {
-		return fail(errors.New("权限必须是 peer（双向同步）或 viewer（只读查看）"))
+		return fail(errors.New("权限必须是 peer（双向同步）或 viewer（查看用量与使用 Codex 重置卡）"))
 	}
 	if flags.NArg() > 1 || ((*joinStdin || *joinPrompt) && flags.NArg() != 0) || (*joinStdin && *joinPrompt) || (*joinPrompt && *jsonMode) {
 		return fail(errors.New("用法：token-meter pair [--join | 配对码]"))

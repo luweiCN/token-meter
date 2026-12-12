@@ -48,8 +48,9 @@ func (s *Store) handler() http.Handler {
 	slots := make(chan struct{}, maxParallelPeers)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		planPreview := r.Method == http.MethodPost && r.URL.Path == device.QuotaPlanPath
+		reset := r.Method == http.MethodPost && (r.URL.Path == device.CodexResetQueryPath || r.URL.Path == device.CodexResetSubmitPath)
 		meshPost := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, meshPath+"/")
-		if r.Method != http.MethodGet && !planPreview && !meshPost {
+		if r.Method != http.MethodGet && !planPreview && !reset && !meshPost {
 			http.Error(w, "GET required", 405)
 			return
 		}
@@ -65,6 +66,11 @@ func (s *Store) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if reset {
+			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(75 * time.Second))
+			json.NewEncoder(w).Encode(s.resetRequest(r.Context(), peerID, r.URL.Path == device.CodexResetSubmitPath, r.Body))
+			return
+		}
 		if planPreview {
 			s.previewViewerPlan(w, r)
 			return

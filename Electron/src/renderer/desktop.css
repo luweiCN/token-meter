@@ -81,6 +81,16 @@
 :root[data-theme="light"] .tm-topbar { background: var(--surface); }
 .tm-topbar h1 { margin: 0; font-size: 18px; line-height: 1.25; font-weight: 700; white-space: nowrap; }
 .tm-topbar [data-slot="select-trigger"] { max-width: 200px; }
+.tm-topbar .tm-manage-providers {
+  height: 32px;
+  padding-inline: 12px;
+  gap: 6px;
+  border-color: var(--border-strong);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.tm-manage-providers:not(:hover) { background: var(--surface); }
+.tm-manage-providers svg { color: var(--fg-secondary); }
 .tm-content { padding: 20px 28px 28px; }
 .tm-state { margin: 12px 28px; }
 .tm-view, .tm-sheet { font-size: 12px; }
@@ -387,7 +397,8 @@
 .tm-device-kpis > section { display: flex; flex-direction: column; gap: 5px; align-items: start; justify-content: center; }
 .tm-device-list { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; }
 .tm-device-card { display: grid; gap: 9px; }
-.tm-device-title { display: flex; align-items: center; gap: 9px; }
+.tm-device-title { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.tm-device-title > .min-w-0 { flex: 1 1 140px; overflow-wrap: anywhere; }
 .tm-device-icon { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 7px; background: var(--tint-accent); color: var(--accent); }
 .tm-device-times { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .tm-device-contribution { display: grid; grid-template-columns: max-content minmax(0,1fr) max-content minmax(45px,max-content); gap: 9px; align-items: center; }

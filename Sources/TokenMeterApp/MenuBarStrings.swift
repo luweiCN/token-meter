@@ -101,6 +101,57 @@ struct MenuBarStrings: Equatable {
             return hours > 0 ? "\(days)d \(hours)h left" : "\(days)d left"
         }
     }
+
+    func resetCrossesYear(_ value: Date, now: Date) -> Bool {
+        !Calendar(identifier: .gregorian).isDate(value, equalTo: now, toGranularity: .year)
+    }
+
+    func resetDate(_ value: Date, now: Date, time: Bool = true, long: Bool = false) -> String {
+        let otherYear = resetCrossesYear(value, now: now)
+        if isChinese {
+            let calendar = Calendar(identifier: .gregorian)
+            let year = otherYear ? "\(calendar.component(.year, from: value)) 年 " : ""
+            let month = calendar.component(.month, from: value)
+            let day = calendar.component(.day, from: value)
+            let date = long || otherYear ? "\(month) 月 \(day) 日" : "\(month)/\(day)"
+            let clock = time ? String(format: " %02d:%02d", calendar.component(.hour, from: value),
+                                     calendar.component(.minute, from: value)) : ""
+            return year + date + clock
+        }
+        let day = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        return date(value, otherYear ? day.year() : day) + (time ? " at " + date(value, .dateTime.hour().minute()) : "")
+    }
+
+    func resetCount(_ count: Int) -> String {
+        self("\(count) 张", count == 1 ? "1 card" : "\(count) cards")
+    }
+
+    func resetNotice(_ status: CodexResetStatus) -> String {
+        switch status {
+        case .succeeded:
+            return self("已使用一张重置卡。", "One reset card used.")
+        case .nothingToReset:
+            return self("当前额度无需重置，未使用重置卡。", "No reset needed. No card was used.")
+        case .expired, .quotaChanged, .empty, .noCredit, .missingDetails, .stale:
+            return self("这张卡已不可用，请刷新额度。", "This card is no longer available. Refresh your quota.")
+        case .accountChanged, .sourceChanged:
+            return self("本机 Codex 账号已变化，请重新核对。", "The Codex account on this device changed. Check it again.")
+        case .offline:
+            return self("无法核对重置卡，请检查网络后重试。", "Could not check reset cards. Check your connection and try again.")
+        case .needsLogin, .unauthorized:
+            return self("请在本机重新登录 Codex 后再试。", "Sign in to Codex again on this device, then try again.")
+        case .unsupportedCLI, .unsupportedSource:
+            return resetUpdate(status)
+        default:
+            return self("未能读取重置卡。请检查网络连接和本机 Codex 登录状态后再试。",
+                        "Could not load reset cards. Check your connection and sign in to Codex on this device, then try again.")
+        }
+    }
+
+    func resetUpdate(_ status: CodexResetStatus) -> String {
+        let product = status == .unsupportedSource ? "TokenMeter" : "Codex CLI"
+        return self("当前版本不支持用卡。\n请更新本机 \(product)。", "Card use is not supported.\nUpdate \(product) on this device.")
+    }
 }
 
 private struct MenuBarStringsKey: EnvironmentKey {

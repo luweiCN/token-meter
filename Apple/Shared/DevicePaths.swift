@@ -57,7 +57,7 @@ struct PathCheck: Decodable, Sendable {
             case .available: tr("可用")
             case .unreachable: tr("不可达")
             case .mismatch: tr("设备身份不符")
-            case .unauthorized: tr("读取授权被拒绝")
+            case .unauthorized: tr("连接授权被拒绝")
             case .invalid: tr("地址无效")
             }
         }

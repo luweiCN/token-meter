@@ -98,7 +98,9 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
           <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void refresh()}>
             <RefreshCw className={refreshing ? 'tm-spin' : ''} />{i18n.t('refresh')}
           </Button>
-          <Button size="sm" variant="outline" onClick={onManageProviders}><SlidersHorizontal />{i18n.t('manageProviders')}</Button>
+          <Button size="sm" variant="outline" className="tm-manage-providers" onClick={() => onManageProviders()}>
+            <SlidersHorizontal className="size-[13px]" aria-hidden="true" />{i18n.t('manageProviders')}
+          </Button>
         </>}
       </header>
       {failed || actionError ? <p className="tm-inline tm-state tm-warn" role="status">{i18n.t('loadFailed')}</p> : null}

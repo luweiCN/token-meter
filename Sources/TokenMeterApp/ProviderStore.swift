@@ -26,6 +26,8 @@ struct PeakPricingRow: Equatable, Identifiable {
 @MainActor
 final class ProviderStore: ObservableObject {
     @Published private(set) var providerSnapshots: [ProviderUsageSnapshot] = []
+    @Published private(set) var codexSnapshotAccount: String?
+    var localDeviceID: String? { quotaReport?.localDevice }
     @Published private(set) var notificationAuthorizationState: UsageNotificationAuthorizationState = .unknown
     @Published private(set) var settingsSnapshot: SettingsSnapshot?
     @Published private var quotaReport: PopoverQuotaReport?
@@ -265,11 +267,14 @@ final class ProviderStore: ObservableObject {
         readGeneration += 1
         let generation = readGeneration
         let file = accountFeed.snapshotURL
-        let current = await Task.detached(priority: .utility, operation: {
-            try? ProviderSnapshotDiskCache.read(from: file)
+        let reading = await Task.detached(priority: .utility, operation: {
+            try? ProviderSnapshotDiskCache.readLocal(from: file)
         }).value
         if fromFileChange { refreshQuotaReport(force: true) }
-        guard let current, generation == readGeneration, current != providerSnapshots else { return }
+        guard let reading, generation == readGeneration else { return }
+        if codexSnapshotAccount != reading.codexAccount { codexSnapshotAccount = reading.codexAccount }
+        let current = reading.snapshots
+        guard current != providerSnapshots else { return }
 
         let events = UsageNotificationEventDetector.events(previous: providerSnapshots,
             current: current.filter { isProviderEnabled($0.providerId) },

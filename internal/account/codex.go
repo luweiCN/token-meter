@@ -23,31 +23,72 @@ type codexCredit struct {
 	ExpiresAt float64
 }
 
-func (c codexCredit) eligible(now time.Time) bool {
+type resetMode uint8
+
+const (
+	automaticReset resetMode = iota
+	manualReset
+)
+
+func (c codexCredit) eligible(now time.Time, mode resetMode) bool {
 	remaining := c.ExpiresAt - float64(now.UnixNano())/1e9
-	return strings.TrimSpace(c.ID) != "" && c.ResetType == "codexRateLimits" && c.Status == "available" && remaining > 0 && remaining <= 3600
+	return strings.TrimSpace(c.ID) != "" && c.ResetType == "codexRateLimits" && c.Status == "available" &&
+		remaining > 0 && (mode == manualReset || remaining <= 3600)
 }
 
 type codexCreditList struct {
 	AvailableCount *int
 	Credits        []codexCredit
 }
+
+func (cs *codexCreditList) available(now time.Time, mode resetMode) []codexCredit {
+	if cs == nil || cs.AvailableCount == nil || *cs.AvailableCount <= 0 {
+		return nil
+	}
+	var cards []codexCredit
+	for _, c := range cs.Credits {
+		if c.eligible(now, mode) {
+			cards = append(cards, c)
+		}
+	}
+	sort.Slice(cards, func(i, j int) bool {
+		if cards[i].ExpiresAt == cards[j].ExpiresAt {
+			return cards[i].ID < cards[j].ID
+		}
+		return cards[i].ExpiresAt < cards[j].ExpiresAt
+	})
+	return cards[:min(len(cards), *cs.AvailableCount)]
+}
+
 type codexWindow struct {
 	UsedPercent        json.RawMessage
 	WindowDurationMins json.RawMessage
 	ResetsAt           json.RawMessage
 }
 type codexLimit struct {
-	LimitID   string
-	LimitName string
-	Primary   *codexWindow
-	Secondary *codexWindow
-	Credits   *struct {
+	LimitID     string
+	LimitName   string
+	Primary     *codexWindow
+	Secondary   *codexWindow
+	journalHash string
+	Credits     *struct {
 		Balance    json.RawMessage
 		Unlimited  bool
 		HasCredits *bool
 	}
 }
+
+func (l *codexLimit) UnmarshalJSON(data []byte) error {
+	type fields codexLimit
+	if err := json.Unmarshal(data, (*fields)(l)); err != nil {
+		return err
+	}
+	// Compute the existing journal hash from the original wire fields, so
+	// either location preserves omitted vs null values and the reached type.
+	l.journalHash = quotaHash(data)
+	return nil
+}
+
 type codexAccountLimits struct {
 	RateLimits          json.RawMessage
 	RateLimitsByLimitID map[string]*codexLimit
@@ -146,6 +187,10 @@ func codexLabel(minutes int) string {
 }
 func (s codexState) snapshot(provider Provider) (Snapshot, error) {
 	out := NewSnapshot(provider)
+	out.codexAccount = s.identity
+	if !s.fetched.IsZero() {
+		out.FetchedAt = s.fetched.UTC().Format(time.RFC3339)
+	}
 	var main *codexLimit
 	if len(s.limits.RateLimits) > 0 && json.Unmarshal(s.limits.RateLimits, &main) != nil {
 		return out, errCodexRead
@@ -219,9 +264,13 @@ func (s codexState) snapshot(provider Provider) (Snapshot, error) {
 		}
 		return strings.ToLower(a.Title) < strings.ToLower(b.Title)
 	})
-	if cs := s.limits.ResetCredits; cs != nil && cs.AvailableCount != nil {
-		r := ResetCredits{AvailableCount: max(0, *cs.AvailableCount), Credits: []ResetCredit{}}
-		for _, c := range cs.Credits {
+	if cs := s.limits.ResetCredits; cs != nil && cs.AvailableCount != nil && *cs.AvailableCount >= 0 {
+		r := ResetCredits{AvailableCount: *cs.AvailableCount, Credits: []ResetCredit{}}
+		cards := cs.Credits
+		if s.identity != "" {
+			cards = cs.available(s.fetched, manualReset)
+		}
+		for _, c := range cards {
 			if c.Status == "available" {
 				r.Credits = append(r.Credits, ResetCredit{IssuedAt: ccEpoch(c.GrantedAt), ExpiresAt: ccEpoch(c.ExpiresAt)})
 			}
@@ -241,6 +290,10 @@ func collectCodex(ctx context.Context, e Environment, p Provider) (Snapshot, err
 	if err == nil {
 		var state codexState
 		state, err = program.read(ctx)
+		if err == nil && state.identity == "" {
+			// The server can return limits even if the login changed mid-read.
+			err = errCodexRead
+		}
 		if err == nil {
 			s, err = state.snapshot(p)
 		}

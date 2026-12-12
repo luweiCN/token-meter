@@ -11,6 +11,7 @@ import { QUOTA_PROVIDERS, quotaWindowLabel, quotaProviderLabel, type QuotaProvid
 import { settingsStore, useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { DetailDialog } from './DetailDialog.js';
+import { CodexResetAction } from './CodexResetAction.js';
 import { ProviderBrandMark } from './ProviderBrandMark.js';
 import { Input } from './ui/input.js';
 
@@ -24,6 +25,7 @@ export interface QuotaProviderManagerProps {
   refreshing?: boolean;
   refreshError?: QuotaRefreshError;
   onRefresh?: (providerId?: string) => Promise<void> | void;
+  onReadingsChanged?: () => Promise<void>;
   onSaveAccount: SaveAccount;
   onOpenMenubar?: () => void;
 }
@@ -74,6 +76,7 @@ export function QuotaProviderManager({
   refreshing = false,
   refreshError = null,
   onRefresh,
+  onReadingsChanged,
   onSaveAccount,
   onOpenMenubar
 }: QuotaProviderManagerProps) {
@@ -130,16 +133,12 @@ export function QuotaProviderManager({
   const disabledEntries = entries.filter((entry) => !entry.enabled);
   const orderedEntries = [...enabledEntries, ...disabledEntries];
 
-  const [selectedId, setSelectedId] = useState<string>(() => {
-    if (initialProviderId && entries.some((entry) => entry.id === initialProviderId)) return initialProviderId;
-    return orderedEntries[0]?.id ?? QUOTA_PROVIDERS[0].id;
-  });
+  const requestedId = entries.find(entry => entry.id === initialProviderId)?.id;
+  const [selectedId, setSelectedId] = useState(requestedId ?? orderedEntries[0]?.id ?? QUOTA_PROVIDERS[0].id);
 
   useEffect(() => {
-    if (initialProviderId && entries.some((entry) => entry.id === initialProviderId)) {
-      setSelectedId(initialProviderId);
-    }
-  }, [initialProviderId, entries]);
+    if (requestedId) setSelectedId(requestedId);
+  }, [requestedId]);
 
   const active = entries.find((entry) => entry.id === selectedId) ?? orderedEntries[0];
   const activeAccounts = useMemo(
@@ -226,6 +225,7 @@ export function QuotaProviderManager({
                   : null
             }
             onRefresh={onRefresh}
+            onReadingsChanged={onReadingsChanged}
             onSaveAccount={onSaveAccount}
             onOpenMenubar={onOpenMenubar}
           />
@@ -246,6 +246,7 @@ function ProviderDetailPane({
   refreshing,
   refreshError,
   onRefresh,
+  onReadingsChanged,
   onSaveAccount,
   onOpenMenubar
 }: {
@@ -259,6 +260,7 @@ function ProviderDetailPane({
   refreshing: boolean;
   refreshError: string | null;
   onRefresh?: (providerId?: string) => Promise<void> | void;
+  onReadingsChanged?: () => Promise<void>;
   onSaveAccount: SaveAccount;
   onOpenMenubar?: () => void;
 }) {
@@ -436,6 +438,8 @@ function ProviderDetailPane({
           {id === 'codex' ? (
             <CodexResetSettings
               providerEnabled={enabled}
+              busy={saving || refreshing}
+              onReadingsChanged={onReadingsChanged}
               onChange={() => apply((current) => ({ codexResetAutoRedeemEnabled: !current.codexResetAutoRedeemEnabled }))}
             />
           ) : null}
@@ -591,8 +595,10 @@ const resetStatusKeys = [
   'resetUnsupported', 'resetUnavailable', 'resetAppOffline',
 ] as const;
 
-function CodexResetSettings({ providerEnabled, onChange }: {
+function CodexResetSettings({ providerEnabled, busy, onReadingsChanged, onChange }: {
   providerEnabled: boolean;
+  busy: boolean;
+  onReadingsChanged?: () => Promise<void>;
   onChange: (enabled: boolean) => void;
 }) {
   const { t } = useI18n();
@@ -606,10 +612,8 @@ function CodexResetSettings({ providerEnabled, onChange }: {
     return () => window.clearInterval(timer);
   }, [enabled, providerEnabled]);
   return (
-    <section className="qp-card" aria-label={t('resetCard')}>
-      <div className="qp-card-head">
-        <h3>{t('resetCard')}</h3>
-      </div>
+    <section className="qp-card qp-reset" aria-label={t('resetCard')}>
+      <CodexResetAction providerEnabled={providerEnabled} busy={busy} onReadingsChanged={onReadingsChanged} />
       <div className="detail-row">
         <div>
           <span>{t('autoUseBeforeExpiry')}</span>

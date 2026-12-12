@@ -70,7 +70,7 @@ struct PairingPage: View {
             Text(tr("在电脑上获取配对码")).font(.headline).foregroundStyle(MeterColors.title)
             Text(tr("在桌面 TokenMeter 的「设备 → 添加设备」中创建邀请。"))
                 .font(.subheadline)
-            MeterMeta(tr("仅读取来源共享的用量汇总。"), icon: "checkmark.shield")
+            MeterMeta(tr("配对后可查看用量汇总，也可通过这台电脑使用 Codex 重置卡。"), icon: "checkmark.shield")
         }
         .modifier(MeterCard(hero: true, padding: 17))
     }

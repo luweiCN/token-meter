@@ -3,6 +3,7 @@ import type { AppLanguage } from '../shared/appLanguage.js';
 import type { SessionAction } from '../shared/liveSession.js';
 export type { AppLanguage } from '../shared/appLanguage.js';
 import type { PairingAPI } from '../shared/pairing.js';
+import type { CodexResetAPI } from '../shared/codexReset.js';
 import type { DayModelRow, DayProjectRow, OverviewPayload, SubagentRow } from '../main/overviewRepository.js';
 import type { ProviderConfigOverride } from '../main/settingsRepository.js';
 export type { ProviderConfigOverride } from '../main/settingsRepository.js';
@@ -605,6 +606,7 @@ declare global {
     tokenMeter: {
       devices: { query(host: string, from: string, to?: string): Promise<DeviceReport> };
       pairing: PairingAPI;
+      codexReset: CodexResetAPI;
       settings: {
         takeOpenRequest(): Promise<boolean>;
         onChanged?(callback: () => void): () => void;

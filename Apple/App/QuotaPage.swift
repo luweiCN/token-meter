@@ -152,7 +152,12 @@ struct AccountQuotaPage: View {
                 ConnectPrompt(title: tr("连接后查看账户额度"), add: addDevice)
             }
         }
-        .refreshable { await model.refresh() }
+        .refreshable { await model.refresh(refreshResetCards: true) }
+        .overlay(alignment: .bottom) {
+            CodexResetNotice(model: model)
+                .padding(.horizontal, layout.gutter)
+                .padding(.bottom, 18)
+        }
         .sheet(isPresented: $showsOrder) { QuotaOrderSheet(model: model) }
     }
 
@@ -167,7 +172,7 @@ struct AccountQuotaPage: View {
                 MeterMeta(tr("暂无账户额度")).modifier(MeterCard())
             }
             ForEach(ordered) { account in
-                QuotaAccountCard(model: model, quota: account, label: report.quotaLabel(account, among: accounts),
+                QuotaAccountCard(model: model, sourceID: snapshot.sourceID, quota: account, label: report.quotaLabel(account, among: accounts),
                                  windowOrder: display.windows(for: account.provider, in: report),
                                  date: now, open: openWindow, showPlans: showPlans)
             }
@@ -285,6 +290,7 @@ private func windowTitle(_ quota: UsageReport.Quota, _ window: UsageReport.Quota
 
 private struct QuotaAccountCard: View {
     let model: MobileModel
+    let sourceID: String
     @AppStorage(LocalQuotaPlan.storageKey) private var savedPlans = Data()
     let quota: UsageReport.Quota
     let label: String?
@@ -358,6 +364,12 @@ private struct QuotaAccountCard: View {
                                                    observed: quota.observed(window), compact: true)
                     }
                 }
+            }
+            if quota.provider == "codex" {
+                let key = CodexResetKey(source: sourceID, account: quota.account)
+                MeterDivider()
+                CodexResetCard(model: model, key: key, accountName: accountTitle(quota, label: label), now: date)
+                    .id(key)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 13)

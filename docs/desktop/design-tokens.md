@@ -1,6 +1,6 @@
 # TokenMeter Desktop 2.5 — Design Tokens & 组件交互规范
 
-> 本文档是 TokenMeter 桌面端全面重构（路线 2.5：**克制精密仪器风**）的权威 Design Tokens 与组件交互规范，与唯一视觉源文件 [token-meter-desktop.pen](token-meter-desktop.pen) 同源对齐，供 Electron（Tailwind v4 + shadcn/ui）与 macOS 菜单栏（SwiftUI `MBTheme`）开发直接落地。
+> 本文档记录 TokenMeter 桌面端的 Design Tokens 与组件交互规范，供 Electron（Tailwind v4 + shadcn/ui）与 macOS 菜单栏（SwiftUI `MBTheme`）共用。界面设计见[画板索引](#8-设计稿画板总览与高清预览)。
 
 ---
 
@@ -352,17 +352,23 @@
 
 ## 8. 设计稿画板总览与高清预览
 
-- **唯一 `.pen` 权威源文件**：[docs/desktop/token-meter-desktop.pen](token-meter-desktop.pen)
-- **高清逐画板预览图目录**：`docs/desktop/previews/`
+[桌面端完整设计](https://pendeck.luwei.host/d/token-meter/desktop) 使用 PenDeck `token-meter/desktop` 第 17 版，共 2 页、24 张画板。主窗口、供应商卡和菜单栏共用同一份设计稿。先在 `page` 页定位实际界面，再查看对应的操作状态。
 
-| 序号 | 画板名称 | 尺寸 | 覆盖核心场景 | 预览图 |
-| --- | --- | --- | --- | --- |
-| 1 | `01-Overview-Dark` | `1440×900` | 总览 · 深色 · 多设备合计 + 额度防缩水快览 + 3 态活跃实时会话 + 7 天脉搏 | [01-Overview-Dark.png](previews/01-Overview-Dark.png) |
-| 2 | `02-Overview-Light` | `1440×900` | 总览 · 原生浅色 · 单设备零噪音 + 无活跃会话单行收起 + 未知价格警示 | [02-Overview-Light.png](previews/02-Overview-Light.png) |
-| 3 | `03-Quotas-Monitor-Dark` | `1440×900` | 额度 · 额度与估值主视图 + 即将重置时间线 + 右侧 4 轮防缩水折线抽屉 | [03-Quotas-Monitor-Dark.png](previews/03-Quotas-Monitor-Dark.png) |
-| 4 | `04-Quotas-Plans-Dark` | `1440×900` | 额度 · Token 方案独立工作区（Antigravity 双池配比 + 缓存折算综合单价） | [04-Quotas-Plans-Dark.png](previews/04-Quotas-Plans-Dark.png) |
-| 5 | `05-Analytics-Overview-Dark` | `1440×900` | 用量分析 · 统一筛选栏 + 周期 KPI + Agent 堆叠趋势 + 满宽 52 周热力图与悬浮小窗 | [05-Analytics-Overview-Dark.png](previews/05-Analytics-Overview-Dark.png) |
-| 6 | `06-Analytics-Detail-Views-Dark` | `1440×952` | 用量分析 · 项目主仓库 worktree 归并列表 + 可读会话表与子代理剖析抽屉 | [06-Analytics-Detail-Views-Dark.png](previews/06-Analytics-Detail-Views-Dark.png) |
-| 7a | `07a-Devices-Dark` | `1440×900` | 设备拓扑 · E2EE 连接健康 + 部分来源陈旧警示 + 单机贡献条（无冗余表） | [07a-Devices-Dark.png](previews/07a-Devices-Dark.png) |
-| 7b | `07b-Settings-Dark` | `1440×900` | 设置页 · 主窗口主题/多语言/币种 + FSEvents/Hooks 实时状态 + 菜单栏入口 | [07b-Settings-Dark.png](previews/07b-Settings-Dark.png) |
-| 8 | `08-Design-System-Tokens` | `1440×1236` | 设计系统 · 深浅双主题色卡 + 跨端热力图色阶 + shadcn 控件集 + 英文防溢出对照 | [08-Design-System-Tokens.png](previews/08-Design-System-Tokens.png) |
+| 整页画板 | 尺寸 | 场景 |
+| --- | --- | --- |
+| `z0z8b` | 1440×900 | 深色总览、多设备合计、额度、活跃会话和近七天走势 |
+| `y27fR` | 1440×900 | 浅色总览、单设备、无活跃会话与未知价格 |
+| `O3gbS3` | 1440×900 | 额度监控、管理供应商入口、估值和历史轮次对比 |
+| `c9Z4y` | 1440×900 | Token 方案、Antigravity 双池配比和缓存折算 |
+| `r2HgGE` | 1440×900 | 用量分析、筛选、趋势、热力图和悬浮窗 |
+| `w5300I` | 1440×952 | 项目、会话列表和子代理详情 |
+| `AgvRl` | 1440×900 | 设备连接、来源状态和单机贡献 |
+| `rF5Dz` | 1440×900 | 设置、主题、语言、币种、采集和菜单栏入口 |
+| `KiPst` | 1440×900 | 设置中的额度供应商、本机重置卡与到期前自动使用 |
+| `y1HpD` | 1440×900 | 本机确认使用一张重置卡 |
+| `OMctF` | 1440×1236 | 设计系统、主题色板、热力图色阶、控件和长文案布局 |
+
+- Codex 重置卡见 `tdkib` 页。供应商卡、确认框、浅色与窄栏示例见 `M8qOz`、`B8WfIG`、`krN2a`、`o9oDXm`、`goBaw`。菜单栏收展、原位确认与长文案见 `wtO7T`、`h6UKR9`、`jDsAQ`、`ARR4C`。状态与结果反馈见 `Zirpe`、`deVG8`、`knR9k`、`Imwt4`。
+- 手动使用与到期前自动使用分开。手动操作仅在发起端确认，菜单栏关闭时放弃未提交的选择。账号、来源和日期可换行。使用结果尚未确定时只能核对原操作，已使用但读数未更新时只能刷新。最后一张用完后仍保留反馈。
+- 供应商卡和菜单栏都有可独立展开的只读明细。单张卡已在摘要显示到期时间时省略展开箭头。若核对、刷新或版本升级提示占用摘要，仍可展开查看已知到期时间。没有明细时不显示箭头。仅能查看旧版读数时不能用卡。
+- 菜单栏保留自定义 Codex 来源的卡片读数。只有能核实本机默认 Codex 来源与当前登录账号一致的卡组才提供手动用卡入口。

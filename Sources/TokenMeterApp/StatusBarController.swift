@@ -284,6 +284,7 @@ extension NSPopover: PopoverPresenting {}
 @MainActor
 final class StatusBarController: NSObject {
     private let store: ProviderStore
+    private let resetCards: MenuResetCards
     private let statusItem: NSStatusItem
     private let popover: PopoverPresenting
     private let mainInterfaceLauncher: MainInterfaceLaunching
@@ -312,6 +313,7 @@ final class StatusBarController: NSObject {
         popover: PopoverPresenting? = nil
     ) {
         self.store = store
+        self.resetCards = MenuResetCards(store: store)
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // 固定 autosave 身份：无名时系统按 Item-0/Item-1 顺序分配，双实例并存会把
         // 身份挤漂移——Bartender 等按「bundle id + item 名」记显示规则的工具从此
@@ -391,6 +393,9 @@ final class StatusBarController: NSObject {
     private func configurePopover() {
         popover.behavior = .transient
         configurePopoverChrome()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(popoverWillClose), name: NSPopover.willCloseNotification, object: popover
+        )
 
         // `.transient` 理论上会在应用失去激活状态时自动关闭，但 TokenMeter 是
         // LSUIElement（无 Dock 图标的常驻程序）——这类「accessory」应用与常规
@@ -414,6 +419,11 @@ final class StatusBarController: NSObject {
     /// 关闭的唯一出口：弹窗与全局点击监听一起收。
     private func closePopover() {
         popover.performClose(nil)
+        popoverWillClose()
+    }
+
+    @objc private func popoverWillClose() {
+        resetCards.close()
         removeGlobalClickMonitor()
     }
 
@@ -503,6 +513,7 @@ final class StatusBarController: NSObject {
             store.refreshQuotaReport()
             updatePopoverContent(relativeTo: button)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            resetCards.show()
             Task { [weak store] in await store?.reloadDailyNodeSummary() }
             // 主动激活一次，让「失活即收起」的主路径可靠（见 installGlobalClickMonitor 注）。
             NSApp.activate(ignoringOtherApps: true)
@@ -616,6 +627,7 @@ final class StatusBarController: NSObject {
         let hosting = NSHostingController(
             rootView: PopoverView(
                 store: store,
+                resetCards: resetCards,
                 initialPanelHeight: size.initialHeight,
                 maxPanelHeight: size.maxHeight,
                 onPreferredHeightChange: { [weak self] height in
@@ -720,8 +732,8 @@ final class StatusBarController: NSObject {
             }
         }
 
-        if snapshot.resetCredits != nil {
-            height += 12 + 22
+        if snapshot.providerId == "codex", (snapshot.resetCredits?.availableCount ?? 0) > 0 {
+            height += 8 + 47
         }
 
         return height

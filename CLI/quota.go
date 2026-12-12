@@ -170,6 +170,10 @@ func (s *Store) refreshAccounts(ctx context.Context, only string, force bool) er
 	if !force {
 		return s.observeQuotas()
 	} // the minute scan publishes automatic reads
+	return s.publishQuotas()
+}
+
+func (s *Store) publishQuotas() error {
 	if err := s.writeSnapshot(func(snap *Snapshot) error {
 		quotas, err := s.readQuotas()
 		if err == nil {
@@ -183,10 +187,7 @@ func (s *Store) refreshAccounts(ctx context.Context, only string, force bool) er
 }
 
 func (s *Store) checkResetCards(ctx context.Context) error {
-	result, err := account.CheckCodexReset(ctx, s.home, func() bool {
-		_, err := os.Stat(filepath.Join(s.dir, "index-paused"))
-		return os.IsNotExist(err)
-	})
+	result, err := s.resetService("").CheckAutomatic(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

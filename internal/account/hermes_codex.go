@@ -96,16 +96,16 @@ func collectHermesCodex(ctx context.Context, e Environment, p Provider) (Snapsho
 		}
 		return Snapshot{}, errHermesCodexUsage
 	}
-	snapshot, observed, err := parseHermesCodexUsage(data, p)
+	snapshot, _, err := parseHermesCodexUsage(data, p)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	if current, _ := hermesCodexIdentity(home); current != hash || codexIdentity(codexAuthHome(e.Home)) != "" {
 		return Snapshot{}, errHermesCodexIdentity
 	}
-	if err := RememberIdentity(e.Home, p.ID, hash, "", observed); err != nil {
-		return Snapshot{}, errors.New("无法保存 Hermes 的 Codex 额度账号")
-	}
+	// Register the verified owner with the cache write, never as a live
+	// Codex login or a source of reset credits.
+	snapshot.hermesCodexAccount = hash
 	return snapshot, nil
 }
 

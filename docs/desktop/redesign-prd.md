@@ -1,6 +1,6 @@
 # TokenMeter 桌面端全面重构产品与信息架构方案
 
-> 本文档是本次 TokenMeter Electron 桌面端全面重构的权威产品方案，供 UI/UX 设计师（Pencil `pen-dev` MCP 出稿）、Electron 桌面端开发与 Swift 端协同开发共同遵循。
+> 本文档是 TokenMeter Electron 桌面端的产品方案，供设计、Electron 与 Swift 开发共同遵循。界面设计见[桌面端画板索引](design-tokens.md#8-设计稿画板总览与高清预览)。
 
 ## 1. 产品定位与核心主张
 
@@ -48,7 +48,7 @@ TokenMeter 在 macOS 上由「菜单栏常驻组件」与「Electron 桌面主�
 
 - **设置项**：在 `设置 → 主窗口` 提供语言选择：`跟随系统 / 简体中文 / English`（持久化至统一设置存储 `appLanguage: 'system' | 'zh-CN' | 'en'`，Electron 主窗口与 Swift 菜单栏共享）。
 - **格式化本地化**：日期时间、相对时间、千分位数字、百分比、货币格式全部跟随当前生效 locale（基于 `Intl.*`）。
-- **设计防溢出铁律**：英文文案通常比中文长 30%–50%。Pencil 设计稿与前端组件必须在导航项、分段按钮、徽章、表头、卡片标题中预留弹性空间或合理截断（带 tooltip），保证 720px–1440px 下中英文均不换行错位、不挤压数字。
+- **双语布局** 在 PenDeck 设计稿与前端组件中，导航项、分段按钮、徽章、表头和卡片标题均需为较长的英文预留空间。必要时截断并提供悬停提示，保证 720px–1440px 下中英文均不换行错位、不挤压数字。
 
 ---
 
@@ -165,18 +165,9 @@ TokenMeter 在 macOS 上由「菜单栏常驻组件」与「Electron 桌面主�
 
 ## 6. 设计与落地交付标准
 
-1. **Pencil 设计稿（单一真相源）**：
-   - 使用 `pen-dev` MCP 设计并写回本地仓库 `docs/desktop/token-meter-desktop.pen`（远端工作路径 `token-meter/token-meter-desktop.pen`）；
-   - 配套输出 `docs/desktop/design-tokens.md`（深浅双主题精确色值、字号、间距、圆角与 Tailwind v4 / Swift `MBTheme` 映射表）；
-   - 必须覆盖以下独立画板（1440×900 桌面主视角 + 关键浅色与窄窗验证）：
-     1. `01-Overview-Dark`（总览 · 深色 · 多设备 + 有活跃会话态）
-     2. `02-Overview-Light`（总览 · 浅色 · 单设备精简态 + 无活跃会话收起态）
-     3. `03-Quotas-Monitor-Dark`（额度 · 额度与估值主视图 + 右侧防缩水 4 轮对比详情抽屉）
-     4. `04-Quotas-Plans-Dark`（额度 · Token 方案独立工作区，含 Antigravity 双池示例）
-     5. `05-Analytics-Overview-Dark`（用量分析 · 概览子视图 + 365 天热力图 + Top 模型/项目）
-     6. `06-Analytics-Models-Projects-Sessions`（用量分析 · 模型/项目归并列表/会话与子代理抽屉规范视图）
-     7. `07-Devices-Settings-Dark`（设备拓扑页 + 设置页新视觉与语言/主题控件）
-     8. `08-Design-System-Components`（深浅双主题核心组件规范：导航、KPI 卡、额度防缩水卡、筛选控件、表格、抽屉、中英文双语长度对照）
+1. **桌面端设计稿**
+   - 在 PenDeck [桌面端完整设计](https://pendeck.luwei.host/d/token-meter/desktop) 中维护总览、额度、方案、用量分析、设备、设置和设计系统。从对应整页扩展交互状态，菜单栏和对话框示例保留在同一份设计中。
+   - [设计规范与画板索引](design-tokens.md) 记录整页和局部状态的对应关系、画板编号、深浅主题，以及 Tailwind v4 与 Swift `MBTheme` 的映射。
 2. **开发验收标准**：
    - `npm run typecheck --prefix Electron`、`npm test --prefix Electron`、`npm run build --prefix Electron` 全绿；
    - 深浅主题无缝切换，中英双语全覆盖且 720px–1440px 无布局错乱；

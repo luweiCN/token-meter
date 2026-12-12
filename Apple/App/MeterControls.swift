@@ -310,6 +310,30 @@ struct MeterDivider: View {
     var body: some View { Rectangle().fill(MeterColors.line).frame(height: 1).accessibilityHidden(true) }
 }
 
+struct MeterFeedback<Shape: InsettableShape, Icon: View>: View {
+    let title: String
+    let tone: MeterTone
+    let shape: Shape
+    @ViewBuilder var icon: Icon
+
+    var body: some View {
+        HStack(spacing: 7) {
+            icon
+                .frame(width: 24, height: 24)
+                .background(tone.fill, in: .circle)
+                .foregroundStyle(tone.ink)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(MeterColors.title)
+                .contentTransition(.opacity)
+        }
+        .padding(.leading, 5).padding(.trailing, 10).padding(.vertical, 4)
+        .background(MeterColors.raised, in: shape)
+        .overlay { shape.strokeBorder(tone.ink.opacity(0.25), lineWidth: 1) }
+    }
+}
+
 struct MeterDrawerBar<Content: View>: View {
     var showsClose = true
     var compact = false

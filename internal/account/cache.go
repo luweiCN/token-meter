@@ -16,7 +16,9 @@ const maxSnapshotSize = 16 << 20
 // logins can have identical public snapshots within one second.
 type cachedSnapshot struct {
 	Snapshot
-	Antigravity *agyQuotaEvidence `json:"_antigravityQuota,omitempty"`
+	Antigravity        *agyQuotaEvidence `json:"_antigravityQuota,omitempty"`
+	CodexAccount       string            `json:"_codexAccount,omitempty"`
+	HermesCodexAccount string            `json:"_hermesCodexAccount,omitempty"`
 }
 
 func snapshotPath(home string) string {
@@ -49,6 +51,8 @@ func loadSnapshots(path string) ([]Snapshot, error) {
 		for i, entry := range cached {
 			snapshots[i] = entry.Snapshot
 			snapshots[i].agyQuota = entry.Antigravity
+			snapshots[i].codexAccount = entry.CodexAccount
+			snapshots[i].hermesCodexAccount = entry.HermesCodexAccount
 		}
 	}
 	return snapshots, err
@@ -59,7 +63,8 @@ func saveSnapshots(path string, snapshots []Snapshot) error {
 	if snapshots != nil {
 		cached = make([]cachedSnapshot, len(snapshots))
 		for i, snapshot := range snapshots {
-			cached[i] = cachedSnapshot{Snapshot: snapshot, Antigravity: snapshot.agyQuota}
+			cached[i] = cachedSnapshot{Snapshot: snapshot, Antigravity: snapshot.agyQuota,
+				CodexAccount: snapshot.codexAccount, HermesCodexAccount: snapshot.hermesCodexAccount}
 		}
 	}
 	data, err := json.Marshal(cached)
@@ -126,7 +131,12 @@ func withoutCachedWallet(s Snapshot) Snapshot {
 }
 
 func mergeSnapshot(now time.Time, previous Snapshot, current Snapshot) Snapshot {
-	if previous.ProviderID == "" {
+	if previous.ProviderID == "" || previous.hermesCodexAccount != "" || current.hermesCodexAccount != "" {
+		return current
+	}
+	// A missing login also means an error response cannot inherit the last
+	// login's windows or cards. Only the same verified Codex login can merge.
+	if current.codexAccount != previous.codexAccount || (current.ProviderID == "codex" && current.codexAccount == "") {
 		return current
 	}
 	if current.Status != "ok" && !usableQuota(current) {
@@ -141,7 +151,7 @@ func mergeSnapshot(now time.Time, previous Snapshot, current Snapshot) Snapshot 
 		}
 		return current
 	}
-	if current.ResetCredits == nil {
+	if current.ResetCredits == nil && current.ProviderID != "codex" && current.codexAccount == "" {
 		current.ResetCredits = previous.ResetCredits
 	}
 	primary := -1

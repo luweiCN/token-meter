@@ -11,11 +11,92 @@ struct DesktopAccountFeed {
     }
 
     var snapshotURL: URL { TokenMeterPaths.accountSnapshotsURL(homeDirectory: home) }
+    var resetReceiptsURL: URL { directory.appendingPathComponent("menubar-reset", isDirectory: true) }
 
     func resetStatusMessage() -> String {
         struct Status: Decodable { let message: String }
         let file = directory.appendingPathComponent("node/codex-reset-status.json")
         return (try? JSONDecoder().decode(Status.self, from: Data(contentsOf: file)))?.message ?? "自动使用暂不可用"
+    }
+
+    func queryReset(_ query: CodexResetQuery) async -> CodexResetReply {
+        do {
+            let input = try Self.resetInput(query)
+            return try await exchangeReset(input, submit: false, timeout: query.needsFreshReading ? 45 : 15)
+        } catch AccountRefreshProcess.Failure.unsupported {
+            return CodexResetReply(status: .unsupportedSource)
+        } catch {
+            return CodexResetReply(status: .unavailable)
+        }
+    }
+
+    func submitReset(_ input: Pipe) async -> CodexResetReply {
+        do {
+            return try await exchangeReset(input, submit: true, timeout: 75)
+        } catch {
+            return CodexResetReply(status: .uncertain)
+        }
+    }
+
+    // 请求至多 4 KiB。启动前写完并关闭，旧 CLI 即使立即退出也不会触发 SIGPIPE。
+    static func resetInput(_ request: some Encodable) throws -> Pipe {
+        let data = try JSONEncoder().encode(request)
+        guard data.count <= 4096 else { throw AccountRefreshProcess.Failure.invalidReport }
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: data)
+        try pipe.fileHandleForWriting.close()
+        return pipe
+    }
+
+    private static func drain(_ pipe: Pipe) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { try pipe.fileHandleForReading.readToEnd() ?? Data() })
+            }
+        }
+    }
+
+    private func exchangeReset(_ input: Pipe, submit: Bool, timeout: Int) async throws -> CodexResetReply {
+        guard let executable else { throw AccountRefreshProcess.Failure.unavailable }
+        let arguments = stateArguments + [submit ? "_codex-reset-submit" : "_codex-reset-query"]
+        return try await withThrowingTaskGroup(of: CodexResetReply.self) { group in
+            group.addTask {
+                let task = AccountRefreshProcess()
+                let output = Pipe()
+                let errors = Pipe()
+                // 进程运行期间并行排空管道。响应可能含短期确认材料，不能借用报表临时文件。
+                async let stdout = Self.drain(output)
+                async let stderr = Self.drain(errors)
+                do {
+                    defer {
+                        try? output.fileHandleForWriting.close()
+                        try? errors.fileHandleForWriting.close()
+                    }
+                    try await withTaskCancellationHandler {
+                        try await task.run(executable: executable, arguments: arguments, input: input,
+                                           output: output.fileHandleForWriting, errors: errors.fileHandleForWriting)
+                    } onCancel: {
+                        task.cancel(force: true)
+                    }
+                } catch AccountRefreshProcess.Failure.refreshFailed {
+                    if !submit, try await stderr == Data("token-meter: invalid command; see token-meter --help\n".utf8) {
+                        throw AccountRefreshProcess.Failure.unsupported
+                    }
+                    throw AccountRefreshProcess.Failure.refreshFailed
+                }
+                let data = try await stdout
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                return try decoder.decode(CodexResetReply.self, from: data)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw AccountRefreshProcess.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let reply = try await group.next() else { throw CancellationError() }
+            return reply
+        }
     }
 
     func refresh(_ providerID: String?) async throws {
@@ -72,10 +153,10 @@ struct DesktopAccountFeed {
 
 private final class AccountRefreshProcess: @unchecked Sendable {
     enum Failure: LocalizedError {
-        case unavailable, refreshFailed, timedOut, invalidReport
+        case unavailable, refreshFailed, timedOut, invalidReport, unsupported
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "无法启动 TokenMeter 命令行程序，请检查应用安装。"
+            case .unavailable, .unsupported: return "无法启动 TokenMeter 命令行程序，请检查应用安装。"
             case .refreshFailed: return "TokenMeter 命令行未能完成额度刷新。"
             case .timedOut: return "TokenMeter 额度估算查询超时。"
             case .invalidReport: return "TokenMeter 额度估算数据不可用。"
@@ -87,7 +168,8 @@ private final class AccountRefreshProcess: @unchecked Sendable {
     private let child = Process()
     private var cancelled = false
 
-    func run(executable: URL, arguments: [String], output: FileHandle = .nullDevice) async throws {
+    func run(executable: URL, arguments: [String], input: Pipe? = nil, output: FileHandle = .nullDevice,
+             errors: FileHandle = .nullDevice) async throws {
         try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .utility).async {
                 self.lock.lock()
@@ -96,9 +178,9 @@ private final class AccountRefreshProcess: @unchecked Sendable {
                 let child = self.child
                 child.executableURL = executable
                 child.arguments = arguments
-                child.standardInput = FileHandle.nullDevice
+                child.standardInput = input ?? FileHandle.nullDevice
                 child.standardOutput = output
-                child.standardError = FileHandle.nullDevice
+                child.standardError = errors
                 child.terminationHandler = { process in
                     if process.terminationReason == .exit, process.terminationStatus == 0 {
                         result.resume()

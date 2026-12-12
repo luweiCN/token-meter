@@ -1,6 +1,6 @@
 # TokenMeter Mobile 2.5 — Design Tokens、信息架构与双语交互规范
 
-> 本规范适用于 TokenMeter 的 iPhone、iPad 和 WidgetKit 界面。窗口详情以 [PenDeck 画板](#7-设计稿画板总览与高清预览) 为准，跨端色板与[桌面端规范](../desktop/design-tokens.md)同源。
+> 本规范适用于 TokenMeter 的 iPhone、iPad 和 WidgetKit 界面。界面以 [PenDeck 完整设计和画板索引](#7-设计稿画板总览与高清预览) 为准，跨端色板与[桌面端规范](../desktop/design-tokens.md)同源。
 
 ---
 
@@ -14,7 +14,7 @@
   - 金额统一采用紧凑格式 `≈ $42.85`（或 `$42.85`），配合克制的 `API 等值` / `API eq.` 语义微标，区分估算 API 等值与真实订阅账单；
   - 存在未知价格记录时显示明确琥珀微标（`† 2 条未知价格` / `† 2 unpriced`），**严禁抹零为 `$0`**；
   - 缓存、离线、待更新、过期窗口与部分来源缺失必须显式标注。
-- **只读客户端边界**：严守现有只读同步协议，不引入协议未下发的移动端实时会话、项目列表、跨端方案同步或 CNY 币种切换。
+- **设备连接边界** 手机可查询已配对电脑的用量和额度，也可在确认后[使用来源电脑的 Codex 重置卡](../codex-reset-credit-automation.md#手动使用)。查询、刷新、小组件和查看历史均不会触发用卡。手机不参与账本副本交换。
 
 ---
 
@@ -232,21 +232,24 @@
 
 ## 7. 设计稿画板总览与高清预览
 
-- 窗口详情见 PenDeck `token-meter/mobile` 第 5 版的「窗口详情」页 `o4yq3`，含中文深色窗口 `VQJFb`、英文浅色窗口 `PbufU`、中文浅色余额 `x1Cia` 和英文深色大字号菜单 `nBktc`。[查看画板](https://pendeck.luwei.host/d/token-meter/mobile)
-- [2.5 整页设计参考](token-meter-mobile.pen)
-- **高清逐画板预览图目录**：`docs/mobile/previews/`
+[移动端完整设计](https://pendeck.luwei.host/d/token-meter/mobile) 使用 PenDeck `token-meter/mobile` 第 24 版，共 3 页、22 张画板。整页、窗口详情和重置卡共用同一份设计稿。先在 `page` 页定位实际界面，再按对应的状态画板核对交互。
 
-| 序号 | 画板名称 | 尺寸 | 覆盖核心场景 | 预览图 |
-| --- | --- | --- | --- | --- |
-| 1 | `01-iPhone-Overview-Dark` | `393×852` | 总览 · 深色 · 中文（瘦身后首屏、紧凑 Top 3、可点 2×2 额度卡含倒计时/估值/缩水微标、7 天脉搏、固定 5 Tab Liquid Glass 底栏） | [01-iPhone-Overview-Dark.png](previews/01-iPhone-Overview-Dark.png) |
-| 2 | `02-iPhone-Overview-Light-EN` | `393×852` | 总览 · 原生瓷白浅色 · English（浅色主色对比度、未知价格警示、英文 5 Tab 与窄卡零溢出验证） | [02-iPhone-Overview-Light-EN.png](previews/02-iPhone-Overview-Light-EN.png) |
-| 3 | `03-iPhone-Quotas-Dark` | `393×852` | 额度 · 深色 · 中文（原生无 Logo 顶栏、分段 `额度与估值 \| Token 方案`、紧凑即将重置、一层估值/缩水信号与连续进度条） | [03-iPhone-Quotas-Dark.png](previews/03-iPhone-Quotas-Dark.png) |
-| 4 | `04-iPhone-Quota-Detail-Sheet-Dark` | `393×852` | 额度窗口详情抽屉 · 深色 · 中文（毛玻璃顶栏显式关闭键 `×`、窗口切换、3 格轮次对比、4 轮防缩水折线图、**5% 近期样本含 API 缓存命中率与展开/折叠模型用量明细**、本窗模型明细） | [04-iPhone-Quota-Detail-Sheet-Dark.png](previews/04-iPhone-Quota-Detail-Sheet-Dark.png) |
-| 5 | `05-iPhone-Analytics-Dark` | `393×852` | 统计 · 深色 · 中文（分段 `趋势与日历 \| 模型排行`、本月汇总与周报/月报入口、7 档绝对色阶月历热力图、选中日快览与近 7 天趋势） | [05-iPhone-Analytics-Dark.png](previews/05-iPhone-Analytics-Dark.png) |
-| 6 | `06-iPhone-Settings-Dark-Light` | `820×852` | 设置页 · 深色中文 & 原生浅色英文双屏对照（主题 + 语言切换、可点击「数据连接 ›」、移除自定义底栏、浅色 `OnPrimary` 纯白对比度验证） | [06-iPhone-Settings-Dark-Light.png](previews/06-iPhone-Settings-Dark-Light.png) |
-| 7 | `07-iPad-Overview-Dark` | `1194×834` | iPad 横屏 · 深色 · 中文（同构 5 项左侧栏、全宽 Hero 含 Top 3、双栏额度/脉搏 + 12 月热力图 + 即将重置） | [07-iPad-Overview-Dark.png](previews/07-iPad-Overview-Dark.png) |
-| 8 | `08-Widgets-Dark-Light` | `880×740` | WidgetKit · 深色中文 & 原生浅色英文双主题对照（今日用量、下一次重置、4 账户统一红黄绿阈值、365 天 7 档热力图、锁屏圆形与矩形组件） | [08-Widgets-Dark-Light.png](previews/08-Widgets-Dark-Light.png) |
-| 9 | `09-iPhone-Quota-Plans-Dark` | `820×852` | Token 方案与编辑抽屉 · 深色 · 中文（左屏 Antigravity 双池预估与缓存折算单价，右屏编辑方案抽屉含预算比例/Token 数量分段与底部实时预估） | [09-iPhone-Quota-Plans-Dark.png](previews/09-iPhone-Quota-Plans-Dark.png) |
-| 10 | `10-iPhone-Models-And-Detail-Dark` | `820×852` | 模型排行与模型详情 · 深色 · 中文（左屏统计模型排行含日期范围与排序，右屏模型详情二级页含占比 Hero、30 天平滑趋势折线图与分设备拆解） | [10-iPhone-Models-And-Detail-Dark.png](previews/10-iPhone-Models-And-Detail-Dark.png) |
-| 11 | `11-iPhone-Devices-And-Connection-Dark` | `820×852` | 设备页与连接路径详情 · 深色 · 中文（左屏设备用量排行与我的连接来源卡，右屏连接状态/延迟测速、局域网/中继路径管理、选路策略与移除来源） | [11-iPhone-Devices-And-Connection-Dark.png](previews/11-iPhone-Devices-And-Connection-Dark.png) |
-| 12 | `12-iPhone-Reports-And-DaySheet-Dark` | `820×852` | 月报与日历日期详情抽屉 · 深色 · 中文（左屏月报周期同比、每日双指标走势、2×2 用量分析与分享月报，右屏日期详情抽屉含显式关闭键与模型/多设备明细） | [12-iPhone-Reports-And-DaySheet-Dark.png](previews/12-iPhone-Reports-And-DaySheet-Dark.png) |
+| 整页画板 | 尺寸 | 场景 |
+| --- | --- | --- |
+| `MTHt3` | 393×852 | iPhone 中文深色总览、今日用量、额度和近七天走势 |
+| `JXHDg` | 393×852 | iPhone 浅色总览、未知价格与窄卡 |
+| `pfJJ0` | 393×852 | 额度与估值、即将重置、账号窗口和重置卡 |
+| `yWAwU` | 393×852 | 窗口详情、轮次对比、每 5% 的样本与模型用量 |
+| `VkttI` | 393×852 | 统计、周报与月报入口、月历热力图和趋势 |
+| `K2SQG` | 820×852 | 深浅色设置、主题、语言和数据连接 |
+| `N6T1C` | 1194×834 | iPad 横屏总览、侧栏和双栏信息 |
+| `CufEA` | 880×740 | 深浅色桌面小组件和锁屏组件 |
+| `q7Msl` | 820×852 | Token 方案、双池配比和编辑抽屉 |
+| `wvuhy` | 820×852 | 模型排行、模型详情、趋势和分设备用量 |
+| `WC3Jw` | 820×852 | 设备、连接路径、选路和移除来源 |
+| `jw5IF` | 820×852 | 月报、用量分析、分享和日历日期详情 |
+
+- 窗口详情页 `o4yq3` 包括中文深色窗口 `VQJFb`、浅色窄屏窗口 `PbufU`、中文浅色余额 `x1Cia` 和深色大字号菜单 `nBktc`。
+- Codex 重置卡见 `y4pOh3` 页。账号卡 `mGUhA` 与到期列表 `b8FGrc` 区分卡片到期和额度窗口重置。操作结果见 `c5ISe`。待核对时只查询原请求，已使用但读数未更新时只刷新读数。
+- 手机确认面板的深色、浅色、窄屏及跨年大字号示例见 `MWhV8`、`tT2hz`、`A3bo1M`。面板悬浮在额度页上，依次展示使用提示、账号、来源电脑、本张到期时间和两项操作。仅在发起端确认一次。取消和使用按钮并列，放不下时纵排。长值完整换行，正文超高时独立滚动，操作保持可见。iPad 使用同一布局，面板限宽 420 pt。
+- iOS 和 iPadOS 26 起，整块确认面板使用一层常规 Liquid Glass，透出当前页面颜色，按钮保留实色。较早系统使用带画布底色的毛玻璃。开启「降低透明度」时使用实底，开启「减少动态效果」时只淡入淡出。

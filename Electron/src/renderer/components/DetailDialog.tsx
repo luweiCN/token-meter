@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Button } from './ui/button.js';
 import { useI18n } from '../i18n/index.js';
 
-export function DetailDialog({ title, description, back, returnFocus, wide, preventOutsideClose = false, className, onCloseAutoFocus, children }: {
+export function DetailDialog({ title, description, back, returnFocus, wide, preventOutsideClose = false, className, overlayClassName, onCloseAutoFocus, children }: {
   title: string;
   description?: string;
   back?: { label: string; onClick: () => void };
@@ -13,6 +13,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
   wide?: boolean;
   preventOutsideClose?: boolean;
   className?: string;
+  overlayClassName?: string;
   onCloseAutoFocus?: (event: Event) => void;
   children: ReactNode;
 }) {
@@ -27,7 +28,7 @@ export function DetailDialog({ title, description, back, returnFocus, wide, prev
 
   return (
     <Dialog.Portal>
-      <Dialog.Overlay className="tm-scrim" />
+      <Dialog.Overlay className={['tm-scrim', overlayClassName].filter(Boolean).join(' ')} />
       <Dialog.Content
         className={['detail-dialog border-border', wide && 'detail-dialog-wide', className].filter(Boolean).join(' ')}
         {...(description ? {} : { 'aria-describedby': undefined })}

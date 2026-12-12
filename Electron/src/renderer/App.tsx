@@ -48,14 +48,17 @@ export function AppShell() {
   const [refreshing, setRefreshing] = useState(false);
   const [scanError, setScanError] = useState(false);
   const { inventory, pending: inventoryPending } = useDeviceInventory();
+  const applyQuotaReport = useCallback((report: WindowReport) => {
+    setQuotaReport(report);
+    setQuotaFailed(false);
+  }, []);
   const loadQuota = useCallback(async () => {
     try {
-      setQuotaReport(await window.tokenMeter.windows.report({}));
-      setQuotaFailed(false);
+      applyQuotaReport(await window.tokenMeter.windows.report({}));
     } catch {
       setQuotaFailed(true);
     }
-  }, []);
+  }, [applyQuotaReport]);
   const reloadQuota = useAutoRefresh(loadQuota, { intervalMs: 60_000 });
   const providerNames = Object.fromEntries(settings.providerOverrides.flatMap((item) =>
     item.displayName ? [[item.providerId, item.displayName]] : []));
@@ -229,7 +232,8 @@ export function AppShell() {
         loading={!quotaReport && !quotaFailed} failed={quotaFailed}
         onReload={reloadQuota} onManageProviders={openProviderSettings} />}
       {route === 'settings' && <Suspense fallback={<p className="tm-state" role="status">{i18n.t('loading')}</p>}>
-        <Settings initialSection={settingsNav.section} initialProviderId={settingsNav.providerId} sectionRequestKey={settingsNav.key} />
+        <Settings initialSection={settingsNav.section} initialProviderId={settingsNav.providerId} sectionRequestKey={settingsNav.key}
+          onQuotaReport={applyQuotaReport} />
       </Suspense>}
     </Layout>
   );

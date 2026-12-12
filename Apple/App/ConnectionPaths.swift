@@ -147,11 +147,11 @@ final class MobilePaths {
         for id in Array(states.keys) { states[id]?.selectedAt = nil }
     }
 
-    nonisolated static func networkChanges() -> AsyncStream<Void> {
+    nonisolated static func networkChanges() -> AsyncStream<Bool> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { updates in
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { path in
-                if path.status == .satisfied { updates.yield(()) }
+                updates.yield(path.status == .satisfied)
             }
             updates.onTermination = { _ in monitor.cancel() }
             monitor.start(queue: DispatchQueue(label: "com.luwei.tokenmeter.network-changes"))

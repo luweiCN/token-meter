@@ -251,7 +251,7 @@ struct ConnectPrompt: View {
             Text(tr("连接一台运行 TokenMeter 的电脑，即可查看 Token、估算费用和套餐余量。"))
                 .font(.subheadline)
             MeterDivider()
-            MeterMeta(tr("仅读取来源共享的汇总"), icon: "link")
+            MeterMeta(tr("连接后还可通过电脑使用 Codex 重置卡。"), icon: "link")
             Button(action: add) {
                 Label(tr("前往连接"), systemImage: "link").frame(maxWidth: .infinity)
             }

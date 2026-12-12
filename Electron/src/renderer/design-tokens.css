@@ -73,6 +73,13 @@
   /* ── Elevation ── */
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px #2e3748;
   --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.50);
+  --reset-shadow: 0 12px 32px #00000073;
+  --reset-success-bg: #152929;
+  --reset-success-border: #285f59;
+  --reset-success-fg: var(--ok);
+  --reset-error-bg: #2b2026;
+  --reset-error-border: #783c4e;
+  --reset-error-fg: var(--danger);
 
   /* ── Chart Series & Stacked Segments ── */
   --s1: #22d3ee;  /* Claude Code / Primary */
@@ -141,6 +148,13 @@
   /* ── Elevation ── */
   --shadow-popover: 0 10px 28px rgba(15, 23, 42, 0.10), 0 0 0 1px #cbd3df;
   --shadow-drawer: -10px 0 30px rgba(15, 23, 42, 0.12);
+  --reset-shadow: 0 10px 28px #0f172a1a;
+  --reset-success-bg: #ebf7f3;
+  --reset-success-border: #95cbbf;
+  --reset-success-fg: #047857;
+  --reset-error-bg: #fceeee;
+  --reset-error-border: #e39a9f;
+  --reset-error-fg: #b91c1c;
 
   /* ── Chart Series & Stacked Segments ── */
   --s1: #0891b2;

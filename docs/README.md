@@ -26,7 +26,7 @@
 | [device-pairing.md](device-pairing.md) | 设备邀请、Ed25519 身份与配对加密协议 |
 | [relay.md](relay.md) | 公网 HTTPS 中继协议、流量与安全边界 |
 | [antigravity-quota.md](antigravity-quota.md) | Antigravity 订阅额度采集与展示规则 |
-| [codex-reset-credit-automation.md](codex-reset-credit-automation.md) | Codex 重置卡到期前自动使用规则 |
+| [codex-reset-credit-automation.md](codex-reset-credit-automation.md) | Codex 重置卡手动使用、到期前自动使用与结果核对 |
 | [realtime-session-scanning.md](realtime-session-scanning.md) | 实时会话四态状态机、PID 存活巡检、`FSEvents` 增量扫描与 `appLanguage` 跨端契约 |
 | [cross-device-session-monitoring.md](cross-device-session-monitoring.md) | 跨设备零侵入会话状态监控行业调研（JSON-RPC/ACP、`OSC 7501`、OTLP、进程关联）与演进方案 |
 
@@ -36,14 +36,14 @@
 |---|---|
 | [product-ia-architecture.md](product-ia-architecture.md) | 全端统一 5 支柱产品信息架构、未来扩展槽位与移动端精修路线 |
 | [desktop/redesign-prd.md](desktop/redesign-prd.md) | Electron 桌面端 2.5 全面重构产品与信息架构方案 |
-| [desktop/design-tokens.md](desktop/design-tokens.md) | 桌面端 2.5 深浅双主题 Design Tokens、Tailwind v4 与 Swift `MBTheme` 色板映射（含 Pencil 稿 [token-meter-desktop.pen](desktop/token-meter-desktop.pen)） |
+| [desktop/design-tokens.md](desktop/design-tokens.md) | [桌面端完整设计](https://pendeck.luwei.host/d/token-meter/desktop)、深浅主题与 Tailwind v4 和 Swift `MBTheme` 色板映射 |
 | [roadmap.md](roadmap.md) | 产品任务列表、多端优先级与验收边界 |
 | [distribution.md](distribution.md) | macOS 签名、公证、DMG 与自动更新 ZIP 分发打包规范 |
 | [form-controls-design-brief.md](form-controls-design-brief.md) | Electron 基础表单/筛选控件交互规范（历史初版参考） |
 | [settings-page-design-brief.md](settings-page-design-brief.md) | Electron 设置页 6 分组布局与信息架构说明 |
 | [menubar-styles-design-brief.md](menubar-styles-design-brief.md) | macOS 菜单栏额度组件样式族设计需求 |
 | [menubar-appearance-settings-design-brief.md](menubar-appearance-settings-design-brief.md) | 设置页「菜单栏外观」卡片设计需求 |
-| [mobile/design.md](mobile/design.md) | iPhone / iPad 移动端视觉与交互设计入口（2.5 规范、Pencil 稿与预览图链接） |
+| [mobile/design.md](mobile/design.md) | [移动端完整设计](https://pendeck.luwei.host/d/token-meter/mobile)、iPhone 和 iPad 交互及小组件画板索引 |
 | [mobile/design-tokens.md](mobile/design-tokens.md) | 移动端 2.5 深浅双主题 SwiftUI 色板映射、5 入口架构、统一额度阈值与中英双语术语规范 |
 | [mobile/implementation.md](mobile/implementation.md) | Apple 移动端工程、本地运行与验收方案 |
 

@@ -2,6 +2,7 @@ import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerIpcHandlers } from './ipc.js';
+import { registerCodexReset } from './codexReset.js';
 import { isPairURL, isRecord } from '../shared/pairing.js';
 import { queueInvitation } from './pairInvitation.js';
 import { queueSettingsOpen } from './settingsNavigation.js';
@@ -104,6 +105,7 @@ export function registerAppLifecycle(): void {
       /* 图标加载失败不影响功能 */
     }
     registerIpcHandlers();
+    registerCodexReset(getMainWindow);
     createWindow();
   });
 

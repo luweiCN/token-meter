@@ -3,6 +3,22 @@
 .settings-nav { display: grid; gap: 3px; position: sticky; top: 16px; min-width: 0; }
 .settings-nav .settings-nav-btn { justify-content: flex-start; min-height: 37px; color: var(--fg-secondary); }
 .settings-nav .settings-nav-btn[aria-current] { color: var(--accent); background: var(--tint-accent); }
+.settings-nav .settings-nav-btn[data-section="providers"] {
+  height: 36px;
+  min-height: 36px;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.settings-nav [data-section="providers"] svg { width: 15px; height: 15px; color: var(--fg-muted); }
+.settings-nav [data-section="providers"][aria-current] {
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.settings-nav [data-section="providers"][aria-current] svg { color: var(--accent); }
 .settings-content { min-width: 0; }
 .settings-stack { display: grid; gap: 12px; }
 .settings-panel { padding: 0 16px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }

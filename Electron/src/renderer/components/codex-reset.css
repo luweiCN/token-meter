@@ -1,0 +1,145 @@
+.qp-reset {
+  container: reset / inline-size;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.qp-reset .qp-card-head h3 { flex: none; line-height: 19.5px; }
+.reset-account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-secondary); }
+.reset-full-account, .reset-fields dd, .reset-consequence { overflow-wrap: anywhere; }
+.qp-reset > .detail-row { border-top: 1px solid var(--border); }
+.qp-reset > .detail-row > div { overflow-wrap: anywhere; }
+.qp-reset [data-slot="switch"] { width: 32px; height: 18.4px; }
+.qp-reset [data-slot="switch-thumb"] { width: 16px; height: 16px; }
+
+.reset-manual { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 8px; }
+.reset-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; }
+.reset-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.reset-count { display: flex; align-items: center; min-height: 20px; font-size: 13px; font-weight: 600; line-height: 20px; }
+.reset-count[data-tone="warn"] { color: var(--warn); }
+.reset-count[data-tone="ok"] { color: var(--ok); }
+.reset-count .reset-toggle {
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 0;
+  gap: 5px;
+  color: inherit;
+  font: inherit;
+  justify-content: flex-start;
+}
+.reset-toggle svg { color: var(--fg-secondary); transition: transform 150ms; }
+.reset-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.reset-note { min-width: 0; color: var(--fg-secondary); min-height: 18px; overflow-wrap: anywhere; }
+.reset-skeleton { display: block; background: var(--surface-2); max-width: 100%; border-radius: 4px; }
+.reset-count .reset-skeleton { width: 74px; height: 12px; }
+.reset-note:has(.reset-skeleton) { display: flex; align-items: center; }
+.reset-note .reset-skeleton { width: 218px; height: 10px; }
+
+.reset-row .reset-action {
+  display: inline-grid;
+  height: 28px;
+  min-width: 84px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  justify-self: end;
+}
+.reset-action:lang(en) { min-width: 104px; }
+.reset-action > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.reset-action > [aria-hidden] { visibility: hidden; }
+.reset-action[aria-disabled="true"] { pointer-events: none; opacity: 0.5; }
+.reset-row .reset-action, .reset-count .reset-toggle, .reset-dialog button { transition-duration: 150ms; }
+.qp-reset :is(button, [tabindex]):focus-visible, .reset-dialog button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.reset-times {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  max-width: 100%;
+  column-gap: 1.2em;
+  overflow: hidden;
+  vertical-align: top;
+}
+.reset-times > span { overflow-wrap: anywhere; }
+.reset-times > span + span { position: relative; }
+.reset-times > span + span::before {
+  content: "·";
+  position: absolute;
+  left: -1.2em;
+  width: 1.2em;
+  text-align: center;
+}
+
+.reset-details { display: grid; gap: 4px; color: var(--fg-secondary); }
+.reset-item { display: flex; align-items: center; flex-wrap: wrap; column-gap: 8px; }
+.reset-item > :first-child { font-size: 11px; color: var(--fg-muted); }
+.reset-item > :nth-child(2) { color: var(--fg); overflow-wrap: anywhere; }
+.reset-item > :last-child { margin-left: auto; font-weight: 500; }
+.reset-date-long { display: none; }
+
+@container reset (max-width: 400px) {
+  .reset-row { row-gap: 8px; }
+  .reset-summary { display: contents; }
+  .reset-note { grid-column: 1 / -1; grid-row: 2; }
+  .reset-row .reset-action { grid-column: 2; grid-row: 1; }
+  .reset-expiry-label { display: block; }
+  .reset-date-short { display: none; }
+  .reset-date-long { display: inline; }
+  .reset-row:has(.reset-count[data-tone]) { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+  .reset-row:has(.reset-count[data-tone]) .reset-note { order: 1; flex-basis: 100%; }
+  .reset-row:has(.reset-count[data-tone]) .reset-action { margin-left: auto; }
+}
+@container reset (max-width: 19em) {
+  .reset-row { display: flex; flex-wrap: wrap; }
+  .reset-note { order: 1; flex-basis: 100%; }
+  .reset-row .reset-action { margin-left: auto; }
+}
+
+.detail-dialog-wide:has(.qp-layout) { z-index: 121; }
+.tm-scrim.reset-scrim { z-index: 130; background: var(--scrim); }
+.detail-dialog.reset-dialog { z-index: 131; box-shadow: var(--reset-shadow); }
+.reset-dialog .detail-head { align-items: center; }
+.reset-dialog .detail-head button { width: 32px; height: 32px; }
+.reset-dialog .detail-head button svg { width: 17px; height: 17px; }
+.reset-dialog .detail-content { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.reset-fields { display: grid; gap: 8px; }
+.reset-fields > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px; line-height: 20px; }
+.reset-fields dt { font-size: 12px; color: var(--fg-secondary); }
+.reset-fields dd { font-size: 13px; font-weight: 500; }
+.reset-consequence { font-size: 12px; line-height: 18px; color: var(--fg-secondary); }
+.reset-confirm { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+.reset-confirm button { height: 32px; min-width: 68px; border-radius: 8px; font-size: 14px; line-height: 20px; font-weight: 500; }
+.reset-confirm button:lang(en) { min-width: 84px; }
+.reset-confirm button[data-variant="default"] { min-width: 120px; }
+.reset-confirm button[data-variant="default"]:lang(en) { min-width: 132px; }
+
+.toast[data-surface="reset"] {
+  z-index: 200;
+  font-weight: 400;
+  line-height: 18.75px;
+  overflow-wrap: anywhere;
+  box-shadow: var(--reset-shadow);
+}
+.toast--ok[data-surface="reset"] {
+  color: var(--reset-success-fg);
+  border-color: var(--reset-success-border);
+  background: var(--reset-success-bg);
+}
+.toast--error[data-surface="reset"] {
+  color: var(--reset-error-fg);
+  border-color: var(--reset-error-border);
+  background: var(--reset-error-bg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .qp-reset *, .reset-dialog * { animation: none !important; transition: none !important; }
+}

@@ -125,6 +125,10 @@ struct MobileHome: View {
 
     private var rankingPeriod: Binding<DeviceUsagePeriod> { periodPreference($savedRankingPeriod) }
     private var devicePeriod: Binding<DeviceUsagePeriod> { periodPreference($savedDevicePeriod) }
+    private var viewingQuotas: Bool {
+        phase == .active && tab == .quotas && quotaSection == .readings && path.isEmpty &&
+            !showsQuotaOrder && quotaWindow == nil
+    }
 
     private func periodPreference(_ value: Binding<Data>) -> Binding<DeviceUsagePeriod> {
         Binding(get: { DeviceUsagePeriod.saved(in: value.wrappedValue) ?? .today },
@@ -136,7 +140,10 @@ struct MobileHome: View {
             let layout = MobileLayout(width: proxy.size.width, height: proxy.size.height, isPad: UIDevice.current.userInterfaceIdiom == .pad, type: type)
             navigationShell(layout)
                 .onOpenURL { open($0, layout: layout) }
-
+        }
+        .modifier(CodexResetOverlay(model: model))
+        .onChange(of: viewingQuotas, initial: true) { _, visible in
+            model.codexResets.setVisible(visible, in: model)
         }
         .background(MeterColors.canvas.ignoresSafeArea())
         .sheet(item: $quotaWindow) { reference in
@@ -147,9 +154,11 @@ struct MobileHome: View {
             let updates = MobilePaths.networkChanges()
             await model.refresh()
             var isFirst = true
-            for await _ in updates {
-                if isFirst { isFirst = false; continue }
+            for await available in updates {
                 guard !Task.isCancelled else { return }
+                model.codexResets.networkChanged(available: available, in: model)
+                defer { isFirst = false }
+                guard available, !isFirst else { continue }
                 model.paths.allowReselection()
                 if !model.sources.isEmpty { await model.refresh() }
             }
@@ -356,7 +365,7 @@ struct MobileHome: View {
             }
             if entry == .overview || entry == .devices || entry == .quotas {
                 Button {
-                    Task { await model.refresh() }
+                    Task { await model.refresh(refreshResetCards: viewingQuotas) }
                 } label: {
                     if entry == .overview && layout.columns {
                         Label(model.isRefreshing ? tr("正在刷新") : tr("刷新"), systemImage: "arrow.clockwise")

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 /// 全局页面 tip（用户裁定：成功/失败提示不再压在页面底部，统一浮在顶部）。
 /// module 级单例：任何组件调 showToast，Layout 挂一个 ToastHost 渲染。
@@ -6,13 +7,14 @@ import { useEffect, useState } from 'react';
 export interface Toast {
   kind: 'ok' | 'error';
   text: string;
+  surface?: 'reset';
 }
 
 let currentToast: Toast | null = null;
 let listeners: Array<() => void> = [];
 
-export function showToast(kind: Toast['kind'], text: string) {
-  currentToast = { kind, text };
+export function showToast(kind: Toast['kind'], text: string, surface?: Toast['surface']) {
+  currentToast = { kind, text, surface };
   for (const listener of listeners) listener();
 }
 
@@ -44,9 +46,10 @@ export function ToastHost() {
   }, [toast]);
 
   if (!toast) return null;
-  return (
-    <div className={`toast toast--${toast.kind}`} role="status">
+  const content = (
+    <div className={`toast toast--${toast.kind}`} data-surface={toast.surface} role="status">
       {toast.text}
     </div>
   );
+  return toast.surface === 'reset' ? createPortal(content, document.body) : content;
 }

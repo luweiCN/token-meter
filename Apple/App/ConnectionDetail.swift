@@ -379,21 +379,8 @@ private struct PathTestFeedback: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 7) {
-            icon
-                .frame(width: 24, height: 24)
-                .background(status.tone.fill, in: .circle)
-                .foregroundStyle(status.tone.ink)
-                .accessibilityHidden(true)
-            Text(status.title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(MeterColors.title)
-                .contentTransition(.opacity)
-        }
-        .padding(.leading, 5).padding(.trailing, 10).padding(.vertical, 4)
-        .background(MeterColors.raised, in: .capsule)
-        .overlay { Capsule().strokeBorder(status.tone.ink.opacity(0.25), lineWidth: 1) }
-        .accessibilityIdentifier("path-test-feedback")
+        MeterFeedback(title: status.title, tone: status.tone, shape: Capsule()) { icon }
+            .accessibilityIdentifier("path-test-feedback")
     }
 
     @ViewBuilder
@@ -588,7 +575,7 @@ private struct PathEditor: View {
             }
             .modifier(MeterAction())
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityHint(tr("正在验证设备身份与读取权限"))
+            .accessibilityHint(tr("正在验证设备身份与连接权限"))
         } else {
             Button(action: start) {
                 Label(failure == nil ? tr("测试连接") : tr("重新测试"), systemImage: "waveform.path")
@@ -605,7 +592,7 @@ private struct PathEditor: View {
         switch failure {
         case .invalid: return tr("请填写有效的 IP 或域名和端口。")
         case .mismatch: return tr("该地址的设备身份与\(String(describing: source.name))不一致。请检查地址和端口。")
-        case .unauthorized: return tr("请在桌面 TokenMeter 检查这台移动设备的只读授权。")
+        case .unauthorized: return tr("请在电脑的 TokenMeter 中检查此设备的连接授权。")
         default: return tr("请检查端口、网络和桌面设备状态后重试。")
         }
     }

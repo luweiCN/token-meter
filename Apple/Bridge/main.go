@@ -146,6 +146,31 @@ func TMStartQuotaPlan(directory, key, source, input, pathPlan *C.char) C.uint64_
 	})
 }
 
+//export TMStartCodexResetQuery
+func TMStartCodexResetQuery(directory, key, source, input, pathPlan *C.char) C.uint64_t {
+	return startCodexReset(directory, key, source, input, pathPlan, mobile.Sources.QueryCodexReset)
+}
+
+//export TMStartCodexResetSubmit
+func TMStartCodexResetSubmit(directory, key, source, input, pathPlan *C.char) C.uint64_t {
+	return startCodexReset(directory, key, source, input, pathPlan, mobile.Sources.SubmitCodexReset)
+}
+
+func startCodexReset(directory, key, source, input, pathPlan *C.char,
+	run func(mobile.Sources, context.Context, ed25519.PrivateKey, string, []byte, mobile.PathPlan) json.RawMessage) C.uint64_t {
+	sources := mobile.Sources(C.GoString(directory))
+	privateKey, keyErr := keyFromSeed(key)
+	sourceID, body, pathInput := C.GoString(source), C.GoString(input), C.GoString(pathPlan)
+	return start(func(ctx context.Context, _ func(reply) error) reply {
+		defer clear(privateKey)
+		var plan mobile.PathPlan
+		if keyErr != nil || json.Unmarshal([]byte(pathInput), &plan) != nil {
+			return reply{Payload: json.RawMessage(`{"status":"unavailable"}`)}
+		}
+		return reply{Payload: run(sources, ctx, privateKey, sourceID, []byte(body), plan)}
+	})
+}
+
 //export TMCheckPaths
 func TMCheckPaths(directory, key, source, paths *C.char) C.uint64_t {
 	sources := mobile.Sources(C.GoString(directory))

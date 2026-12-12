@@ -44,9 +44,41 @@ func RefreshDue(ctx context.Context, home string) error {
 	return refresh(ctx, home, "", false, collectors)
 }
 
-// The SQLite lock lives apart from the usage database, which stays readable and writable
-// throughout slow vendor requests. A terminated collector releases the lock at process exit.
-func beginRefresh(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+const refreshLock = "account-refresh.sqlite"
+
+// The lock databases are independent of the usage ledger. Forward cancellation
+// only while acquiring the lock: database/sql otherwise rolls the transaction
+// back while the caller may still be replacing files or publishing a reading.
+func acquireAccountLock(ctx context.Context, home, name string) (*sql.Tx, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	db, err := openAccountLock(ctx, home, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	hold, cancel := context.WithCancel(context.Background())
+	stop := context.AfterFunc(ctx, cancel)
+	tx, err := beginAccountLock(hold, db)
+	stop()
+	release := func() {
+		if tx != nil {
+			tx.Rollback()
+		}
+		cancel()
+		db.Close()
+	}
+	if waitErr := ctx.Err(); waitErr != nil {
+		err = waitErr
+	}
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return tx, release, nil
+}
+
+func beginAccountLock(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	for {
 		tx, err := db.BeginTx(ctx, nil)
 		if err == nil {
@@ -64,33 +96,51 @@ func beginRefresh(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
 	}
 }
 
+// Closing any descriptor of a database can drop all this process's POSIX
+// locks on it. O_EXCL never opens an existing file; serialize creation and
+// close so no local SQLite connection can start between them. SQLite alone
+// coordinates the actual transactions, including across processes.
+var accountLockInit = make(chan struct{}, 1)
+
+func initAccountLock(ctx context.Context, path string) error {
+	select {
+	case accountLockInit <- struct{}{}:
+		defer func() { <-accountLockInit }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func openAccountLock(ctx context.Context, home, name string) (*sql.DB, error) {
+	cache := filepath.Join(home, ".token-meter", "cache")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(cache, name)
+	if err := initAccountLock(ctx, path); err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite", sqliteFile(path)+"?mode=rw&_txlock=immediate&_pragma=busy_timeout(200)")
+}
+
 func refresh(ctx context.Context, home, only string, force bool, plugins map[string]collector) error {
 	if !filepath.IsAbs(home) {
 		return errors.New("额度服务需要绝对的用户目录")
 	}
 	requested := time.Now()
-	cache := filepath.Join(home, ".token-meter", "cache")
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return err
-	}
-	path := filepath.Join(cache, "account-refresh.sqlite")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	tx, release, err := acquireAccountLock(ctx, home, refreshLock)
 	if err != nil {
 		return err
 	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	db, err := sql.Open("sqlite", sqliteFile(path)+"?_txlock=immediate&_pragma=busy_timeout(200)")
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	tx, err := beginRefresh(ctx, db)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	defer release()
 	if _, err = tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS attempts(provider TEXT PRIMARY KEY, finished INTEGER NOT NULL, source_stamp INTEGER NOT NULL)"); err != nil {
 		return err
 	}
@@ -103,7 +153,8 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 		// upstream terminal settings file is unavailable. Retry on the next tick.
 		log.Printf("Antigravity 终端状态栏接入失败: %v", err)
 	}
-	path = snapshotPath(home)
+	requestedProvider := only
+	path := snapshotPath(home)
 	previous, err := loadSnapshots(path)
 	if err != nil {
 		var syntax *json.SyntaxError
@@ -139,7 +190,16 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, s := range results {
+	var requestedErr error
+	freshCodex := make(map[string]bool)
+	for i, s := range results {
+		if pending[i].Type == "codex" {
+			if s.Status == "ok" {
+				freshCodex[s.ProviderID] = true
+			} else if s.ProviderID == requestedProvider {
+				requestedErr = errors.New(s.Message)
+			}
+		}
 		byID[s.ProviderID] = s
 	}
 
@@ -149,13 +209,28 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 		return err
 	}
 	current := make([]Snapshot, 0, len(config.providers))
+	var readings []codexReading
 	for _, p := range config.providers {
-		if s, ok := byID[p.ID]; ok && p.Enabled {
-			current = append(current, s)
+		s, ok := byID[p.ID]
+		if !ok || !p.Enabled {
+			continue
 		}
+		current = append(current, s)
+		if !freshCodex[p.ID] {
+			continue
+		}
+		reading := codexReading{index: len(current) - 1, isolateConflict: p.ID != requestedProvider}
+		// Another provider may have taken longer. The current login
+		// can supply display text only for its own official reading.
+		if s.codexAccount != "" {
+			if hash, email := CodexLogin(home); hash == s.codexAccount {
+				reading.email = email
+			}
+		}
+		readings = append(readings, reading)
 	}
 	if len(results) > 0 || len(current) != len(previous) {
-		if err = saveSnapshots(path, current); err != nil {
+		if err = saveReadings(ctx, home, previous, current, readings...); err != nil {
 			return err
 		}
 	}
@@ -165,7 +240,13 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return requestedErr
 }
 
 func reconcileAntigravity(home, only string, providers []Provider) error {
@@ -216,14 +297,17 @@ func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, home, on
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		_, cached := byID[p.ID]
+		previous, cached := byID[p.ID]
 		lastRefresh := time.Unix(0, finished)
 		age := time.Since(lastRefresh)
 		if cached && sourceStamp == stamps[p.ID] && age >= 0 {
 			if !lastRefresh.Before(requested) {
-				continue
-			}
-			if !force && age < config.interval &&
+				// Processes sharing this lock can have different CODEX_HOME
+				// or Hermes logins. Re-read if the result cannot be matched.
+				if only == "" || p.Type != "codex" || previous.canReuseCodexReading(home) {
+					continue
+				}
+			} else if !force && age < config.interval &&
 				(p.Type != "antigravity" || !readAGYAccount(home).checkBecameDue(lastRefresh, requested)) {
 				continue
 			}
@@ -234,6 +318,11 @@ func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, home, on
 		return nil, fmt.Errorf("未知额度供应商 %q", only)
 	}
 	return pending, nil
+}
+
+func (s Snapshot) canReuseCodexReading(home string) bool {
+	return s.Status == "ok" && s.codexAccount != "" && s.hermesCodexAccount == "" &&
+		s.codexAccount == codexIdentity(codexAuthHome(home))
 }
 
 func collectPending(ctx context.Context, env Environment, pending []Provider, byID map[string]Snapshot, plugins map[string]collector) []Snapshot {
@@ -276,6 +365,9 @@ func collectAccount(ctx context.Context, env Environment, p Provider, previous S
 		}
 	} else if s.Status == "" {
 		s.Status = "ok"
+	}
+	if p.Type == "codex" && (s.Status != "ok" || s.codexReadingOwner() == "") {
+		return s.failedCodexReading()
 	}
 	if p.Type == "antigravity" {
 		// This provider receives independent live status-line observations and expires

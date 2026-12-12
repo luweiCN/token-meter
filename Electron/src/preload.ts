@@ -1,10 +1,20 @@
 import type { UsageFilter } from './shared/usageFilter.js';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { PairEvent, PairRequest } from './shared/pairing.js';
+import type { CodexResetAPI } from './shared/codexReset.js';
 import type { ActiveTokenPlan, ModelsFilter, SessionsFilter, SessionStateEvent, SettingsPatch, TokenPlanPreview, WindowPreferencePatch, WindowReportFilter } from './renderer/api.js';
 
 
 contextBridge.exposeInMainWorld('tokenMeter', {
+  codexReset: {
+    read: () => ipcRenderer.invoke('codexReset:read'),
+    refresh: (scope) => ipcRenderer.invoke('codexReset:refresh', scope),
+    prepare: (scope) => ipcRenderer.invoke('codexReset:prepare', scope),
+    cancel: () => ipcRenderer.invoke('codexReset:cancel'),
+    submit: (scope, id, confirmed) => ipcRenderer.invoke('codexReset:submit', scope, id, confirmed),
+    check: (scope, id, refresh) => ipcRenderer.invoke('codexReset:check', scope, id, refresh),
+    acknowledge: (scope, id) => ipcRenderer.invoke('codexReset:acknowledge', scope, id)
+  } satisfies CodexResetAPI,
   devices: { query: (host: string, from: string, to?: string) => ipcRenderer.invoke('devices:usage', host, from, to) },
   pairing: {
     start: (id: string, request: PairRequest) => ipcRenderer.invoke('pair:start', id, request),

@@ -1,4 +1,4 @@
-import { Bell, Database, Monitor, PanelTop, Plug, Terminal } from 'lucide-react';
+import { Bell, Database, Gauge, Monitor, PanelTop, Terminal } from 'lucide-react';
 import { Dialog, Slider } from 'radix-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -28,7 +28,7 @@ const THEMES: { value: ThemePref; key: MessageKey }[] = [
 const SECTIONS = [
   { id: 'window', key: 'windowLanguage', Icon: Monitor },
   { id: 'agents', key: 'codingAgent', Icon: Terminal },
-  { id: 'providers', key: 'quotaProviders', Icon: Plug },
+  { id: 'providers', key: 'quotaProviders', Icon: Gauge },
   { id: 'menubar', key: 'menuAppearance', Icon: PanelTop },
   { id: 'database', key: 'sessionDatabase', Icon: Database },
   { id: 'notifications', key: 'quotaNotifications', Icon: Bell },
@@ -37,10 +37,12 @@ const SECTIONS = [
 export function Settings({
   initialSection = 'window',
   initialProviderId,
+  onQuotaReport,
   sectionRequestKey = 0
 }: {
   initialSection?: SettingsSection;
   initialProviderId?: string;
+  onQuotaReport?: (report: WindowReport) => void;
   sectionRequestKey?: number;
 } = {}) {
   const { t, time } = useI18n();
@@ -80,7 +82,7 @@ export function Settings({
     };
   }, []);
 
-  const loadQuotaReport = useCallback(async (opts?: { clearError?: boolean; reportError?: boolean }) => {
+  const loadQuotaReport = useCallback(async (opts?: { clearError?: boolean; reportError?: boolean; publish?: boolean }) => {
     const api = window.tokenMeter?.windows?.report;
     if (!api) return;
     const requestId = ++quotaRequestRef.current;
@@ -88,6 +90,7 @@ export function Settings({
       const next = await api({});
       if (requestId !== quotaRequestRef.current) return;
       setQuotaReport(next);
+      if (opts?.publish) onQuotaReport?.(next);
       if (opts?.clearError) setQuotaError(null);
     } catch (failure: unknown) {
       if (requestId !== quotaRequestRef.current) return;
@@ -95,7 +98,7 @@ export function Settings({
         setQuotaError({ message: failure instanceof Error ? failure.message : '读取失败' });
       }
     }
-  }, []);
+  }, [onQuotaReport]);
 
   const refreshQuota = useCallback(async (providerId?: string) => {
     const windowsApi = window.tokenMeter?.windows;
@@ -177,7 +180,7 @@ export function Settings({
         <nav className="settings-nav" aria-label={t('settingsSections')}>
           {SECTIONS.map(({ id, key, Icon }) => (
             <Button type="button" key={id} variant="ghost"
-              className="settings-nav-btn" aria-current={section === id ? 'page' : undefined}
+              className="settings-nav-btn" data-section={id} aria-current={section === id ? 'page' : undefined}
               onClick={() => setSection(id)}>
               <Icon size={16} aria-hidden="true" />{t(key)}
             </Button>
@@ -192,6 +195,7 @@ export function Settings({
               refreshing={quotaRefreshing}
               refreshError={quotaError}
               onRefresh={refreshQuota}
+              onReadingsChanged={() => loadQuotaReport({ clearError: true, reportError: true, publish: true })}
               onSaveAccount={saveQuotaPreferences}
               onOpenMenubar={() => setSection('menubar')}
             />

@@ -1,6 +1,63 @@
 import Foundation
 
+struct CodexResetQuery: Encodable, Sendable {
+    enum Action: String, Encodable, Sendable { case read, prepare, status }
+    let action: Action
+    var account: String?
+    var operationId: String?
+    var refresh: Bool = false
+}
+
+struct CodexResetSubmission: Encodable, Sendable {
+    let account: String
+    let operationId: String
+    let confirmation: String
+    let confirmed = true
+}
+
+struct CodexResetReply: Decodable, Sendable {
+    enum Status: String, Decodable, Sendable {
+        case ready, empty, missingDetails, missingReading, stale, prepared
+        case disabled, paused, needsLogin, accountChanged, sourceChanged, unauthorized
+        case unsupportedSource, unsupportedCLI, expired, quotaChanged, noCredit, nothingToReset
+        case offline, unavailable, uncertain, succeeded
+    }
+
+    struct Snapshot: Decodable, Sendable {
+        struct Credits: Decodable, Sendable {
+            struct Card: Decodable, Sendable { let expiresAt: String? }
+            let availableCount: Int
+            let credits: [Card]?
+        }
+        let providerId: String
+        let fetchedAt: String
+        let resetCredits: Credits?
+    }
+
+    let status: Status
+    let account: String?
+    let accountLabel: String?
+    let snapshot: Snapshot?
+    let operationId: String?
+    let confirmation: String?
+    let expiresAt: String?
+    let validUntil: String?
+    let refreshPending: Bool?
+}
+
 extension DeviceClient {
+    func queryCodexReset(_ query: CodexResetQuery, source: String, paths: PathPlan) async throws -> CodexResetReply {
+        let input = String(decoding: try JSONEncoder().encode(query), as: UTF8.self)
+        let plan = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        return try await result(start: { seed in TMStartCodexResetQuery(directory, seed, source, input, plan) })
+    }
+
+    func submitCodexReset(_ submission: CodexResetSubmission, source: String, paths: PathPlan) async throws -> CodexResetReply {
+        let input = String(decoding: try JSONEncoder().encode(submission), as: UTF8.self)
+        let plan = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+        return try await result(start: { seed in TMStartCodexResetSubmit(directory, seed, source, input, plan) })
+    }
+
     func pair(_ input: String, name: String) -> AsyncThrowingStream<PairEvent, Error> {
         #if DEBUG && targetEnvironment(simulator)
         let marker = "tokenmeter-test-relay="

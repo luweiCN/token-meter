@@ -29,6 +29,7 @@ final class MobileModel {
     var awaitsFirstReading: Bool { snapshot == nil && (!isLoaded || isRefreshing) }
     let client = DeviceClient()
     let paths = MobilePaths()
+    let codexResets = CodexResets()
 
     private let cache = SnapshotStore.application
     private let insightFile = URL.applicationSupportDirectory.appending(path: "usage-insights.json")
@@ -59,10 +60,14 @@ final class MobileModel {
         return snapshot
     }
 
-    func refresh(preferred: String? = nil) async {
+    func refresh(preferred: String? = nil, refreshResetCards: Bool = false) async {
         guard !isRemoving, preferred != nil || !isRefreshing else { return }
+        if let preferred, preferred != snapshot?.sourceID {
+            codexResets.invalidate(in: self, reason: .sourceChanged)
+        }
         generation += 1
         let revision = generation
+        var received = false
         isRefreshing = true
         pendingSourceID = preferred
         issue = nil
@@ -70,6 +75,11 @@ final class MobileModel {
             if generation == revision {
                 isRefreshing = false
                 pendingSourceID = nil
+                if received {
+                    codexResets.refresh(in: self, official: refreshResetCards)
+                } else {
+                    codexResets.invalidate(in: self, reason: .disconnected)
+                }
             }
         }
 
@@ -135,6 +145,7 @@ final class MobileModel {
                     receivedAt: .now, report: report, dailyReadings: history?.days, historyReadAt: history?.readAt
                 )
                 snapshot = fresh
+                received = true
                 lastReads[source.id] = fresh.receivedAt
                 storeLastReads()
                 prepareWidgetConnection(source)
@@ -169,6 +180,7 @@ final class MobileModel {
 
     func remove(_ source: PairedSource) async {
         guard !isRemoving else { return }
+        codexResets.invalidate(in: self, reason: .sourceChanged)
         isRemoving = true
         generation += 1
         isRefreshing = false
@@ -185,6 +197,7 @@ final class MobileModel {
                 try saveDeviceReadings()
             }
             try await client.remove(source.id)
+            codexResets.removeReadings(for: source.id)
             sources.removeAll { $0.id == source.id }
             paths.retain(Set(sources.map(\.id)))
             lastReads[source.id] = nil

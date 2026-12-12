@@ -1,4 +1,4 @@
-// Package mobile stores read-only grants for the Apple app. Device keys are
+// Package mobile stores source grants for the Apple app. Device keys are
 // supplied by the app from Keychain and are never written to this directory.
 package mobile
 
@@ -127,14 +127,7 @@ func (s Sources) PreviewQuotaPlan(ctx context.Context, key ed25519.PrivateKey, i
 	})
 }
 
-func (s Sources) readBatch(ctx context.Context, key ed25519.PrivateKey, id string, plan PathPlan, count int,
-	fetch func(context.Context, *http.Client, device.Route, int, *json.RawMessage) error) (ReportBatch, error) {
-	ctx, cancel := context.WithTimeout(ctx, 42*time.Second)
-	defer cancel()
-	source, err := s.read(id)
-	if err != nil {
-		return ReportBatch{}, err
-	}
+func (source Source) paths(plan PathPlan) PathPlan {
 	if plan.Paths == nil {
 		if source.Address != "" {
 			plan.Paths = append(plan.Paths, Path{ID: "paired", Kind: "paired", Address: source.Address})
@@ -143,6 +136,18 @@ func (s Sources) readBatch(ctx context.Context, key ed25519.PrivateKey, id strin
 			plan.Paths = append(plan.Paths, Path{ID: "relay", Kind: "relay"})
 		}
 	}
+	return plan
+}
+
+func (s Sources) readBatch(ctx context.Context, key ed25519.PrivateKey, id string, plan PathPlan, count int,
+	fetch func(context.Context, *http.Client, device.Route, int, *json.RawMessage) error) (ReportBatch, error) {
+	ctx, cancel := context.WithTimeout(ctx, 42*time.Second)
+	defer cancel()
+	source, err := s.read(id)
+	if err != nil {
+		return ReportBatch{}, err
+	}
+	plan = source.paths(plan)
 	if err := validatePaths(plan.Paths); err != nil {
 		return ReportBatch{}, err
 	}

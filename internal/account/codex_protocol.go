@@ -19,11 +19,12 @@ import (
 var ClientVersion = "development"
 
 var (
-	errCodexRead       = errors.New("Codex 请求未能确认，请检查网络与登录状态")
-	errCodexTimeout    = errors.New("Codex 请求超时")
-	errCodexSchema     = errors.New("请更新 Codex CLI，当前版本不支持指定重置卡")
-	errCodexChanged    = errors.New("Codex 登录账户已变化，已停止本次自动使用")
-	errCodexIneligible = errors.New("目标卡片已不在可使用的时间范围内")
+	errCodexRead         = errors.New("Codex 请求未能确认，请检查网络与登录状态")
+	errCodexTimeout      = errors.New("Codex 请求超时")
+	errCodexSchema       = errors.New("请更新 Codex CLI，当前版本不支持指定重置卡")
+	errCodexChanged      = errors.New("Codex 登录账户已变化，已停止本次自动使用")
+	errCodexIneligible   = errors.New("目标卡片已不在可使用的时间范围内")
+	errCodexQuotaChanged = errors.New("Codex 额度已变化")
 )
 
 type codexProgram struct {
@@ -38,15 +39,7 @@ func findCodex(e Environment) (codexProgram, error) {
 	if err != nil {
 		return codexProgram{}, errors.New("未检测到 Codex 命令行，额度读取需要安装 Codex CLI")
 	}
-	actualHome, _ := os.UserHomeDir()
-	home := ""
-	if filepath.Clean(actualHome) == filepath.Clean(e.Home) {
-		home = os.Getenv("CODEX_HOME")
-	}
-	if home == "" {
-		home = filepath.Join(e.Home, ".codex")
-	}
-	p := codexProgram{binary: exe, home: home, searchPath: e.SearchPath()}
+	p := codexProgram{binary: exe, home: codexAuthHome(e.Home), searchPath: e.SearchPath()}
 	// npm's Windows wrapper is a batch script; use its JS entry directly
 	// without a shell so directories and arguments never need interpolation.
 	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(exe), ".cmd") {
@@ -88,6 +81,8 @@ type codexSession struct {
 	writer *json.Encoder
 	reader *bufio.Scanner
 	id     int
+	login  codexLoginInfo
+	ctx    context.Context
 }
 
 func (s *codexSession) request(method string, params, result any) error {
@@ -143,6 +138,7 @@ func (p codexProgram) session(ctx context.Context, fn func(*codexSession) error)
 	if err != nil {
 		return errCodexRead
 	}
+	login := loginInfoFromAuth(filepath.Join(p.home, "auth.json"))
 	if err = cmd.Start(); err != nil {
 		return errCodexRead
 	}
@@ -159,7 +155,7 @@ func (p codexProgram) session(ctx context.Context, fn func(*codexSession) error)
 	}()
 	reader := bufio.NewScanner(out)
 	reader.Buffer(make([]byte, 32<<10), 8<<20)
-	s := codexSession{writer: json.NewEncoder(stdin), reader: reader}
+	s := codexSession{writer: json.NewEncoder(stdin), reader: reader, login: login, ctx: scoped}
 	info := map[string]string{"name": "token_meter", "title": "TokenMeter", "version": ClientVersion}
 	if err = s.request("initialize", map[string]any{"clientInfo": info, "capabilities": map[string]bool{"experimentalApi": true}}, nil); err != nil {
 		return err
@@ -171,8 +167,8 @@ func (p codexProgram) session(ctx context.Context, fn func(*codexSession) error)
 }
 
 func (p codexProgram) readInSession(s *codexSession) (codexState, error) {
-	before := codexIdentity(p.home)
-	var reply struct{ Account *struct{ Type string } }
+	before := s.login
+	var reply struct{ Account *struct{ Type, Email string } }
 	if err := s.request("account/read", map[string]bool{"refreshToken": false}, &reply); err != nil {
 		return codexState{}, err
 	}
@@ -180,8 +176,9 @@ func (p codexProgram) readInSession(s *codexSession) (codexState, error) {
 	if err := s.request("account/rateLimits/read", nil, &state.limits); err != nil {
 		return state, err
 	}
-	if reply.Account != nil && reply.Account.Type == "chatgpt" && before == codexIdentity(p.home) {
-		state.identity = before
+	if reply.Account != nil && reply.Account.Type == "chatgpt" && before.hash == codexIdentity(p.home) &&
+		(reply.Account.Email == "" || before.email == "" || strings.EqualFold(reply.Account.Email, before.email)) {
+		state.identity = before.hash
 	}
 	state.fetched = time.Now()
 	return state, nil
@@ -199,21 +196,30 @@ func (p codexProgram) read(ctx context.Context) (state codexState, err error) {
 func (p codexProgram) verifyCreditSelection(ctx context.Context) error {
 	dir, err := os.MkdirTemp("", "tokenmeter-codex-schema-")
 	if err != nil {
-		return errCodexSchema
+		return errCodexRead
 	}
 	defer os.RemoveAll(dir)
 	scoped, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err = p.command(scoped, "app-server", "generate-json-schema", "--out", dir).Run(); err != nil {
-		return errCodexSchema
+		if scoped.Err() != nil {
+			return errCodexTimeout
+		}
+		return errCodexRead
 	}
 	f, err := os.Open(filepath.Join(dir, "v2", "ConsumeAccountRateLimitResetCreditParams.json"))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return errCodexSchema
+	}
+	if err != nil {
+		return errCodexRead
 	}
 	defer f.Close()
 	var schema struct{ Properties map[string]json.RawMessage }
-	if json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&schema) != nil || len(schema.Properties["creditId"]) == 0 || len(schema.Properties["idempotencyKey"]) == 0 {
+	if json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&schema) != nil {
+		return errCodexRead
+	}
+	if len(schema.Properties["creditId"]) == 0 || len(schema.Properties["idempotencyKey"]) == 0 {
 		return errCodexSchema
 	}
 	return nil
@@ -223,41 +229,88 @@ func (p codexProgram) consume(ctx context.Context, identity, credit, key string,
 	if identity == "" || credit == "" || key == "" {
 		return "", errCodexIneligible
 	}
+	target := resetTarget{account: identity, credit: accountHash([]byte(credit)), mode: automaticReset}
+	return p.consumeSelected(ctx, target, func(_ codexState, check func() error) (string, error) {
+		if !enabled() {
+			return "", context.Canceled
+		}
+		if err := check(); err != nil {
+			return "", err
+		}
+		return key, nil
+	})
+}
+
+type resetTarget struct {
+	account, credit, quota string
+	expires                float64
+	mode                   resetMode
+}
+
+type resetAuthorization func(codexState, func() error) (string, error)
+
+// Both modes commit the claim only after this session's final read.
+// The supplied check must run after acquiring any database locks.
+func (p codexProgram) consumeSelected(ctx context.Context, target resetTarget, authorize resetAuthorization) (string, error) {
 	if err := p.verifyCreditSelection(ctx); err != nil {
 		return "", err
 	}
-	var outcome struct{ Outcome string }
+	var outcome string
 	err := p.session(ctx, func(s *codexSession) error {
 		state, err := p.readInSession(s)
 		if err != nil {
 			return err
 		}
-		if state.identity != identity || codexIdentity(p.home) != identity {
+		if state.identity == "" || state.identity != target.account {
 			return errCodexChanged
 		}
-		if !enabled() || ctx.Err() != nil {
-			return context.Canceled
-		}
-		if cs := state.limits.ResetCredits; cs != nil {
-			for _, c := range cs.Credits {
-				if c.ID != credit || c.Status != "available" {
-					continue
-				}
-				if !c.eligible(time.Now()) {
-					return errCodexIneligible
-				}
-				return s.request("account/rateLimitResetCredit/consume", map[string]string{"creditId": credit, "idempotencyKey": key}, &outcome)
+		if target.mode == manualReset {
+			if quota := state.resetQuota(); quota == "" {
+				return resetRejection("missingReading")
+			} else if quota != target.quota {
+				return errCodexQuotaChanged
+			}
+			if state.limits.ResetCredits == nil || state.limits.ResetCredits.AvailableCount == nil {
+				return resetRejection("missingReading")
 			}
 		}
-		outcome.Outcome = "noCredit"
-		return nil
+		for _, c := range state.limits.ResetCredits.available(time.Now(), target.mode) {
+			if accountHash([]byte(c.ID)) != target.credit || (target.mode == manualReset && c.ExpiresAt != target.expires) {
+				continue
+			}
+			key, err := authorize(state, func() error {
+				if codexIdentity(p.home) != target.account {
+					return errCodexChanged
+				}
+				if !c.eligible(time.Now(), target.mode) || time.Since(state.fetched).Abs() > time.Minute {
+					return errCodexIneligible
+				}
+				if target.mode == manualReset && state.resetQuota() != target.quota {
+					return errCodexQuotaChanged
+				}
+				return s.ctx.Err()
+			})
+			if err != nil {
+				return err
+			}
+			if key == "" {
+				return errCodexIneligible
+			}
+			var reply struct{ Outcome string }
+			if err := s.request("account/rateLimitResetCredit/consume", map[string]string{"creditId": c.ID, "idempotencyKey": key}, &reply); err != nil {
+				return err
+			}
+			outcome = reply.Outcome
+			return nil
+		}
+		return errCodexIneligible
 	})
-	switch outcome.Outcome {
+	switch outcome {
 	case "reset", "alreadyRedeemed", "nothingToReset", "noCredit":
 	default:
 		if err == nil {
 			err = errCodexRead
 		}
 	}
-	return outcome.Outcome, err
+	return outcome, err
 }

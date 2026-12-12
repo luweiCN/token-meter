@@ -23,7 +23,8 @@ TokenMeter 的全部功能均围绕一个核心闭环：**实时监控消耗 →
 - **全端同构双分区**：
   - `额度与估值`：顶部即将重置时间线 + 供应商/账号额度卡片（**卡片一层直接亮出**：剩余 %、剩余可用 Token / API 等值、整窗 API 等值与相对近几轮 5% 分段的缩水/波动信号、行内默认方案切换）+ 窗口详情（4 轮 5% 分段对比曲线 + 本窗消耗模型明细 + 采集设备/时间）。
   - `Token 方案`：独立按供应商的配比模拟工作区（支持预算比例 / 目标 Token、Antigravity 双池同卡配置、实时显示按缓存命中率折算的每百万 Token 综合成本）。
-- **未来扩展槽位**：**Token 方案跨设备同步**（打通桌面 `localStorage` 与移动端 `UserDefaults`）、套餐性价比横评、自动重置卡与峰谷策略配置。
+- [Codex 重置卡](codex-reset-credit-automation.md)可以在桌面供应商设置、Mac 菜单栏或手机和平板的账号卡上手动使用。到期前自动使用的开关位于桌面供应商设置。
+- **未来扩展槽位**包括 Token 方案跨设备同步、套餐性价比横评与峰谷策略配置。
 
 ### 支柱 3：用量分析（`用量分析 / Analytics`）
 - **唯一职责**：回答「**选定时间段内**，Token 和估算费用到底花在了哪里？」
@@ -70,7 +71,7 @@ TokenMeter 的全部功能均围绕一个核心闭环：**实时监控消耗 →
 
 | 阶段 | 核心交付 | 状态 |
 |---|---|---|
-| **阶段 1：底座与设计系统** | ① Swift 实时会话四态状态机 + PID 存活探测 + `FSEvents` 增量扫描 + `appLanguage` 跨端字段；<br>② 桌面端 Pencil 设计稿（`docs/desktop/token-meter-desktop.pen`）与全端基准 `docs/desktop/design-tokens.md` | 已完成 |
+| **阶段 1：底座与设计系统** | Swift 实时会话四态、PID 存活探测、`FSEvents` 增量扫描、`appLanguage` 跨端字段及[桌面端设计规范与画板索引](desktop/design-tokens.md#8-设计稿画板总览与高清预览) | 已完成 |
 | **阶段 2：Electron 桌面端全面重构** | 退役旧 `styles.css`，以 Tailwind v4 + shadcn/ui 全面重构 5 大模块、多语言 i18n、单/多设备自适应、额度防缩水与独立 Token 方案区、工作树归并、对接实时四态会话 | 已完成 |
 | **阶段 3：菜单栏轻同步 + 移动端统一精修** | ① `PopoverView.swift` 同步新主题 `MBTheme` 色板与多语言（不动 16 种常驻状态栏样式）；<br>② 移动端 2.5 设计系统（`docs/mobile/design-tokens.md` + 12 张画板）、固定 5 Tab 架构、额度估值/防缩水与 5% 样本归因、全量中英双语（App + WidgetKit App Group 同步）与并发优化 | 已完成 |
 | **阶段 4：跨端深化扩展** | Token 方案跨设备同步、桌面周报/月报导出、Windows 桌面端、Apple Watch 伴侣 | 规划中 |

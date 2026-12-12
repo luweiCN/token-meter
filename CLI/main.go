@@ -31,7 +31,7 @@ token-meter [--state DIR] [--home DIR] COMMAND
   config NAME VALUE               name, listen, openclaw, hermes, auto-update
   account PROVIDER ALIAS          Group readings from the same billing account
   peer add ID HOST:PORT           Trust this peer; repeat on the other device
-  peer viewer ID                  Authorize a read-only client
+  peer viewer ID                  Allow usage queries and Codex reset card use
   peer list | peer remove ID
   sync                            Fetch newer snapshots from paired devices
   quota-refresh [PROVIDER]        Refresh enabled accounts or one provider
@@ -124,6 +124,10 @@ func (s *Store) command(ctx context.Context, args []string) error {
 		return s.usage(ctx, args[1:])
 	case "windows", "_quota-report":
 		return s.windowsCommand(args[1:], args[0] == "_quota-report")
+	case "_codex-reset-query", "_codex-reset-submit":
+		if len(args) == 1 {
+			return printJSON(s.resetRequest(ctx, "", args[0] == "_codex-reset-submit", os.Stdin))
+		}
 	case "_active-token-plan":
 		if len(args) != 2 {
 			break
