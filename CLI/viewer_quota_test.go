@@ -360,6 +360,57 @@ func TestDesktopQuotaReportExportsGeminiUsageAndSamples(t *testing.T) {
 	t.Fatal("missing Gemini quota group in desktop JSON")
 }
 
+func TestViewerKeepsLatestAntigravityWeeklyEstimateAfterOneDeviceReportsATransientReset(t *testing.T) {
+	for _, tc := range []struct {
+		latest float64
+		cost   int64
+		jitter time.Duration
+	}{{65, 26_000, 0}, {64.99, 25_996, 0}, {64.99, 25_996, time.Second}} {
+		s := testStore(t)
+		start := time.Now().UTC().Truncate(5 * time.Minute).Add(-time.Hour)
+		reset := start.Add(24 * time.Hour)
+		read := func(device, hash string, minute int, left float64, end time.Time) Quota {
+			t.Helper()
+			at := start.Add(time.Duration(minute) * time.Minute)
+			_, err := s.db.Exec(`INSERT INTO quota_read(provider,account_hash,device,window_id,observed,used_percent,remaining_percent,reset_at,duration_sec)
+				VALUES ('antigravity',?,?,'gemini-weekly',?,?,?,?,604800)`, hash, device, at.Unix(), 100-left, left, end.Unix())
+			check(t, err)
+			return Quota{Provider: "antigravity", Account: device, Observed: at.Format(time.RFC3339),
+				Windows: []Window{{ID: "gemini-weekly", Remaining: &left, ResetAt: end.Format(time.RFC3339)}}}
+		}
+		read("a", "login", 0, 70, reset)
+		read("b", "login", 1, 70, reset)
+		read("a", "login", 7, 100, reset.AddDate(0, 0, 6))
+		read("b", "login", 8, 69, reset.Add(tc.jitter))
+		older := read("a", "login", 13, 65, reset)
+		newer := read("b", "login", 14, tc.latest, reset)
+		other := read("c", "separate", 15, tc.latest, reset)
+		_, err := s.db.Exec(`INSERT INTO fine_usage(device,start,agent,model,account_hash,source,input,output,hit,written,cost,events)
+			VALUES ('a',?,'antigravity-cli','gemini-4-neon','login','cli',100,0,0,0,2000,1)`, start.Add(5*time.Minute).Unix())
+		check(t, err)
+		report, err := s.windowReport(windowFilter{viewerQuotas: true, viewerDay: day(start)})
+		check(t, err)
+		rows := assembleViewerQuotas([]Quota{older, newer, other}, report)
+		if len(rows) != 2 || rows[0].Account != "login" || rows[1].Account != "separate" {
+			t.Fatalf("wrong weekly accounts: %+v", rows)
+		}
+		got := rows[0].Windows[0]
+		if got.ObservedAt != newer.Observed || got.Remaining == nil || *got.Remaining != tc.latest {
+			t.Fatalf("lost latest reading of %.2f%% at %s: %+v", tc.latest, newer.Observed, got)
+		}
+		if got.RecordedUsage == nil || got.Basis == nil || got.Basis.Previous != nil || len(got.Basis.Current.Readings) != 5 {
+			t.Fatalf("lost or split the shared window: %+v", got.Basis)
+		}
+		if got.Estimate == nil || len(got.Estimate.Samples) != 1 || got.Estimate.CostMicros == nil || *got.Estimate.CostMicros != tc.cost {
+			t.Fatalf("latest %.2f%% should be worth %d micros: %+v", tc.latest, tc.cost, got.Estimate)
+		}
+		if separate := rows[1].Windows[0]; separate.Estimate != nil || separate.Status != "insufficient" ||
+			separate.Basis == nil || len(separate.Basis.Current.Readings) != 1 {
+			t.Fatalf("another account inherited the estimate: %+v", separate)
+		}
+	}
+}
+
 func TestQuotaReportPricesUnpricedAntigravityHistoryAtReadTime(t *testing.T) {
 	s := testStore(t)
 	now := time.Now().UTC().Truncate(5 * time.Minute)

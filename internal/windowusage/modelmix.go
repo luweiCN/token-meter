@@ -58,7 +58,7 @@ type WindowModelUsage struct {
 }
 
 func recordedWindowUsage(now time.Time, first, latest Reading, priorReadingAt time.Time, usage []Usage) *WindowUsage {
-	from, through := first.At, now
+	from, through := first.At, latest.usageThrough(now)
 	partial := true
 	if latest.ResetAt.After(latest.At) {
 		if latest.ResetAt.Before(through) {

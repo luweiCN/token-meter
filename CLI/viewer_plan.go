@@ -60,25 +60,14 @@ func (s *Store) previewViewerPlan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid quota plan", http.StatusBadRequest)
 		return
 	}
-	date := day(time.Now())
-	report, err := s.windowReport(windowFilter{
-		viewerQuotas: true, viewerDay: date, viewerPlanner: true, provider: query.Provider, viewerWindow: query.Window,
-	})
+	scope, err := s.viewerPlanScope(query, day(time.Now()))
 	if err != nil {
-		http.Error(w, "quota plan unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	scope := tokenPlanScope{Models: report.viewerModels}
-	if query.Account != "" {
-		scope, err = s.viewerPlanScope(query, report, date)
-		if err != nil {
-			if errors.Is(err, errUnknownQuotaAccount) || errors.Is(err, errUnknownQuotaWindow) {
-				http.Error(w, err.Error(), http.StatusNotFound)
-			} else {
-				http.Error(w, "quota plan unavailable", http.StatusServiceUnavailable)
-			}
-			return
+		if errors.Is(err, errUnknownQuotaAccount) || errors.Is(err, errUnknownQuotaWindow) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+		} else {
+			http.Error(w, "quota plan unavailable", http.StatusServiceUnavailable)
 		}
+		return
 	}
 	result := viewerPlanResponse{Models: make([]viewerPlanModel, 0, len(scope.Models)), BudgetMicros: scope.BudgetMicros}
 	for _, model := range scope.Models {
@@ -90,10 +79,24 @@ func (s *Store) previewViewerPlan(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-func (s *Store) viewerPlanScope(query viewerPlanRequest, report windowReport, date string) (tokenPlanScope, error) {
-	usage, err := s.report("", date, date)
+func (s *Store) viewerPlanScope(query viewerPlanRequest, date string) (tokenPlanScope, error) {
+	var usage Report
+	if query.Account != "" {
+		var err error
+		usage, err = s.report("", date, date)
+		if err != nil {
+			return tokenPlanScope{}, err
+		}
+	}
+	filter := usage.viewerWindowFilter(date)
+	filter.viewerPlanner, filter.provider, filter.viewerWindow = true, query.Provider, query.Window
+	report, err := s.windowReport(filter)
 	if err != nil {
 		return tokenPlanScope{}, err
+	}
+	scope := tokenPlanScope{Models: report.viewerModels}
+	if query.Account == "" {
+		return scope, nil
 	}
 	var quotas []Quota
 	for _, quota := range usage.viewerQuotaInputs() {
@@ -109,7 +112,6 @@ func (s *Store) viewerPlanScope(query viewerPlanRequest, report windowReport, da
 	if index < 0 {
 		return tokenPlanScope{}, errUnknownQuotaAccount
 	}
-	scope := tokenPlanScope{Models: report.viewerModels}
 	row := rows[index]
 	if query.Balance && row.Balance != "" {
 		if row.BalanceEstimate != nil {

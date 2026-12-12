@@ -37,8 +37,14 @@ type viewerQuota struct {
 	TodayUsage       *viewerQuotaUsage      `json:"todayUsage,omitempty"`
 }
 
+func (r Report) viewerWindowFilter(day string) windowFilter {
+	return windowFilter{viewerQuotas: true, viewerDay: day, viewerAGY: r.antigravityQuotas}
+}
+
 func (s *Store) viewerQuotaDetails(usage Report, day string, legacyPlans bool) ([]viewerQuota, error) {
-	report, err := s.windowReport(windowFilter{viewerQuotas: true, viewerDay: day, viewerSavedPlans: legacyPlans})
+	filter := usage.viewerWindowFilter(day)
+	filter.viewerSavedPlans = legacyPlans
+	report, err := s.windowReport(filter)
 	if err != nil {
 		return nil, err
 	}

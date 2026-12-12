@@ -65,6 +65,15 @@ type Reading struct {
 	Duration    time.Duration
 	Balance     string
 	BalanceUnit string
+	// A historical projection must exclude usage after the visible observation.
+	LimitUsageToReading bool `json:"-"`
+}
+
+func (r Reading) usageThrough(now time.Time) time.Time {
+	if r.LimitUsageToReading && r.At.Before(now) {
+		return r.At
+	}
+	return now
 }
 
 // Account is one login, or one unhashed alias or device.
@@ -358,7 +367,7 @@ func (g *accountGroup) account(now time.Time) Account {
 	ambiguousQoder := g.provider == "qoder" && len(byWindow)+creditStreams > 1
 	sort.Strings(order)
 	for _, id := range order {
-		windows := estimateWindows(now, g.provider, splitSegments(byWindow[id]), usageForWindow(g.provider, id, g.segment), g.devices)
+		windows := estimateWindows(now, g.provider, splitSegments(byWindow[id]), g.segment, g.devices)
 		if ambiguousQoder {
 			for i := range windows {
 				windows[i].Valuation = nil
@@ -418,12 +427,15 @@ func (g *accountGroup) account(now time.Time) Account {
 
 // Antigravity reports separate quota pools for Gemini and Claude/GPT. Only
 // known model families can contribute to a pool's API equivalent.
-func usageForWindow(provider, windowID string, usage []Usage) []Usage {
+func usageForWindow(provider, windowID string, usage []Usage, until time.Time) []Usage {
 	if provider != "antigravity" && provider != "claude-code" {
 		return usage
 	}
 	var filtered []Usage
 	for _, row := range usage {
+		if !until.IsZero() && !row.Start.Before(until) {
+			continue
+		}
 		if ModelMatchesWindow(provider, windowID, row.Model) {
 			filtered = append(filtered, row)
 		}
@@ -502,6 +514,15 @@ func (g *accountGroup) label() string {
 
 func estimateWindows(now time.Time, provider string, segments [][]Reading, usage []Usage, linked map[string]string) []Estimate {
 	last := len(segments) - 1
+	current := segments[last]
+	latest := current[len(current)-1]
+	asOf := latest.usageThrough(now)
+	var until time.Time
+	if asOf.Before(now) {
+		// A bucket straddling a published reading can contain later usage.
+		until = time.Unix(bucketUnix(asOf), 0)
+	}
+	usage = usageForWindow(provider, latest.WindowID, usage, until)
 	var previous *WindowCycle
 	var earlier []WindowCycleSummary
 	windows := make([]Estimate, 0, len(segments))
@@ -517,7 +538,7 @@ func estimateWindows(now time.Time, provider string, segments [][]Reading, usage
 			}
 			slices.Reverse(earlier)
 			window.Basis = &WindowBasis{Current: windowCycle(segment, measured), Previous: previous, Earlier: earlier}
-			window.Models = PlannerModelUsage(now, provider, usage)
+			window.Models = PlannerModelUsage(asOf, provider, usage)
 		case i == last-1:
 			cycle := windowCycle(segment, measured)
 			previous = &cycle
@@ -690,9 +711,12 @@ func splitSegments(readings []Reading) [][]Reading {
 	sortReadings(sorted)
 	seen := map[string]seenReading{}
 	var segments [][]Reading
-	for _, reading := range sorted {
+	for i, reading := range sorted {
 		previous, ok := seen[reading.Device]
 		active := len(segments) - 1
+		if active >= 0 && isolatedAntigravityReset(segments[active], reading, sorted[i+1:]) {
+			continue
+		}
 		index := -1
 		switch {
 		case active == -1:
@@ -730,6 +754,29 @@ func splitSegments(readings []Reading) [][]Reading {
 		seen[reading.Device] = seenReading{reading: reading, segment: index}
 	}
 	return segments
+}
+
+// A waking device may have missed the current window. Use the latest
+// account reading as the reference for a one-off full allowance.
+func isolatedAntigravityReset(active []Reading, reading Reading, later []Reading) bool {
+	previous := active[len(active)-1]
+	if reading.Provider != "antigravity" || reading.AccountHash == "" || reading.AccountHash != previous.AccountHash ||
+		reading.Duration != previous.Duration || reading.Used != 0 || !resetAdvancedWithDrop(previous, reading) {
+		return false
+	}
+	for _, next := range later {
+		if !next.At.Before(previous.ResetAt) || next.ResetAt.IsZero() || !segmentMatches(active, next) {
+			return false
+		}
+		// When the two tolerance ranges overlap, a tie cannot rule out a real reset.
+		if next.ResetAt.Sub(previous.ResetAt).Abs() >= next.ResetAt.Sub(reading.ResetAt).Abs() {
+			return false
+		}
+		if next.Device == reading.Device {
+			return next.AccountHash == reading.AccountHash && next.Used > 0 && !startsNewWindow(previous, next)
+		}
+	}
+	return false
 }
 
 func startsNewWindow(previous, next Reading) bool {

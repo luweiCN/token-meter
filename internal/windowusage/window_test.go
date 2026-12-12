@@ -134,6 +134,53 @@ func TestDevicesObservingTheSameResetJoinOneWindow(t *testing.T) {
 	}
 }
 
+func TestAntigravityLimitedWindowUsesCompleteBucketsAndCurrentClock(t *testing.T) {
+	boundary := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	now, reset := boundary.Add(9*time.Minute), boundary.Add(15*time.Minute)
+	read := func(at time.Time, used float64) Reading {
+		return percentReading("antigravity", "a", "login", "gemini-5h", "5h", at, used, 100-used, reset, 5*time.Hour)
+	}
+	first := read(boundary.Add(-10*time.Minute), 30)
+	rows := []Usage{
+		{Provider: "antigravity", Device: "a", AccountHash: "login", Model: "gemini-2.5-pro", Start: boundary.Add(-5 * time.Minute), Tokens: 100, Input: 100, CostMicros: 2_000},
+		{Provider: "antigravity", Device: "a", AccountHash: "login", Model: "gemini-2.5-pro", Start: boundary, Tokens: 900, CacheRead: 900, CostMicros: 6_000},
+	}
+	for _, at := range []time.Time{boundary, boundary.Add(2 * time.Minute)} {
+		latest := read(at, 33)
+		latest.LimitUsageToReading = true
+		window := func(clock time.Time) Estimate {
+			t.Helper()
+			return openWindow(t, Assign(clock, []Reading{first, latest}, rows, rows, nil), "antigravity", "gemini-5h")
+		}
+		got := window(now)
+		if got.RecordedUsage == nil || !got.RecordedUsage.Through.Equal(at) || len(got.RecordedUsage.Models) != 1 ||
+			got.RecordedUsage.Models[0].Tokens != 100 {
+			t.Errorf("%v: wrong recorded usage: %+v", at, got.RecordedUsage)
+		}
+		if got.Tokens != 100 || got.CostMicros != 2_000 || got.Valuation == nil || got.Valuation.Step != 3 ||
+			got.Valuation.StepTokens == nil || *got.Valuation.StepTokens != 100 {
+			t.Errorf("%v: crossing bucket counted in valuation: %d tokens, %d micros", at, got.Tokens, got.CostMicros)
+		}
+		if len(got.Models) != 1 || got.Models[0].RecentMix.Total() != 100 || got.Models[0].HistoricalMix.Total() != 100 {
+			t.Errorf("%v: crossing bucket reached planner: %+v", at, got.Models)
+		}
+		if got.TimeProgress == nil || *got.TimeProgress != 98 {
+			t.Errorf("%v: window progress should use 09:09", at)
+		}
+		if expired := window(reset); expired.Valuation != nil || expired.TimeProgress == nil || *expired.TimeProgress != 100 {
+			t.Errorf("%v: expired window should have full time progress and no valuation", at)
+		}
+		latest.LimitUsageToReading = false
+		live := window(now)
+		if live.Tokens != 1_000 || live.Valuation == nil || live.Valuation.StepTokens == nil || *live.Valuation.StepTokens != 1_000 ||
+			live.RecordedUsage == nil || !live.RecordedUsage.Through.Equal(now) ||
+			len(live.RecordedUsage.Models) != 1 || live.RecordedUsage.Models[0].Tokens != 1_000 ||
+			len(live.Models) != 1 || live.Models[0].HistoricalMix.Total() != 1_000 {
+			t.Fatal("live window lost its current bucket")
+		}
+	}
+}
+
 func TestAntigravityWeeklyCorrectionKeepsTheObservedCostAndSpan(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0).UTC()
 	duration := 7 * 24 * time.Hour
@@ -151,6 +198,71 @@ func TestAntigravityWeeklyCorrectionKeepsTheObservedCostAndSpan(t *testing.T) {
 	windows := Project(start.Add(time.Hour), readings, usage, usage)[0].Windows
 	if len(windows) != 1 || windows[0].WorthSlices != 1 || windows[0].WorthMedianMicros == nil || *windows[0].WorthMedianMicros != 80_000_000 {
 		t.Fatalf("same reset time lost the 5-point run: %+v", windows)
+	}
+}
+
+func TestAntigravityResetNeedsAnIsolatedReturnBeforeRejoiningTheWindow(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0).UTC()
+	const week = 7 * 24 * time.Hour
+	reset := start.Add(24 * time.Hour)
+	read := func(minute int, used float64, end time.Time) Reading {
+		return percentReading("antigravity", "a", "login", "gemini-weekly", "7d",
+			start.Add(time.Duration(minute)*time.Minute), used, 100-used, end, week)
+	}
+	first := read(0, 60, reset)
+	peer := first
+	peer.Device = "b"
+	lastWeek := read(-7*24*60, 80, reset.Add(-week))
+	jump := read(6, 0, start.Add(week))
+	shortJump := read(6, 0, reset.Add(time.Minute))
+	back := read(12, 65, reset)
+	other := read(8, 63, reset.Add(time.Second))
+	other.Device = "b"
+	changed := back
+	changed.Duration = 5 * time.Hour
+	confirmed := read(8, 1, jump.ResetAt)
+	confirmed.Device = "b"
+	nearNew := confirmed
+	nearNew.ResetAt = shortJump.ResetAt.Add(-time.Second)
+	unknown := jump
+	unknown.AccountHash = ""
+	switched := back
+	switched.AccountHash = "other"
+	for _, tc := range []struct {
+		name string
+		rows []Reading
+		want int
+	}{
+		{"isolated", []Reading{first, jump, back}, 1},
+		{"first sync", []Reading{peer, jump, back}, 1},
+		{"last seen last week", []Reading{lastWeek, peer, jump, back}, 2},
+		{"no prior reading", []Reading{jump, back}, 2},
+		{"switched account", []Reading{peer, jump, switched}, 3},
+		{"new device after expansion", []Reading{peer, jump, read(12, 10, reset)}, 3},
+		{"other device one second late", []Reading{first, jump, other, back}, 1},
+		{"return 59 seconds early", []Reading{first, jump, read(12, 65, reset.Add(-59*time.Second))}, 1},
+		{"return one minute early", []Reading{first, jump, read(12, 65, reset.Add(-time.Minute))}, 3},
+		{"return one minute late", []Reading{first, jump, read(12, 65, reset.Add(time.Minute))}, 3},
+		{"closer to original reset", []Reading{first, shortJump, read(12, 65, reset.Add(29*time.Second))}, 1},
+		{"equidistant resets", []Reading{first, shortJump, read(12, 65, reset.Add(30*time.Second))}, 2},
+		{"closer to new reset", []Reading{first, shortJump, read(12, 65, reset.Add(31*time.Second))}, 2},
+		{"other device near new reset", []Reading{first, shortJump, nearNew, back}, 2},
+		{"missing reset", []Reading{first, jump, read(12, 65, time.Time{})}, 2},
+		{"different period", []Reading{first, jump, changed}, 3},
+		{"original expiry", []Reading{first, jump, read(1440, 65, reset.Add(time.Second))}, 3},
+		{"pending", []Reading{first, jump}, 2},
+		{"sustained", []Reading{first, jump, read(12, 5, jump.ResetAt)}, 2},
+		{"confirmed then reverted", []Reading{first, jump, read(8, 1, jump.ResetAt), back}, 3},
+		{"confirmed on another device", []Reading{first, jump, confirmed, back}, 3},
+		{"expired", []Reading{first, jump, read(1441, 65, reset)}, 3},
+		{"new capacity", []Reading{first, jump, read(12, 10, reset)}, 3},
+		{"unverified", []Reading{first, unknown, back}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := len(splitSegments(tc.rows)); got != tc.want {
+				t.Fatalf("got %d windows, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

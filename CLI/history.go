@@ -124,6 +124,7 @@ type windowFilter struct {
 	details          bool
 	viewerQuotas     bool
 	viewerDay        string
+	viewerAGY        []Quota
 	viewerPlanner    bool
 	viewerWindow     string
 	viewerSavedPlans bool
@@ -1402,6 +1403,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	labels := readWindowLabels(s.home)
 	if filter.viewerQuotas {
 		report := windowReport{viewerReadings: antigravityViewerReadings(readings, timeline["antigravity"])}
+		readings = publishedAntigravityReadings(readings, report.viewerReadings, filter.viewerAGY)
 		var planner *quotaPlannerCatalog
 		var plans map[string]tokenPlan
 		if filter.viewerSavedPlans {

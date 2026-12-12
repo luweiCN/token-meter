@@ -4,9 +4,58 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/luweiCN/token-meter/internal/windowusage"
 )
+
+// Automatic reads enter quota history before the next signed device snapshot.
+// Use the snapshots from this request, even if a newer scan has since finished.
+func publishedAntigravityReadings(readings, verified []windowusage.Reading, quotas []Quota) []windowusage.Reading {
+	if len(quotas) == 0 {
+		return readings
+	}
+	type meter struct{ hash, window string }
+	through := map[string]time.Time{}
+	published := map[meter]time.Time{}
+	for _, q := range quotas {
+		at := quotaTime(q.Observed)
+		through[q.antigravityOrigin()] = at
+		hash, ok := antigravitySnapshotAccount(q, verified)
+		if !ok || hash == "" {
+			continue
+		}
+		for _, w := range q.Windows {
+			key := meter{hash, w.ID}
+			if at.After(published[key]) {
+				published[key] = at
+			}
+		}
+	}
+	ahead := map[meter]bool{}
+	readings = slices.DeleteFunc(readings, func(r windowusage.Reading) bool {
+		if r.Provider != "antigravity" {
+			return false
+		}
+		// Keep older contributions from devices with no current snapshot.
+		key := meter{r.AccountHash, r.WindowID}
+		if at, ok := published[key]; ok && r.At.After(at) {
+			ahead[key] = true
+			return true
+		}
+		at, ok := through[r.Device]
+		return ok && r.At.After(at)
+	})
+	if len(ahead) > 0 {
+		for i, r := range readings {
+			key := meter{r.AccountHash, r.WindowID}
+			if r.Provider == "antigravity" && ahead[key] && r.At.Equal(published[key]) {
+				readings[i].LimitUsageToReading = true
+			}
+		}
+	}
+	return readings
+}
 
 func antigravityViewerReadings(readings []windowusage.Reading, identities []identityPoint) []windowusage.Reading {
 	type second struct {
@@ -33,43 +82,65 @@ func antigravityViewerReadings(readings []windowusage.Reading, identities []iden
 	})
 }
 
-func viewerAntigravityGroup(quota Quota, groups []windowAccount, readings []windowusage.Reading) int {
-	origin := quota.origin
-	if origin == "" {
-		origin = quota.Account
+func (q Quota) antigravityOrigin() string {
+	if q.origin != "" {
+		return q.origin
 	}
-	at := quotaTime(quota.Observed)
-	if at.IsZero() {
+	return q.Account
+}
+
+func antigravitySnapshotAccount(quota Quota, readings []windowusage.Reading) (string, bool) {
+	origin, at := quota.antigravityOrigin(), quotaTime(quota.Observed)
+	if at.IsZero() || len(quota.Windows) == 0 {
+		return "", false
+	}
+	var hash string
+	for i, window := range quota.Windows {
+		reset := quotaTime(window.ResetAt)
+		matched := false
+		for _, r := range readings {
+			if r.Provider != quota.Provider || r.Device != origin || r.WindowID != window.ID || !r.At.Equal(at) || !r.ResetAt.Equal(reset) {
+				continue
+			}
+			if !matchesAntigravityValue(window, r) {
+				continue
+			}
+			if (i > 0 || matched) && hash != r.AccountHash {
+				return "", false
+			}
+			hash, matched = r.AccountHash, true
+		}
+		if !matched {
+			return "", false
+		}
+	}
+	return hash, true
+}
+
+func matchesAntigravityValue(window Window, r windowusage.Reading) bool {
+	if window.Remaining != nil {
+		return r.HasPercent && math.Abs(r.Remaining-*window.Remaining) < 1e-6
+	}
+	return r.Balance != "" && r.Balance == firstAmount(window.RemainingAmount, window.UsedAmount, window.TotalAmount) &&
+		strings.EqualFold(r.BalanceUnit, window.Unit)
+}
+
+func viewerAntigravityGroup(quota Quota, groups []windowAccount, readings []windowusage.Reading) int {
+	hash, ok := antigravitySnapshotAccount(quota, readings)
+	if !ok {
 		return -1
 	}
+	origin := quota.antigravityOrigin()
 	match := -1
 	for i, group := range groups {
-		if group.Provider != quota.Provider || !slices.ContainsFunc(group.Devices, func(device windowDevice) bool { return device.ID == origin }) {
+		if group.Provider != quota.Provider || group.Hash != hash ||
+			!slices.ContainsFunc(group.Devices, func(device windowDevice) bool { return device.ID == origin }) {
 			continue
 		}
-		found := len(quota.Windows) > 0
-		for _, window := range quota.Windows {
-			if !slices.ContainsFunc(readings, func(reading windowusage.Reading) bool {
-				if reading.Provider != quota.Provider || reading.Device != origin || reading.AccountHash != group.Hash ||
-					reading.WindowID != window.ID || !reading.At.Equal(at) || !reading.ResetAt.Equal(quotaTime(window.ResetAt)) {
-					return false
-				}
-				if window.Remaining != nil {
-					return reading.HasPercent && math.Abs(reading.Remaining-*window.Remaining) < 1e-6
-				}
-				return reading.Balance != "" && reading.Balance == firstAmount(window.RemainingAmount, window.UsedAmount, window.TotalAmount) &&
-					strings.EqualFold(reading.BalanceUnit, window.Unit)
-			}) {
-				found = false
-				break
-			}
+		if match >= 0 {
+			return -1
 		}
-		if found {
-			if match >= 0 {
-				return -1
-			}
-			match = i
-		}
+		match = i
 	}
 	return match
 }

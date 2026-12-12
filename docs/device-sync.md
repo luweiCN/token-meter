@@ -83,6 +83,8 @@ sudo /Applications/TokenMeter.app/Contents/MacOS/token-meter \
 
 只有一个可识别的 Codex 账户时，未归属设备同窗口的读数早于该账户一天以上，且没有其他登录证据与独立余额，客户端摘要采用较新的账户读数。Antigravity 的读数归并和窗口估算沿用[账号归属规则](antigravity-quota.md#账号归属)。有可归属的分时记录时，`todayUsage` 提供此账户对应查询日的 Token 和费用汇总。
 
+Antigravity 额度详情和模型方案预览按本次请求取得的各设备签名快照核对读数。若同一账号、同一窗口的额度历史比快照更新，分段、已记录用量和估值均截至快照中可确认的最新读数，只计入该时刻已经结束的五分钟用量桶。窗口进度和过期状态按当前时间判断。桌面额度报告直接使用最新账本。
+
 为兼容旧客户端，来源已应用模型方案时，同一响应可携带 `modelPlan` 或 `balanceModelPlan`。在本地管理方案的客户端指定 `exclude=model-plans`，只读取额度详情。
 
 `POST /v1/quota-plan-preview` 允许已配对客户端为 `provider`、`account` 指定的账户读取模型选项。列表合并来源所知的可选模型和历史用量，有独立模型池时按池筛选。`window` 指定参考预算，账户积分余额使用 `balance: true`。每日额度详情响应的 `planningProviders` 列出支持直接按模型计算的供应商，可将 `account` 留空并提交固定 Token 方案。可同时提交临时 `plan`，沿用桌面计算口径返回 `estimate`，包括每个模型的价卡、按记录得到的加权单价和 API 等值费用。分配条目的 `quantity` 为固定 Token 数或预算比例的基点。按比例分配需要参考预算。移动端的方案配置保存在各自设备，接口只读取来源的数据并返回计算结果。
