@@ -67,6 +67,21 @@ func (s AntigravitySession) Hash(first, last time.Time) string {
 	return ""
 }
 
+// InvalidFor reports whether recorded session evidence shows another login,
+// an authentication interruption, or a conflict at or before at (or anywhere in
+// the session when at is zero).
+func (s AntigravitySession) InvalidFor(targetHash string, at time.Time) bool {
+	for _, span := range s.spans {
+		if !at.IsZero() && span.First.After(at) {
+			continue
+		}
+		if span.Hash == "" || span.Hash != targetHash {
+			return true
+		}
+	}
+	return false
+}
+
 func (s AntigravitySession) index(at time.Time) int {
 	return sort.Search(len(s.spans), func(i int) bool { return !s.spans[i].Last.Before(at) })
 }

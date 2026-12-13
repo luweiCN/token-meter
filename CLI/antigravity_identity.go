@@ -15,15 +15,22 @@ type antigravityFineProjection struct {
 	hashes   map[string]bool
 	sessions map[string]account.AntigravitySession
 	times    map[string]map[string]time.Time
+	orcaRule antigravityOrcaRule
+	orca     *orcaSessionMatcher
 }
 
-func newAntigravityFineProjection(store *Store, epoch int64, identities []identityPoint) *antigravityFineProjection {
+func newAntigravityFineProjection(store *Store, epoch int64, identities []identityPoint, orcaRule antigravityOrcaRule) *antigravityFineProjection {
 	result := &antigravityFineProjection{
 		store: store, epoch: epoch, hashes: map[string]bool{}, sessions: map[string]account.AntigravitySession{},
-		times: map[string]map[string]time.Time{},
+		times: map[string]map[string]time.Time{}, orcaRule: orcaRule,
+	}
+	if orcaRule.hash != "" {
+		result.orca = newOrcaSessionMatcher(store.home)
 	}
 	for _, point := range identities {
-		result.hashes[point.hash] = true
+		if point.hash != "" {
+			result.hashes[point.hash] = true
+		}
 	}
 	return result
 }
@@ -35,8 +42,44 @@ func (p *antigravityFineProjection) session(id string) account.AntigravitySessio
 	return p.sessions[id]
 }
 
-func (p *antigravityFineProjection) desktopHash(session string, millis int64) string {
-	return p.eventHash(p.session(session), time.UnixMilli(millis).UTC())
+func (p *antigravityFineProjection) isOrcaFile(file string) bool {
+	if p.orcaRule.hash == "" || file == "" {
+		return false
+	}
+	_, ok := p.orca.instanceDir(file)
+	return ok
+}
+
+func (p *antigravityFineProjection) desktopHash(sessionID, file string, millis int64) string {
+	if sessionID != "" && millis > 0 {
+		if hash := p.eventHash(p.session(sessionID), time.UnixMilli(millis).UTC()); hash != "" {
+			return hash
+		}
+	}
+	if millis <= 0 || !p.isOrcaFile(file) {
+		return ""
+	}
+	at := time.UnixMilli(millis).UTC()
+	convID := sessionID
+	if convID == "" {
+		convID = strings.TrimSuffix(filepath.Base(file), ".db")
+	}
+	session := p.session(convID)
+	if sessionID == "" {
+		// Undated desktop generation fell back to session_started_at: refuse
+		// attribution if the device or session has any conflict/stop boundary.
+		if !p.orcaRule.stopAt.IsZero() || session.InvalidFor(p.orcaRule.hash, time.Time{}) {
+			return ""
+		}
+		return p.orcaRule.hash
+	}
+	if !p.orcaRule.stopAt.IsZero() && !at.Before(p.orcaRule.stopAt) {
+		return ""
+	}
+	if session.InvalidFor(p.orcaRule.hash, at) {
+		return ""
+	}
+	return p.orcaRule.hash
 }
 
 func (p *antigravityFineProjection) eventHash(session account.AntigravitySession, at time.Time) string {
@@ -54,18 +97,53 @@ func (p *antigravityFineProjection) eventHash(session account.AntigravitySession
 
 func (p *antigravityFineProjection) cliHash(file, id, revision string, bucket int64) string {
 	start := time.Unix(bucket, 0).UTC()
+	end := start.Add(5 * time.Minute)
 	session := p.session(strings.TrimSuffix(filepath.Base(file), ".db"))
-	if revision == "" || !session.Overlaps(start, start.Add(5*time.Minute)) {
+	var exactAt time.Time
+	exactLoaded := false
+	loadExact := func() time.Time {
+		if !exactLoaded {
+			exactLoaded = true
+			if revision != "" {
+				if _, checked := p.times[file]; !checked {
+					p.times[file] = p.store.antigravityTimes.load(file, revision)
+				}
+				exactAt = p.times[file][id]
+			}
+		}
+		return exactAt
+	}
+	if revision != "" && session.Overlaps(start, end) {
+		if at := loadExact(); !at.IsZero() && at.Unix()/300*300 == bucket {
+			if hash := p.eventHash(session, at); hash != "" {
+				return hash
+			}
+		}
+	}
+	if bucket <= 0 || !p.isOrcaFile(file) {
 		return ""
 	}
-	if _, checked := p.times[file]; !checked {
-		p.times[file] = p.store.antigravityTimes.load(file, revision)
+	if !p.orcaRule.stopAt.IsZero() {
+		if !start.Before(p.orcaRule.stopAt) {
+			return ""
+		}
+		if end.After(p.orcaRule.stopAt) {
+			at := loadExact()
+			if at.IsZero() || at.Unix()/300*300 != bucket || !at.Before(p.orcaRule.stopAt) {
+				return ""
+			}
+		}
 	}
-	at := p.times[file][id]
-	if at.IsZero() || at.Unix()/300*300 != bucket {
-		return ""
+	if session.InvalidFor(p.orcaRule.hash, end.Add(-time.Nanosecond)) {
+		if session.InvalidFor(p.orcaRule.hash, start) {
+			return ""
+		}
+		at := loadExact()
+		if at.IsZero() || at.Unix()/300*300 != bucket || session.InvalidFor(p.orcaRule.hash, at) {
+			return ""
+		}
 	}
-	return p.eventHash(session, at)
+	return p.orcaRule.hash
 }
 
 type antigravityIndexedTimes struct {

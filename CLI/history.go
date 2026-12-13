@@ -761,7 +761,11 @@ func (s *Store) desiredFine(local *sql.Tx, recorded map[usageDayKey]Counts, rebu
 	if err != nil {
 		return nil, err
 	}
-	agy := newAntigravityFineProjection(s, epoch, timeline["antigravity"])
+	orcaRule, err := s.readAntigravityOrcaRule(timeline["antigravity"])
+	if err != nil {
+		return nil, err
+	}
+	agy := newAntigravityFineProjection(s, epoch, timeline["antigravity"], orcaRule)
 	rows := map[fineKey]historyFine{}
 	add := func(row historyFine, date string) {
 		if recorded != nil && date != "" {
@@ -804,6 +808,16 @@ func (s *Store) desiredFine(local *sql.Tx, recorded map[usageDayKey]Counts, rebu
 		if eventColumns["cost_source"] && eventColumns["tokens_reported"] && eventColumns["credits_picos"] {
 			unpriced = desktopUnknownCost
 		}
+		fileColumns, err := columns(local, "source_files")
+		if err != nil {
+			return nil, fmt.Errorf("desktop usage ledger: %w", err)
+		}
+		agyFile := "''"
+		sourceFileJoin := ""
+		if eventColumns["source_file_id"] && fileColumns["id"] && fileColumns["canonical_path"] {
+			sourceFileJoin = " LEFT JOIN source_files sf ON sf.id=e.source_file_id"
+			agyFile = "CASE WHEN s.source_kind='antigravity_sqlite' THEN coalesce(sf.canonical_path,'') ELSE '' END"
+		}
 		// Swift can fall back to the session start for an undated generation.
 		// The ledger records the start to the second and events to milliseconds.
 		if sessionColumns["source_session_key"] && sessionColumns["session_started_at"] {
@@ -811,17 +825,17 @@ func (s *Store) desiredFine(local *sql.Tx, recorded map[usageDayKey]Counts, rebu
 				AND e.observed_epoch_ms/1000 != unixepoch(s.session_started_at) THEN coalesce(s.source_session_key,'') ELSE '' END`
 		}
 		queried, err := local.Query(`WITH entries AS (
-			SELECT e.*, ` + agySession + ` AS agy_session,
+			SELECT e.*, ` + agySession + ` AS agy_session, ` + agyFile + ` AS agy_file,
 				coalesce(nullif(s.provider_id,''), s.source_kind) AS agent,
 				coalesce(e.model_canonical,'') AS model
-			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id` + active + `)
+			FROM usage_events e JOIN agent_sessions s ON s.id=e.session_id` + sourceFileJoin + active + `)
 			SELECT (observed_epoch_ms/1000/300)*300, agent, model,
-			agy_session, '', '', CASE WHEN agy_session!='' THEN observed_epoch_ms ELSE 0 END,
+			agy_session, agy_file, '', CASE WHEN agy_session!='' OR agy_file!='' THEN observed_epoch_ms ELSE 0 END,
 			sum(e.tokens_input), sum(e.tokens_output), sum(e.tokens_cache_read),
 			sum(e.tokens_cache_write_5m+e.tokens_cache_write_1h), sum(coalesce(e.cost_usd_micros,0)),
 			sum(CASE WHEN ` + unpriced + ` THEN 1 ELSE 0 END), count(*), ''
 			FROM entries e WHERE agent NOT IN ('openclaw','hermes')
-			GROUP BY 1,2,3,4,7`)
+			GROUP BY 1,2,3,4,5,7`)
 		if err != nil {
 			return nil, fmt.Errorf("desktop usage ledger: %w", err)
 		}
@@ -884,10 +898,12 @@ func scanFine(rows *sql.Rows, source string, agy *antigravityFineProjection, add
 			&row.Input, &row.Output, &row.CacheRead, &row.CacheWrite, &row.CostMicros, &row.UnknownCost, &row.Events, &date); err != nil {
 			return err
 		}
-		if sessionOrFile != "" && windowusage.ProviderForAgent(row.Agent) == "antigravity" {
+		if windowusage.ProviderForAgent(row.Agent) == "antigravity" {
 			if source == "desktop" {
-				row.AccountHash = agy.desktopHash(sessionOrFile, observedMillis)
-			} else {
+				if sessionOrFile != "" || id != "" {
+					row.AccountHash = agy.desktopHash(sessionOrFile, id, observedMillis)
+				}
+			} else if sessionOrFile != "" {
 				row.AccountHash = agy.cliHash(sessionOrFile, id, revision, row.Start)
 			}
 		}

@@ -34,6 +34,33 @@ func readAGYAccount(home string) agyAccountCheck {
 	return account
 }
 
+// AntigravityLocalState summarizes the local CLI's last verified login and any
+// active authentication interruption without running external commands.
+type AntigravityLocalState struct {
+	CheckedAt       time.Time
+	InterruptedAt   time.Time
+	LoginHash       string
+	QuotaObservedAt time.Time
+	QuotaLoginHash  string
+	Authenticating  bool
+}
+
+func ReadAntigravityLocalState(home string) AntigravityLocalState {
+	account := readAGYAccount(home)
+	state := AntigravityLocalState{
+		CheckedAt:     account.CheckedAt,
+		InterruptedAt: account.Interrupted,
+		LoginHash:     account.LoginHash,
+	}
+	var obs agyObservation
+	if err := agyReadJSON(agyReadingPath(home), &obs, agyStoredLimit); err == nil && !obs.ObservedAt.IsZero() {
+		state.QuotaObservedAt = obs.ObservedAt
+		state.QuotaLoginHash = obs.LoginHash
+		state.Authenticating = obs.Authenticating
+	}
+	return state
+}
+
 func (a agyAccountCheck) planFor(obs *agyObservation) string {
 	if obs == nil || len(obs.Buckets) == 0 || obs.LoginHash != a.LoginHash {
 		return ""
