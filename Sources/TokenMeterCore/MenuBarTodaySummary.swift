@@ -218,20 +218,36 @@ public enum MenuBarTodaySummaryRepository {
     }
 
     private static func antigravitySessions(in database: SQLiteDatabase, day: DateInterval) -> Int? {
+        let startMs = Int64(day.start.timeIntervalSince1970 * 1000)
+        let endMs = Int64(day.end.timeIntervalSince1970 * 1000)
         guard let rows = try? database.query(
             """
-            SELECT s.source_session_key AS sessionKey, r.root_path AS scanRootPath
+            SELECT s.source_session_key AS sessionKey,
+                   r.root_path AS scanRootPath,
+                   (SELECT sf.canonical_path
+                      FROM usage_events e
+                      JOIN source_files sf ON sf.id = e.source_file_id
+                     WHERE e.session_id = s.id AND e.observed_epoch_ms >= ? AND e.observed_epoch_ms < ?
+                     LIMIT 1) AS sourceFilePath
               FROM agent_sessions s
               LEFT JOIN scan_roots r ON r.id = s.scan_root_id
              WHERE s.provider_id = ? AND s.status != 'deleted'
                AND EXISTS (SELECT 1 FROM usage_events e
                             WHERE e.session_id = s.id AND e.observed_epoch_ms >= ? AND e.observed_epoch_ms < ?)
             """,
-            [.text(SourceKind.antigravitySQLite.defaultProviderId), .int(Int64(day.start.timeIntervalSince1970 * 1000)),
-             .int(Int64(day.end.timeIntervalSince1970 * 1000))]
+            [.int(startMs), .int(endMs), .text(SourceKind.antigravitySQLite.defaultProviderId),
+             .int(startMs), .int(endMs)]
         ), !rows.isEmpty else { return nil }
-        return AntigravityCLIUsage.topLevelSessionCount(rows.map {
-            (sessionKey: $0.string("sessionKey") ?? "", scanRootPath: $0.string("scanRootPath") ?? "")
+        return AntigravityCLIUsage.topLevelSessionCount(rows.map { row in
+            let scanRootPath = row.string("scanRootPath") ?? ""
+            let conversationsPath: String
+            if let filePath = row.string("sourceFilePath"), (filePath as NSString).isAbsolutePath {
+                let parent = URL(fileURLWithPath: filePath).deletingLastPathComponent()
+                conversationsPath = parent.lastPathComponent == "conversations" ? parent.path : scanRootPath
+            } else {
+                conversationsPath = scanRootPath
+            }
+            return (sessionKey: row.string("sessionKey") ?? "", scanRootPath: conversationsPath)
         })
     }
 }

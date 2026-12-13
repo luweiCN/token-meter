@@ -998,44 +998,110 @@ public final class LocalAgentScanner {
 
     private func googleCLIFiles(_ root: ScanRoot) throws -> [URL] {
         if root.kind == .geminiChat { return try GeminiCLIUsage.files(under: root.rootURL) }
-        guard FileManager.default.fileExists(atPath: root.rootURL.path) else { return [] }
         let fm = FileManager.default
-        func uuidDatabases(in directory: URL) throws -> [URL] {
-            guard fm.fileExists(atPath: directory.path) else { return [] }
-            return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "db" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
+        var rootIsDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: root.rootURL.path, isDirectory: &rootIsDirectory),
+              rootIsDirectory.boolValue,
+              let canonicalRoot = Self.canonicalPath(for: root.rootURL) else { return [] }
+        let canonicalPrefix = canonicalRoot == "/" ? "/" : canonicalRoot + "/"
+
+        func isContained(_ url: URL) -> Bool {
+            guard let resolved = Self.canonicalPath(for: url) else { return false }
+            return resolved == canonicalRoot || resolved.hasPrefix(canonicalPrefix)
         }
-        var found = try uuidDatabases(in: root.rootURL)
-        if root.rootURL.lastPathComponent != "conversations" {
-            // T3 Code 隔离目录：<root>/<profile>/<app-data-dir>/conversations/<uuid>.db（或 <root>/<profile>/conversations/<uuid>.db）。
-            // 只做有限两层目录探测，不遍历 brain/ 或 log/。
+
+        func isDirectDirectory(_ url: URL) -> Bool {
+            Self.lstatMode(url) == S_IFDIR && isContained(url)
+        }
+
+        func isDirectRegularFile(_ url: URL) -> Bool {
+            Self.lstatMode(url) == S_IFREG && isContained(url)
+        }
+
+        func uuidDatabases(in directory: URL) throws -> [URL] {
+            guard isContained(directory) else { return [] }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else { return [] }
+            return try fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ).filter { file in
+                file.pathExtension == "db"
+                    && UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil
+                    && isDirectRegularFile(file)
+            }
+        }
+
+        var found: [URL] = []
+        switch root.rootURL.lastPathComponent {
+        case "conversations":
+            // 官方 CLI 与桌面端：固定一层 `<root>/<uuid>.db`。
+            found.append(contentsOf: try uuidDatabases(in: root.rootURL))
+        case "agy-sessions":
+            // Orca 独立会话根：严格探测 `<root>/<instance>/conversations/<uuid>.db`，
+            // 不进入 brain/、cache/、builtin/、logs/，不跟随符号链接。
+            let instances = try fm.contentsOfDirectory(
+                at: root.rootURL,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+            for instance in instances {
+                guard isDirectDirectory(instance) else { continue }
+                let conv = instance.appendingPathComponent("conversations", isDirectory: true)
+                guard isDirectDirectory(conv) else { continue }
+                found.append(contentsOf: try uuidDatabases(in: conv))
+            }
+        default:
+            // T3 Code 隔离目录：`<root>/<profile>/<app-data-dir>/conversations/<uuid>.db`（或 `<root>/<profile>/conversations/<uuid>.db`），
+            // 同时兼容直接指向 `<uuid>.db` 目录的自定义根。只做有限两层目录探测，不跟随符号链接。
+            found.append(contentsOf: try uuidDatabases(in: root.rootURL))
             let profiles = try fm.contentsOfDirectory(
                 at: root.rootURL,
-                includingPropertiesForKeys: [.isDirectoryKey],
+                includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             )
             for profile in profiles {
-                guard (try? profile.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                guard isDirectDirectory(profile) else { continue }
                 let children = (try? fm.contentsOfDirectory(
                     at: profile,
-                    includingPropertiesForKeys: [.isDirectoryKey],
+                    includingPropertiesForKeys: nil,
                     options: [.skipsHiddenFiles]
                 )) ?? []
                 for child in children {
-                    guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    guard isDirectDirectory(child) else { continue }
                     if child.lastPathComponent == "conversations" {
                         found.append(contentsOf: try uuidDatabases(in: child))
                     } else {
                         let conv = child.appendingPathComponent("conversations", isDirectory: true)
-                        var isDir: ObjCBool = false
-                        if fm.fileExists(atPath: conv.path, isDirectory: &isDir), isDir.boolValue {
+                        if isDirectDirectory(conv) {
                             found.append(contentsOf: try uuidDatabases(in: conv))
                         }
                     }
                 }
             }
         }
-        return found.sorted { $0.path < $1.path }
+
+        var seenCanonical: Set<String> = []
+        var unique: [URL] = []
+        for file in found.sorted(by: { $0.path < $1.path }) {
+            guard let resolved = Self.canonicalPath(for: file),
+                  seenCanonical.insert(resolved).inserted else { continue }
+            unique.append(file)
+        }
+        return unique
+    }
+
+    private static func lstatMode(_ url: URL) -> mode_t? {
+        var st = Darwin.stat()
+        guard Darwin.lstat(url.path, &st) == 0 else { return nil }
+        return st.st_mode & S_IFMT
+    }
+
+    private static func canonicalPath(for url: URL) -> String? {
+        guard let resolved = Darwin.realpath(url.path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     private func scanGoogleCLIRoot(_ root: ScanRoot, runId: Int64, progress: ScanProgress, reporter: FullRescanProgress?) throws {

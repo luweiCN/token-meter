@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct DefaultScanRoot: Equatable {
@@ -167,7 +168,77 @@ public enum TokenMeterPaths {
                 rootURL: geminiDirectory.appendingPathComponent("tmp", isDirectory: true),
                 displayName: "Gemini CLI"
             )
+        ] + orcaAntigravityScanRoots(homeDirectory: homeDirectory)
+    }
+
+    /// Orca 独立 Antigravity 会话根（本地 `~/Library/Application Support/orca/agy-sessions` 与远程 `~/.orca/agy-sessions`）。
+    /// 常规 macOS 大小写不敏感卷上 `orca` 与 `Orca` 指向同一目录，只播种小写根避免重复；
+    /// 大小写敏感卷上两者为独立目录，除非指向同一物理目录（如符号链接），否则同时播种以免漏采。
+    private static func orcaAntigravityScanRoots(homeDirectory: URL) -> [DefaultScanRoot] {
+        let appSupport = homeDirectory
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+            .standardizedFileURL
+        let orcaDir = appSupport.appendingPathComponent("orca", isDirectory: true)
+        let orcaCapDir = appSupport.appendingPathComponent("Orca", isDirectory: true)
+        let orcaLocal = orcaDir.appendingPathComponent("agy-sessions", isDirectory: true).standardizedFileURL
+        let orcaCapitalized = orcaCapDir.appendingPathComponent("agy-sessions", isDirectory: true).standardizedFileURL
+        let orcaRemote = homeDirectory
+            .appendingPathComponent(".orca/agy-sessions", isDirectory: true)
+            .standardizedFileURL
+
+        var roots: [DefaultScanRoot] = [
+            DefaultScanRoot(
+                kind: .antigravitySQLite,
+                rootURL: orcaLocal,
+                displayName: "Antigravity (Orca)"
+            )
         ]
+
+        if isCaseSensitiveVolume(for: appSupport),
+           !samePhysicalDirectory(orcaDir, orcaCapDir),
+           !samePhysicalDirectory(orcaLocal, orcaCapitalized) {
+            roots.append(
+                DefaultScanRoot(
+                    kind: .antigravitySQLite,
+                    rootURL: orcaCapitalized,
+                    displayName: "Antigravity (Orca App)"
+                )
+            )
+        }
+
+        if !roots.contains(where: { samePhysicalDirectory($0.rootURL, orcaRemote) }) {
+            roots.append(
+                DefaultScanRoot(
+                    kind: .antigravitySQLite,
+                    rootURL: orcaRemote,
+                    displayName: "Antigravity (Orca Remote)"
+                )
+            )
+        }
+
+        return roots
+    }
+
+    private static func isCaseSensitiveVolume(for url: URL) -> Bool {
+        var probe = url.standardizedFileURL
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            probe = parent
+        }
+        return (try? probe.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == true
+    }
+
+    private static func samePhysicalDirectory(_ lhs: URL, _ rhs: URL) -> Bool {
+        if lhs.standardizedFileURL.path == rhs.standardizedFileURL.path { return true }
+        var left = Darwin.stat()
+        var right = Darwin.stat()
+        guard Darwin.fstatat(AT_FDCWD, lhs.path, &left, 0) == 0,
+              Darwin.fstatat(AT_FDCWD, rhs.path, &right, 0) == 0 else {
+            return false
+        }
+        return left.st_dev == right.st_dev && left.st_ino == right.st_ino
     }
 
     /// Qwen 官方允许绝对路径、相对当前工作目录的路径与 `~`。统一在播种根时
