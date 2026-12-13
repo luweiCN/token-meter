@@ -477,10 +477,82 @@ extension UsageReport {
     }
 
     @discardableResult
-    mutating func preserveNewerQuotaReadings(from previous: Self) -> Bool {
-        let priorRows = previous.quotaDetails ?? previous.quotas
+    mutating func preserveNewerQuotaReadings(from previous: Self, sameDay: Bool = true, at now: Date = .now) -> Bool {
+        let rawBeforeMerge = quotas
+        let rawMerge = Self.mergeQuotaRows(
+            quotas,
+            with: previous.quotas,
+            sameDay: sameDay,
+            allowOmittedDetails: quotaDetails == nil && previous.quotaDetails == nil,
+            allowExtraWindows: quotaDetails == nil,
+            at: now
+        )
+        quotas = rawMerge.rows
+        var changed = rawMerge.changed
+
+        if let currentDetails = quotaDetails {
+            let detailMerge = Self.mergeQuotaRows(
+                currentDetails,
+                with: previous.quotaDetails ?? previous.quotas,
+                sameDay: sameDay,
+                allowOmittedDetails: false,
+                allowExtraWindows: quotaDetailsFromCache,
+                at: now
+            )
+            quotaDetails = detailMerge.rows
+            if detailMerge.changed { changed = true }
+            if planningProviders == nil, quotaDetailsFromCache {
+                planningProviders = previous.planningProviders
+            }
+            return changed
+        }
+
+        guard !rawBeforeMerge.isEmpty, let priorDetails = previous.quotaDetails, !priorDetails.isEmpty else {
+            return changed
+        }
+
+        var combinedDetails: [Quota] = []
+        var carriedAnyDetails = false
+        var seenProviders = Set<String>()
+        for provider in rawBeforeMerge.map(\.provider) where seenProviders.insert(provider).inserted {
+            let incomingRows = rawBeforeMerge.filter { $0.provider == provider }
+            let mergedRawRows = quotas.filter { $0.provider == provider }
+            let priorRawRows = previous.quotas.filter { $0.provider == provider }
+            let providerPriorDetails = priorDetails.filter { $0.provider == provider }
+            if let carried = Self.carryCachedQuotaDetails(
+                provider: provider,
+                incomingRows: incomingRows,
+                priorRawRows: priorRawRows,
+                priorDetailRows: providerPriorDetails,
+                sameDay: sameDay
+            ) {
+                combinedDetails += carried
+                carriedAnyDetails = true
+            } else {
+                combinedDetails += mergedRawRows
+            }
+        }
+        if carriedAnyDetails {
+            quotaDetails = combinedDetails
+            quotaDetailsFromCache = true
+            if planningProviders == nil {
+                planningProviders = previous.planningProviders
+            }
+            changed = true
+        }
+        return changed
+    }
+
+    private static func mergeQuotaRows(
+        _ currentRows: [Quota],
+        with priorRows: [Quota],
+        sameDay: Bool,
+        allowOmittedDetails: Bool,
+        allowExtraWindows: Bool,
+        at now: Date
+    ) -> (rows: [Quota], changed: Bool) {
         var changed = false
-        let rows = (quotaDetails ?? quotas).map { current -> Quota in
+        let rows = currentRows.map { current -> Quota in
             // A legacy device alias can name successive logins. Only the exact owner can carry a projection.
             guard let prior = priorRows.first(where: { current.id == $0.id }) else { return current }
             var row = current
@@ -491,10 +563,17 @@ extension UsageReport {
                 row.balance = prior.balance
                 row.balanceUnit = prior.balanceUnit
                 row.balanceEstimate = prior.balanceEstimate
-            } else if quotaDetails == nil, let currentObserved = current.observation,
-                      currentObserved == prior.observation,
-                      current.balance == prior.balance, current.balanceUnit == prior.balanceUnit {
-                row.balanceEstimate = prior.balanceEstimate
+                if row.suppliedLabel == nil { row.suppliedLabel = prior.suppliedLabel }
+                if sameDay, row.todayUsage == nil, let priorToday = prior.todayUsage { row.todayUsage = priorToday }
+            } else if allowOmittedDetails, let currentObserved = current.observation,
+                      currentObserved == prior.observation {
+                if current.balance == prior.balance, current.balanceUnit == prior.balanceUnit,
+                   current.balanceEstimate == nil, let savedBalanceEstimate = prior.balanceEstimate {
+                    changed = true
+                    row.balanceEstimate = savedBalanceEstimate
+                }
+                if row.suppliedLabel == nil { row.suppliedLabel = prior.suppliedLabel }
+                if sameDay, row.todayUsage == nil { row.todayUsage = prior.todayUsage }
             }
 
             var windows = current.windows?.map { received -> Quota.Window in
@@ -507,7 +586,8 @@ extension UsageReport {
                 let savedObserved = prior.observed(saved)
                 let receivedAt = receivedObserved ?? .distantPast
                 let savedAt = savedObserved ?? .distantPast
-                if receivedAt < savedAt {
+                if receivedAt < savedAt, !isOlderResetCycle(saved, than: received),
+                   !(saved.hasReset(at: now) && !received.hasReset(at: now)) {
                     changed = true
                     var newer = saved
                     newer.observedAt = saved.observedAt ?? prior.observedAt
@@ -521,22 +601,29 @@ extension UsageReport {
                    oldReset > (window.previousResetAt.flatMap(UsageDay.timestamp) ?? .distantPast) {
                     window.previousResetAt = saved.resetAt
                 }
-                if let receivedObserved, let savedObserved, receivedObserved == savedObserved,
-                   quotaDetails == nil, received.resetAt == saved.resetAt,
-                   received.remainingPercent == saved.remainingPercent {
-                    if received.estimate == nil, received.estimateStatus == nil, received.estimateContext == nil {
-                        if saved.basis != nil { changed = true }
-                        window.estimate = saved.estimate
-                        window.estimateContext = saved.estimateContext
-                        window.estimateStatus = saved.estimateStatus
-                        window.recordedUsage = saved.recordedUsage
-                        window.basis = saved.basis
+                if allowOmittedDetails, let receivedObserved, let savedObserved, receivedObserved == savedObserved,
+                   windowsAgree(received, saved),
+                   received.estimate == nil, received.estimateStatus == nil, received.estimateContext == nil {
+                    if saved.basis != nil || saved.estimate != nil || saved.estimateContext != nil || saved.recordedUsage != nil {
+                        changed = true
                     }
+                    window.estimate = saved.estimate
+                    window.estimateContext = saved.estimateContext
+                    window.estimateStatus = saved.estimateStatus
+                    window.recordedUsage = saved.recordedUsage
+                    window.basis = saved.basis
                 }
                 return window
             } ?? []
-            if older, let previousWindows = prior.windows {
-                let extra = previousWindows.filter { saved in !windows.contains { $0.id == saved.id } }.map { saved -> Quota.Window in
+            if allowExtraWindows, let previousWindows = prior.windows {
+                let extra = previousWindows.filter { saved in
+                    guard !windows.contains(where: { $0.id == saved.id }) else { return false }
+                    if older { return true }
+                    if let savedObs = prior.observed(saved), let currentObs = current.observation {
+                        return savedObs > currentObs
+                    }
+                    return false
+                }.map { saved -> Quota.Window in
                     var copy = saved
                     copy.observedAt = saved.observedAt ?? prior.observedAt
                     return copy
@@ -549,8 +636,184 @@ extension UsageReport {
             row.windows = windows
             return row
         }
-        if quotaDetails != nil { quotaDetails = rows } else { quotas = rows }
-        return changed
+        return (rows, changed)
+    }
+
+    @discardableResult
+    mutating func mergeStrictlyNewerQuotaObservations(
+        from incoming: Self,
+        sameDay: Bool = true,
+        at now: Date = .now
+    ) -> Bool {
+        if let baseDetails = quotaDetails {
+            guard let incomingDetails = incoming.quotaDetails else { return false }
+            let detailMerge = mergeNewerObservations(
+                into: baseDetails,
+                from: incomingDetails,
+                incomingReport: incoming,
+                requireConfirmedMatch: true,
+                sameDay: sameDay,
+                at: now
+            )
+            guard detailMerge.changed else { return false }
+            quotaDetails = detailMerge.rows
+            let rawMerge = mergeNewerObservations(
+                into: quotas,
+                from: incoming.quotas,
+                incomingReport: incoming,
+                requireConfirmedMatch: false,
+                sameDay: sameDay,
+                at: now
+            )
+            if rawMerge.changed { quotas = rawMerge.rows }
+            return true
+        }
+        let rawMerge = mergeNewerObservations(
+            into: quotas,
+            from: incoming.quotas,
+            incomingReport: incoming,
+            requireConfirmedMatch: false,
+            sameDay: sameDay,
+            at: now
+        )
+        guard rawMerge.changed else { return false }
+        quotas = rawMerge.rows
+        return true
+    }
+
+    private func mergeNewerObservations(
+        into baseRows: [Quota],
+        from candidateRows: [Quota],
+        incomingReport: Self,
+        requireConfirmedMatch: Bool,
+        sameDay: Bool,
+        at now: Date
+    ) -> (rows: [Quota], changed: Bool) {
+        var changed = false
+        let rows = baseRows.map { current -> Quota in
+            guard let candidate = candidateRows.first(where: { current.id == $0.id }) else { return current }
+            if requireConfirmedMatch, isConfirmedQuotaAccount(current),
+               !incomingReport.isConfirmedQuotaAccount(candidate) {
+                return current
+            }
+            var row = current
+            if let candObs = candidate.observation, candObs > (current.observation ?? .distantPast) {
+                changed = true
+                row.observedAt = candidate.observedAt
+                row.balance = candidate.balance
+                row.balanceUnit = candidate.balanceUnit
+                row.balanceEstimate = candidate.balanceEstimate
+                if let label = candidate.suppliedLabel { row.suppliedLabel = label }
+                if sameDay, row.todayUsage == nil, let today = candidate.todayUsage { row.todayUsage = today }
+            }
+            if let currentWindows = current.windows {
+                row.windows = currentWindows.map { curWindow -> Quota.Window in
+                    guard let candWindow = candidate.windows?.first(where: { $0.id == curWindow.id }),
+                          let candObs = candidate.observed(candWindow),
+                          candObs > (current.observed(curWindow) ?? .distantPast),
+                          !Self.isOlderResetCycle(candWindow, than: curWindow),
+                          !(candWindow.hasReset(at: now) && !curWindow.hasReset(at: now)) else {
+                        return curWindow
+                    }
+                    changed = true
+                    var newer = candWindow
+                    newer.observedAt = candWindow.observedAt ?? candidate.observedAt
+                    newer.previousResetAt = candWindow.previousResetAt ?? curWindow.previousResetAt
+                    if let oldReset = curWindow.resetDate, let newReset = candWindow.resetDate,
+                       newReset > oldReset, candObs >= oldReset,
+                       oldReset > (newer.previousResetAt.flatMap(UsageDay.timestamp) ?? .distantPast) {
+                        newer.previousResetAt = curWindow.resetAt
+                    }
+                    return newer
+                }
+            }
+            return row
+        }
+        return (rows, changed)
+    }
+
+    private static func isOlderResetCycle(_ candidate: Quota.Window, than current: Quota.Window) -> Bool {
+        guard let currentReset = current.resetDate else { return false }
+        guard let candidateReset = candidate.resetDate else { return true }
+        return candidateReset.timeIntervalSince(currentReset) < -QuotaWindowReading.codexResetTolerance
+    }
+
+    private static func carryCachedQuotaDetails(
+        provider: String,
+        incomingRows: [Quota],
+        priorRawRows: [Quota],
+        priorDetailRows: [Quota],
+        sameDay: Bool
+    ) -> [Quota]? {
+        guard !incomingRows.isEmpty, !priorDetailRows.isEmpty, !priorRawRows.isEmpty else { return nil }
+        for incoming in incomingRows {
+            guard let priorRaw = priorRawRows.first(where: { $0.id == incoming.id }),
+                  quotaRowIsNotNewerAndNonConflicting(incoming, comparedTo: priorRaw) else {
+                return nil
+            }
+            let matchingDetails = priorDetailRows.filter { detail in
+                detail.account == incoming.account || detail.legacyAccounts?.contains(incoming.account) == true
+            }
+            guard matchingDetails.count <= 1 else { return nil }
+            if let detail = matchingDetails.first,
+               !quotaRowIsNotNewerAndNonConflicting(incoming, comparedTo: detail) {
+                return nil
+            }
+        }
+        let incomingIDs = Set(incomingRows.map(\.id))
+        let priorRawIDs = Set(priorRawRows.map(\.id))
+        let kept: [Quota]
+        if incomingIDs == priorRawIDs {
+            kept = priorDetailRows
+        } else if provider == "antigravity" {
+            // Antigravity omits legacyAccounts because a device alias cannot identify a login.
+            return nil
+        } else {
+            let incomingAccounts = Set(incomingRows.map(\.account))
+            kept = priorDetailRows.filter { detail in
+                incomingAccounts.contains(detail.account) ||
+                    detail.legacyAccounts?.contains(where: { incomingAccounts.contains($0) }) == true
+            }
+            guard !kept.isEmpty else { return nil }
+        }
+        return kept.map { detail in
+            var copy = detail
+            if !sameDay { copy.todayUsage = nil }
+            return copy
+        }
+    }
+
+    private static func quotaRowIsNotNewerAndNonConflicting(_ incoming: Quota, comparedTo prior: Quota) -> Bool {
+        let incomingObs = incoming.observation
+        let priorObs = prior.observation
+        if (incomingObs ?? .distantPast) > (priorObs ?? .distantPast) { return false }
+        if incomingObs == priorObs,
+           incoming.balance != prior.balance || incoming.balanceUnit != prior.balanceUnit {
+            return false
+        }
+        for window in incoming.windows ?? [] {
+            guard let saved = prior.windows?.first(where: { $0.id == window.id }) else { return false }
+            let incomingWinObs = incoming.observed(window)
+            let savedWinObs = prior.observed(saved)
+            let incomingAt = incomingWinObs ?? .distantPast
+            let savedAt = savedWinObs ?? .distantPast
+            if incomingAt > savedAt { return false }
+            if incomingWinObs == savedWinObs {
+                guard windowsAgree(window, saved) else { return false }
+            } else if let incomingReset = window.resetDate, let savedReset = saved.resetDate, incomingReset > savedReset {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func windowsAgree(_ lhs: Quota.Window, _ rhs: Quota.Window) -> Bool {
+        lhs.resetAt == rhs.resetAt &&
+            lhs.remainingPercent == rhs.remainingPercent &&
+            lhs.remainingAmount == rhs.remainingAmount &&
+            lhs.usedAmount == rhs.usedAmount &&
+            lhs.totalAmount == rhs.totalAmount &&
+            lhs.unit == rhs.unit
     }
 
     mutating func reconcileCodexWeekReplicas(preservingFrom newestPrior: Self? = nil) {
@@ -578,6 +841,15 @@ extension UsageReport {
         guard let raw = (quotaDetails ?? quotas).first(where: { $0.matches(id) }),
               !filtered.suppressedCodexReplicas.contains(raw.id) else { return nil }
         return raw
+    }
+
+    func isConfirmedQuotaAccount(_ quota: Quota) -> Bool {
+        guard !quota.account.isEmpty,
+              let details = quotaDetails,
+              details.contains(where: { $0.id == quota.id }) else { return false }
+        if devices.contains(where: { $0.id == quota.account }) { return false }
+        if quotas.contains(where: { $0.provider == quota.provider && $0.account == quota.account }) { return false }
+        return true
     }
 
     private func applyDisplayQuotaFilter() -> (accounts: [Quota], suppressedCodexReplicas: Set<String>) {
@@ -722,8 +994,8 @@ extension UsageReport {
             return (link, fp)
         }
 
-        // Without quotaDetails: never create links or hide across resets; only hold valid prior evidence unless contradicted.
-        guard quotaDetails != nil else {
+        // Without live quotaDetails: never create links or hide across resets; only hold valid prior evidence unless contradicted.
+        guard hasLiveQuotaDetails else {
             var priorConflictedNow = false
             let retained: CodexWeekReplica? = priorForWindow.flatMap { prior in
                 let peers = allCodexReadings.filter {
@@ -823,7 +1095,7 @@ extension UsageReport {
     private func codexPrimaryWeeks(in rows: [Quota], devicesByID: [String: String]) -> [CodexPrimaryWeek] {
         rows.flatMap { quota -> [CodexPrimaryWeek] in
             guard quota.provider == "codex" else { return [] }
-            let verified = quotaDetails != nil && Self.isLowercaseSHA256Hex(quota.account) &&
+            let verified = hasLiveQuotaDetails && Self.isLowercaseSHA256Hex(quota.account) &&
                 devicesByID[quota.account] == nil &&
                 !quotas.contains { $0.provider == "codex" && $0.account == quota.account }
             return (quota.windows ?? []).compactMap { window in
@@ -855,7 +1127,7 @@ extension UsageReport {
         guard let fp = Self.fingerprintReading(link) else { return nil }
         let peers = allCodexReadings.filter { $0.matchesReset(fp.reset, tolerance: QuotaWindowReading.codexResetTolerance) }
         guard !Self.hasResetConflict(readings: [fp] + peers) else { return nil }
-        guard quotaDetails != nil else { return link }
+        guard hasLiveQuotaDetails else { return link }
         let matching = codexWeeks.filter {
             $0.isVerified && $0.quota.account == link.codexAccount && $0.window.id == link.codexWindowID
         }

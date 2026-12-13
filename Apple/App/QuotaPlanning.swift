@@ -7,7 +7,7 @@ struct QuotaPlanRequest: Encodable, Sendable {
     let balance: Bool
     let plan: LocalQuotaPlan.Definition?
 
-    fileprivate init(_ target: QuotaPlanTarget, plan: LocalQuotaPlan.Definition? = nil) {
+    init(_ target: QuotaPlanTarget, plan: LocalQuotaPlan.Definition? = nil) {
         provider = target.provider
         account = target.account
         window = target.window
@@ -106,13 +106,23 @@ struct LocalQuotaPlan: Codable, Hashable, Identifiable, Sendable {
         (try? JSONDecoder().decode([Self].self, from: data)) ?? []
     }
 
-    func configuration(for quota: UsageReport.Quota, window: UsageReport.Quota.Window) -> Configuration? {
+    func configuration(
+        for quota: UsageReport.Quota,
+        window: UsageReport.Quota.Window,
+        among accounts: [UsageReport.Quota]? = nil
+    ) -> Configuration? {
         let target = QuotaPlanTarget(provider: quota.provider, account: quota.account, window: window.id,
                                      title: quota.displayName(for: window))
         let config = configurations.first { config in
             let saved = config.target
-            return saved.provider == target.provider && saved.window != nil && saved.pool == target.pool &&
-                (saved.account == target.account || quota.legacyAccounts?.contains(saved.account) == true)
+            guard saved.provider == target.provider, saved.window != nil, saved.pool == target.pool else { return false }
+            if saved.account == target.account { return true }
+            guard quota.legacyAccounts?.contains(saved.account) == true else { return false }
+            guard let accounts else { return true }
+            let peers = accounts.filter { $0.provider == target.provider }
+            guard !peers.contains(where: { $0.account == saved.account }) else { return false }
+            let matches = peers.filter { $0.legacyAccounts?.contains(saved.account) == true }
+            return matches.count == 1 && matches[0].account == target.account
         }
         return config.map { Configuration(target: target, entries: $0.entries) }
     }
@@ -152,15 +162,14 @@ private struct QuotaPlanChoice: Identifiable {
     func account(for plan: LocalQuotaPlan) -> QuotaPlanAccount? {
         guard let saved = plan.configurations.first?.target else { return accounts.first }
         if let exact = accounts.first(where: { $0.id == saved.account }) { return exact }
+        guard !saved.isProviderOnly else { return nil }
         let aliases = accounts.filter { $0.aliases.contains(saved.account) }
-        if !aliases.isEmpty { return aliases.count == 1 ? aliases.first : nil }
-        return accounts.count == 1 && accounts[0].id != "" ? accounts[0] : nil
+        return aliases.count == 1 ? aliases.first : nil
     }
 
-    static func available(in snapshot: UsageSnapshot?) -> [Self] {
+    static func available(in snapshot: UsageSnapshot?, at now: Date = .now) -> [Self] {
         guard let report = snapshot?.report else { return [] }
         let accounts = report.quotaAccounts
-        let now = Date()
         var byProvider: [String: [QuotaPlanAccount]] = [:]
         for quota in accounts {
             let windows = (quota.windows ?? []).sorted { windowRank($0, in: quota, at: now) < windowRank($1, in: quota, at: now) }
@@ -186,10 +195,10 @@ private struct QuotaPlanChoice: Identifiable {
             .map { Self(id: $0, accounts: byProvider[$0] ?? []) }
     }
 
-    static func forPlan(_ plan: LocalQuotaPlan, choices: [Self], online: Bool) -> Self {
+    static func forPlan(_ plan: LocalQuotaPlan, choices: [Self], sameSource: Bool) -> Self {
         let provider = plan.provider ?? ""
         guard let saved = plan.configurations.first?.target else { return Self(id: provider, accounts: []) }
-        if online && !saved.isProviderOnly {
+        if sameSource && !saved.isProviderOnly {
             return choices.first(where: { $0.id == provider }) ?? Self(id: provider, accounts: [])
         }
         let account = QuotaPlanAccount(id: saved.account, title: saved.title, aliases: [], targets: plan.configurations.map(\.target))
@@ -238,8 +247,19 @@ struct QuotaPlanningPage: View {
         let plan: LocalQuotaPlan
         let configurations: [LocalQuotaPlan.Configuration]
         let observed: Date?
+        let sameSource: Bool
         let online: Bool
         let retry: Int
+        let fingerprints: [TargetFingerprint]
+
+        struct TargetFingerprint: Equatable {
+            let targetID: [String]
+            let resetAt: String?
+            let readingObservedAt: Date?
+            let budgetMicros: Int64?
+            let balance: String?
+            let balanceUnit: String?
+        }
     }
 
     let model: MobileModel
@@ -254,8 +274,6 @@ struct QuotaPlanningPage: View {
     @State private var removing: LocalQuotaPlan?
     @State private var actionSheet: PlanActions?
     @State private var pendingAction: (QuotaPlanActionsSheet.Action, PlanActions)?
-    @State private var results: [[String]: QuotaPlanPreviewResult] = [:]
-    @State private var loaded: Preview?
     @State private var retry = 0
 
     var body: some View {
@@ -267,9 +285,10 @@ struct QuotaPlanningPage: View {
         let plan = providerPlans.first { $0.id == (selection ?? initialPlanID) } ??
             providerPlans.first { $0.isDefault && $0.source == model.snapshot?.sourceID } ?? providerPlans.first
         let choices = QuotaPlanChoice.available(in: model.snapshot)
-        let online = plan?.source == model.snapshot?.sourceID && model.snapshot?.offlineSince == nil
-        let choice = plan.map { QuotaPlanChoice.forPlan($0, choices: choices, online: online) }
-        let request = plan.flatMap { plan in choice.map { preview(plan, choice: $0, online: online) } }
+        let sameSource = plan?.source == model.snapshot?.sourceID
+        let online = sameSource && model.snapshot?.offlineSince == nil
+        let choice = plan.map { QuotaPlanChoice.forPlan($0, choices: choices, sameSource: sameSource) }
+        let request = plan.flatMap { plan in choice.map { preview(plan, choice: $0, sameSource: sameSource, online: online) } }
         MeterScroll(layout: layout) {
             SourceNotice(model: model)
             if model.awaitsFirstReading {
@@ -279,60 +298,25 @@ struct QuotaPlanningPage: View {
                 if let plan, let provider, let choice, let request {
                     planControls(plan, provider: provider, providers: providers, providerPlans: providerPlans, choice: choice)
                     let account = choice.account(for: plan)
-                    if !online {
+                    if !sameSource {
                         MeterNotice(tr("暂未取得估算"), tr("连接此方案原来的来源后可查看估算。"))
                     } else if account == nil {
                         if choice.accounts.isEmpty {
                             MeterNotice(tr("暂无参考额度"), tr("来源还没有此供应商的额度读数。"))
                         } else {
-                            MeterNotice(title: tr("请选择参考账号"), message: tr("此供应商有多个账号。选一个账号继续估算。")) {
+                            let message = choice.accounts.count > 1
+                                ? tr("此供应商有多个账号。选一个账号继续估算。")
+                                : mobileText("原参考账号已变更。选一个账号继续估算。",
+                                             "The saved reference account changed. Choose an account to continue estimating.")
+                            MeterNotice(title: tr("请选择参考账号"), message: message) {
                                 Button(tr("选择账号")) { editor = Editor(plan: plan, choices: [choice], isNew: false) }
                                     .modifier(MeterAction(.link))
                             }
                         }
                     } else {
-                        VStack(alignment: .leading, spacing: 9) {
-                            HStack(spacing: 6) {
-                                if plan.isDefault {
-                                    MeterBadge(title: mobileText("★ 默认方案", "★ Default Plan"), tone: .accent, size: 9, radius: 5)
-                                }
-                                Text(choice.title + (choice.isAntigravity ? mobileText(" 双池预估", " Dual-Pool Estimate") : " · " + plan.name))
-                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.secondary)
-                                    .lineLimit(1).minimumScaleFactor(0.75)
-                                Spacer(minLength: 3)
-                                Button(tr("编辑")) { editor = Editor(plan: plan, choices: [choice], isNew: false) }
-                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.token)
-                                    .buttonStyle(.plain).accessibilityIdentifier("quota-plan-edit")
-                            }
-                            let estimates = request.configurations.compactMap { config -> QuotaModelPlan? in
-                                if case .estimate(let value) = results[config.target.id] { return value }
-                                return nil
-                            }
-                            if loaded == request, !estimates.isEmpty, estimates.count == request.configurations.count {
-                                planSummary(estimates)
-                            }
-                            if choice.isAntigravity {
-                                ForEach(AntigravityQuotaPool.allCases, id: \.self) { pool in
-                                    let target = request.configurations.first { $0.target.pool == pool }?.target
-                                    if plan.configurations.contains(where: { $0.target.pool == pool }) {
-                                        result(for: target, request: request)
-                                    } else {
-                                        HStack {
-                                            MeterDot(ink: pool == .gemini ? MeterColors.google : MeterColors.anthropic)
-                                            Text(pool.title).font(.system(size: 12, weight: .semibold))
-                                            Spacer()
-                                            MeterMeta(tr("尚未配置模型"))
-                                        }.padding(10).modifier(MeterInset(radius: 12, outlined: true))
-                                    }
-                                }
-                            } else {
-                                result(for: request.configurations.first?.target, request: request)
-                            }
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            planContent(plan: plan, choice: choice, request: request, now: context.date)
                         }
-                        .modifier(MeterCard(padding: 13))
-                        Text(mobileText("按近期观测的缓存命中率与读写比例折算每百万 Token 综合单价。",
-                                        "Blended rates use observed cache hits and the read/write mix."))
-                            .font(.system(size: 10)).foregroundStyle(MeterColors.muted)
                     }
                 } else {
                     MeterNotice(tr("暂无方案"), choices.isEmpty ? tr("连接额度来源后可创建方案。")
@@ -348,7 +332,7 @@ struct QuotaPlanningPage: View {
                             choices: choices, isNew: true)
         }
         .task(id: request) {
-            await read(request)
+            read(request)
         }
         .sheet(item: $actionSheet, onDismiss: performPendingAction) { context in
             QuotaPlanActionsSheet(plan: context.plan, provider: context.choice.id) { action in
@@ -396,7 +380,10 @@ struct QuotaPlanningPage: View {
         }
         .confirmationDialog(tr("删除这个方案？"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { plan in
-            Button(tr("删除方案"), role: .destructive) { save(plans.filter { $0.id != plan.id }) }
+            Button(tr("删除方案"), role: .destructive) {
+                model.removeQuotaPlanEstimates(planID: plan.id)
+                save(plans.filter { $0.id != plan.id })
+            }
         }
         .refreshable { await model.refresh() }
     }
@@ -508,30 +495,142 @@ struct QuotaPlanningPage: View {
 
     private func save(_ plans: [LocalQuotaPlan]) {
         if let updated = try? JSONEncoder().encode(plans) { data = updated }
+        model.reconcileQuotaPlanEstimates(plans: plans)
     }
 
-    private func preview(_ plan: LocalQuotaPlan, choice: QuotaPlanChoice, online: Bool) -> Preview {
+    private func preview(_ plan: LocalQuotaPlan, choice: QuotaPlanChoice, sameSource: Bool, online: Bool) -> Preview {
         let account = choice.account(for: plan)
         let configurations = plan.configurations.compactMap { config -> LocalQuotaPlan.Configuration? in
             guard let reference = account?.reference(for: config.target.pool, saved: config.target) else { return nil }
             return .init(target: reference, entries: config.entries)
         }
-        return Preview(plan: plan, configurations: configurations, observed: model.snapshot?.receivedAt, online: online, retry: retry)
+        let fingerprints = configurations.map { config -> Preview.TargetFingerprint in
+            let context = quotaContext(for: config.target)
+            let readingObservedAt = config.target.window != nil
+                ? context.window.flatMap { context.quota?.observed($0) }
+                : (!config.target.isProviderOnly ? context.quota?.observation : nil)
+            let budgetMicros = config.target.window != nil
+                ? context.window?.projection?.fullCostMicros
+                : (!config.target.isProviderOnly ? context.quota?.balanceEstimate?.costMicros : nil)
+            return Preview.TargetFingerprint(
+                targetID: config.target.id,
+                resetAt: context.window?.resetAt,
+                readingObservedAt: readingObservedAt,
+                budgetMicros: budgetMicros,
+                balance: context.quota?.balance,
+                balanceUnit: context.quota?.balanceUnit
+            )
+        }
+        return Preview(plan: plan, configurations: configurations, observed: model.snapshot?.receivedAt,
+                       sameSource: sameSource, online: online, retry: retry, fingerprints: fingerprints)
+    }
+
+    private func planContent(plan: LocalQuotaPlan, choice: QuotaPlanChoice, request: Preview, now: Date) -> some View {
+        let resolved = request.configurations.map { config in
+            (config: config, outcome: resolveResult(for: config, request: request, now: now))
+        }
+        let estimates = resolved.compactMap { item -> QuotaModelPlan? in
+            if case .estimate(let value) = item.outcome.result { return value }
+            return nil
+        }
+        let anyCached = resolved.contains { $0.outcome.cachedAt != nil }
+        return VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    if plan.isDefault {
+                        MeterBadge(title: mobileText("★ 默认方案", "★ Default Plan"), tone: .accent, size: 9, radius: 5)
+                    }
+                    if anyCached {
+                        MeterBadge(title: tr("缓存"), tone: .warning, size: 9, radius: 5)
+                    }
+                    Text(choice.title + (choice.isAntigravity ? mobileText(" 双池预估", " Dual-Pool Estimate") : " · " + plan.name))
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                    Spacer(minLength: 3)
+                    Button(tr("编辑")) { editor = Editor(plan: plan, choices: [choice], isNew: false) }
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.token)
+                        .buttonStyle(.plain).accessibilityIdentifier("quota-plan-edit")
+                }
+                if !estimates.isEmpty, estimates.count == request.configurations.count {
+                    planSummary(estimates)
+                }
+                if choice.isAntigravity {
+                    ForEach(AntigravityQuotaPool.allCases, id: \.self) { pool in
+                        let config = request.configurations.first { $0.target.pool == pool }
+                        if plan.configurations.contains(where: { $0.target.pool == pool }) {
+                            result(for: config, request: request, now: now)
+                        } else {
+                            HStack {
+                                MeterDot(ink: pool == .gemini ? MeterColors.google : MeterColors.anthropic)
+                                Text(pool.title).font(.system(size: 12, weight: .semibold))
+                                Spacer()
+                                MeterMeta(tr("尚未配置模型"))
+                            }.padding(10).modifier(MeterInset(radius: 12, outlined: true))
+                        }
+                    }
+                } else {
+                    result(for: request.configurations.first, request: request, now: now)
+                }
+            }
+            .modifier(MeterCard(padding: 13))
+            Text(mobileText("按近期观测的缓存命中率与读写比例折算每百万 Token 综合单价。",
+                            "Blended rates use observed cache hits and the read/write mix."))
+                .font(.system(size: 10)).foregroundStyle(MeterColors.muted)
+        }
+    }
+
+    private func quotaContext(for target: QuotaPlanTarget) -> (quota: UsageReport.Quota?, window: UsageReport.Quota.Window?) {
+        guard !target.isProviderOnly else { return (nil, nil) }
+        let quota = model.snapshot?.report.quotaAccounts.first {
+            $0.provider == target.provider && $0.account == target.account
+        }
+        let window = target.window.flatMap { id in quota?.windows?.first { $0.id == id } }
+        return (quota, window)
+    }
+
+    private func resolveResult(
+        for config: LocalQuotaPlan.Configuration,
+        request: Preview,
+        now: Date
+    ) -> QuotaPlanDisplayState {
+        let context = quotaContext(for: config.target)
+        return model.quotaPlanDisplayState(
+            plan: request.plan,
+            configuration: config,
+            quota: context.quota,
+            window: context.window,
+            at: now,
+            offlineMessage: tr("连接此方案原来的来源后可查看估算。")
+        )
     }
 
     @ViewBuilder
-    private func result(for target: QuotaPlanTarget?, request: Preview) -> some View {
-        if let target {
-            switch loaded?.plan == request.plan ? results[target.id] : nil {
+    private func result(for config: LocalQuotaPlan.Configuration?, request: Preview, now: Date) -> some View {
+        if let config {
+            let target = config.target
+            let resolved = resolveResult(for: config, request: request, now: now)
+            switch resolved.result {
             case .estimate(let estimate):
-                let config = request.configurations.first { $0.target.id == target.id }
-                let account = model.snapshot?.report.quotaAccounts.first { $0.provider == target.provider && $0.account == target.account }
-                let window = account?.windows?.first { $0.id == target.window }
-                QuotaPlanPoolResult(plan: estimate, target: target, entries: config?.entries ?? [], remaining: window?.remainingPercent)
+                let context = quotaContext(for: target)
+                let remaining = resolved.matchesCurrentReading
+                    ? context.window.flatMap { $0.hasReset(at: now) ? nil : $0.remainingPercent }
+                    : nil
+                QuotaPlanPoolResult(
+                    plan: estimate,
+                    target: target,
+                    entries: config.entries,
+                    remaining: remaining,
+                    cachedAt: resolved.cachedAt,
+                    date: now
+                )
             case .unavailable(let message):
                 MeterNotice(title: tr("暂未取得估算"), message: message) {
                     Button(tr("重试")) {
-                        Task { await model.refresh(); retry += 1 }
+                        Task {
+                            await model.refresh()
+                            model.retryQuotaPlanEstimates(planID: request.plan.id)
+                            retry += 1
+                        }
                     }
                     .modifier(MeterAction(.link))
                 }
@@ -543,22 +642,18 @@ struct QuotaPlanningPage: View {
         }
     }
 
-    private func read(_ request: Preview?) async {
-        if loaded?.plan != request?.plan { results = [:] }
-        loaded = request
+    private func read(_ request: Preview?) {
         guard let request, request.online else { return }
-        let plan = request.plan
+        let now = Date.now
         for config in request.configurations {
-            do {
-                let estimate = try await model.estimateQuotaPlan(source: plan.source, id: plan.id, name: plan.name, configuration: config)
-                try Task.checkCancellation()
-                results[config.target.id] = estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable(tr("来源暂未返回方案结果。"))
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                results[config.target.id] = .unavailable(error.localizedDescription)
-            }
+            let context = quotaContext(for: config.target)
+            model.ensureQuotaPlanEstimate(
+                plan: request.plan,
+                configuration: config,
+                quota: context.quota,
+                window: context.window,
+                at: now
+            )
         }
     }
 }
@@ -1358,6 +1453,8 @@ private struct QuotaPlanPoolResult: View {
     let target: QuotaPlanTarget
     let entries: [LocalQuotaPlan.Entry]
     let remaining: Double?
+    var cachedAt: Date? = nil
+    var date: Date = .now
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -1372,6 +1469,9 @@ private struct QuotaPlanPoolResult: View {
                 Spacer(minLength: 2)
                 MeterFigure(value: plan.totalTokens.map { UsageText.tokens($0, singleDay: $0 < 1_000_000_000) } ?? "—", ink: MeterColors.token, size: 11)
                 MeterFigure(value: plan.totalCostMicros.map { UsageText.estimate($0) } ?? "—", ink: MeterColors.cost, size: 10)
+            }
+            if let cachedAt {
+                MeterMeta(tr("缓存 · ") + MeterDate.cardStamp(cachedAt, now: date), icon: "clock")
             }
             ForEach(plan.allocations) { allocation in
                 MeterDivider()

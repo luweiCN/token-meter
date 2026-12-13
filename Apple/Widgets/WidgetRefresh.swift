@@ -31,16 +31,47 @@ actor WidgetRefresh {
             return current
         }
         lastAttempt = (source.id, day, now)
+        let startedAt = now
         let task = Task {
             let client = DeviceClient(directory: connections.directory, canCreateKey: false)
             guard var report = await Self.fetch(client: client, source: source, day: day),
                   connections.read(source.id) == source,
                   let previous = Self.cachedSnapshot(), previous.sourceID == source.id,
                   UsageDay.key(at: .now) == day else { return }
-            report.preserveNewerQuotaReadings(from: previous.report)
-            report.reconcileCodexWeekReplicas(preservingFrom: previous.report)
-            let fresh = UsageSnapshot(sourceID: source.id, sourceName: source.name, day: day,
-                                      receivedAt: .now, report: report)
+            let fresh: UsageSnapshot
+            if previous.day == day, previous.offlineSince == nil, previous.receivedAt >= startedAt {
+                var merged = previous.report
+                guard merged.mergeStrictlyNewerQuotaObservations(
+                    from: report,
+                    sameDay: previous.day == day,
+                    at: .now
+                ) else { return }
+                merged.reconcileCodexWeekReplicas(preservingFrom: previous.report)
+                fresh = UsageSnapshot(
+                    sourceID: source.id,
+                    sourceName: previous.sourceName,
+                    day: previous.day,
+                    receivedAt: previous.receivedAt,
+                    requestedAt: startedAt,
+                    isQuotaOverlay: true,
+                    report: merged,
+                    offlineSince: nil,
+                    dailyReadings: previous.dailyReadings,
+                    historyReadAt: previous.historyReadAt
+                )
+            } else {
+                report.preserveNewerQuotaReadings(from: previous.report, sameDay: previous.day == day)
+                report.reconcileCodexWeekReplicas(preservingFrom: previous.report)
+                fresh = UsageSnapshot(
+                    sourceID: source.id,
+                    sourceName: source.name,
+                    day: day,
+                    receivedAt: .now,
+                    requestedAt: startedAt,
+                    isQuotaOverlay: false,
+                    report: report
+                )
+            }
             do {
                 try store.widgetReading.save(fresh)
                 if Self.widgetContentChanged(from: previous, to: fresh) {
@@ -67,6 +98,7 @@ actor WidgetRefresh {
         }) { return true }
         return !old.quotaAccounts.elementsEqual(new.quotaAccounts) { a, b in
             a.id == b.id && a.observedAt == b.observedAt && a.todayUsage == b.todayUsage &&
+            a.balance == b.balance && a.balanceUnit == b.balanceUnit &&
             (a.windows ?? []).elementsEqual(b.windows ?? []) {
                 $0.id == $1.id && $0.label == $1.label && $0.observedAt == $1.observedAt && $0.resetAt == $1.resetAt &&
                 $0.remainingPercent == $1.remainingPercent && $0.remainingAmount == $1.remainingAmount && $0.unit == $1.unit

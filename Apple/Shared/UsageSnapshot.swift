@@ -140,12 +140,14 @@ struct UsageReport: Codable, Sendable {
     var timePrecision: String? = nil
     // Local-only decision & evidence carried by UsageSnapshot; omitted from UsageReport.CodingKeys so remote reports cannot set it.
     var codexReplicaState: CodexReplicaState? = nil
+    var quotaDetailsFromCache: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case devices, agents, quotas, tokens, costMicros, unknownCost, unknownTokens
         case quotaDetails, planningProviders, timePrecision
     }
 
+    var hasLiveQuotaDetails: Bool { quotaDetails != nil && !quotaDetailsFromCache }
     var quotaAccounts: [Quota] { displayQuotaAccounts() }
 
     var hasUsageReadings: Bool {
@@ -245,14 +247,16 @@ struct UsageSnapshot: Codable, Sendable {
     let sourceName: String
     let day: String
     let receivedAt: Date
+    var requestedAt: Date? = nil
+    var isQuotaOverlay: Bool = false
     var report: UsageReport
     var offlineSince: Date? = nil
     var dailyReadings: [UsageDayReading]? = nil
     var historyReadAt: Date? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case sourceID, sourceName, day, receivedAt, report, offlineSince, dailyReadings, historyReadAt
-        case codexReplicaState
+        case sourceID, sourceName, day, receivedAt, requestedAt, isQuotaOverlay, report, offlineSince, dailyReadings, historyReadAt
+        case codexReplicaState, quotaDetailsFromCache
     }
 
     static let staleInterval: TimeInterval = 20 * 60
@@ -273,10 +277,15 @@ extension UsageSnapshot {
         sourceName = try container.decode(String.self, forKey: .sourceName)
         day = try container.decode(String.self, forKey: .day)
         receivedAt = try container.decode(Date.self, forKey: .receivedAt)
+        requestedAt = try container.decodeIfPresent(Date.self, forKey: .requestedAt)
+        isQuotaOverlay = try container.decodeIfPresent(Bool.self, forKey: .isQuotaOverlay) ?? false
         var decodedReport = try container.decode(UsageReport.self, forKey: .report)
         decodedReport.codexReplicaState = try container.decodeIfPresent(
             UsageReport.CodexReplicaState.self, forKey: .codexReplicaState
         )
+        decodedReport.quotaDetailsFromCache = try container.decodeIfPresent(
+            Bool.self, forKey: .quotaDetailsFromCache
+        ) ?? false
         report = decodedReport
         offlineSince = try container.decodeIfPresent(Date.self, forKey: .offlineSince)
         dailyReadings = try container.decodeIfPresent([UsageDayReading].self, forKey: .dailyReadings)
@@ -289,11 +298,18 @@ extension UsageSnapshot {
         try container.encode(sourceName, forKey: .sourceName)
         try container.encode(day, forKey: .day)
         try container.encode(receivedAt, forKey: .receivedAt)
+        try container.encodeIfPresent(requestedAt, forKey: .requestedAt)
+        if isQuotaOverlay {
+            try container.encode(true, forKey: .isQuotaOverlay)
+        }
         try container.encode(report, forKey: .report)
         try container.encodeIfPresent(offlineSince, forKey: .offlineSince)
         try container.encodeIfPresent(dailyReadings, forKey: .dailyReadings)
         try container.encodeIfPresent(historyReadAt, forKey: .historyReadAt)
         try container.encodeIfPresent(report.codexReplicaState, forKey: .codexReplicaState)
+        if report.quotaDetailsFromCache {
+            try container.encode(true, forKey: .quotaDetailsFromCache)
+        }
     }
 }
 

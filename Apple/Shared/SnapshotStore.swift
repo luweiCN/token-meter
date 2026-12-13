@@ -11,8 +11,12 @@ struct SnapshotStore: Sendable {
         return Self(file: directory.appending(path: "usage-snapshot.json"))
     }
 
+    static var localFallback: Self {
+        Self(file: URL.applicationSupportDirectory.appending(path: "usage-snapshot.json"))
+    }
+
     static var application: Self {
-        shared ?? Self(file: URL.applicationSupportDirectory.appending(path: "usage-snapshot.json"))
+        shared ?? localFallback
     }
 
     var widgetReading: Self {
@@ -24,29 +28,137 @@ struct SnapshotStore: Sendable {
         return try? JSONDecoder().decode(UsageSnapshot.self, from: data)
     }
 
+    static func readApplicationSnapshot(allowed: Set<String>? = nil, current: UsageSnapshot? = nil) -> UsageSnapshot? {
+        let isAllowed: (UsageSnapshot) -> Bool = { snap in
+            allowed.map { $0.contains(snap.sourceID) } ?? true
+        }
+        let sharedApp = shared?.read().flatMap { isAllowed($0) ? $0 : nil }
+        let fallbackApp: UsageSnapshot?
+        if shared?.file != localFallback.file,
+           let local = localFallback.read(),
+           isAllowed(local) {
+            fallbackApp = local
+        } else {
+            fallbackApp = nil
+        }
+        let diskApp: UsageSnapshot?
+        switch (sharedApp, fallbackApp) {
+        case (let first?, let second?) where first.sourceID == second.sourceID:
+            diskApp = mergeSnapshots(first, second)
+        case (let first?, let second?):
+            diskApp = second.receivedAt > first.receivedAt ? second : first
+        case (let first?, nil):
+            diskApp = first
+        case (nil, let second?):
+            diskApp = second
+        case (nil, nil):
+            diskApp = nil
+        }
+        let baseApp: UsageSnapshot?
+        if let current, isAllowed(current) {
+            if let diskApp, diskApp.sourceID == current.sourceID {
+                baseApp = mergeSnapshots(current, diskApp)
+            } else {
+                baseApp = current
+            }
+        } else {
+            baseApp = diskApp
+        }
+        guard var latestApp = baseApp else { return nil }
+        let widgetStore = (shared ?? localFallback).widgetReading
+        if WidgetConnections.shared?.read(latestApp.sourceID) != nil,
+           let reading = widgetStore.read(),
+           reading.sourceID == latestApp.sourceID {
+            return mergeSnapshots(latestApp, reading)
+        }
+        if latestApp.report.codexReplicaState == nil {
+            latestApp.report.reconcileCodexWeekReplicas()
+        }
+        return latestApp
+    }
+
+    static func mergeSnapshots(_ lhs: UsageSnapshot, _ rhs: UsageSnapshot) -> UsageSnapshot {
+        guard lhs.sourceID == rhs.sourceID else { return lhs }
+        if let incremental = mergeOverlappingIncremental(lhs, rhs) {
+            return incremental
+        }
+        let pickRHS: Bool
+        if lhs.receivedAt != rhs.receivedAt {
+            pickRHS = rhs.receivedAt > lhs.receivedAt
+        } else if lhs.day != rhs.day {
+            pickRHS = rhs.day > lhs.day
+        } else if (lhs.offlineSince != nil) != (rhs.offlineSince != nil) {
+            pickRHS = rhs.offlineSince != nil
+        } else {
+            pickRHS = rhs.report.hasLiveQuotaDetails && !lhs.report.hasLiveQuotaDetails
+        }
+        var primary = pickRHS ? rhs : lhs
+        let secondary = pickRHS ? lhs : rhs
+        let beforeMerge = primary.report
+        if primary.report.preserveNewerQuotaReadings(from: secondary.report, sameDay: primary.day == secondary.day) ||
+            primary.report.codexReplicaState == nil {
+            primary.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
+        }
+        if let secondaryDays = secondary.dailyReadings,
+           primary.dailyReadings == nil || (secondary.historyReadAt ?? .distantPast) > (primary.historyReadAt ?? .distantPast) {
+            primary.dailyReadings = secondaryDays
+            primary.historyReadAt = secondary.historyReadAt
+        }
+        return primary
+    }
+
+    private static func mergeOverlappingIncremental(_ lhs: UsageSnapshot, _ rhs: UsageSnapshot) -> UsageSnapshot? {
+        let base: UsageSnapshot
+        let overlay: UsageSnapshot
+        if !lhs.isQuotaOverlay && rhs.isQuotaOverlay {
+            base = lhs
+            overlay = rhs
+        } else if lhs.isQuotaOverlay && !rhs.isQuotaOverlay {
+            base = rhs
+            overlay = lhs
+        } else if !lhs.isQuotaOverlay && !rhs.isQuotaOverlay {
+            if lhs.requestedAt == nil, let requestedAt = rhs.requestedAt,
+               lhs.day == rhs.day, lhs.receivedAt >= requestedAt {
+                base = lhs
+                overlay = rhs
+            } else if rhs.requestedAt == nil, let requestedAt = lhs.requestedAt,
+                      rhs.day == lhs.day, rhs.receivedAt >= requestedAt {
+                base = rhs
+                overlay = lhs
+            } else {
+                return nil
+            }
+        } else {
+            return nil
+        }
+        var primary = base
+        let beforeMerge = primary.report
+        if primary.report.mergeStrictlyNewerQuotaObservations(
+            from: overlay.report,
+            sameDay: base.day == overlay.day,
+            at: .now
+        ) ||
+            primary.report.codexReplicaState == nil {
+            primary.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
+        }
+        if let overlayDays = overlay.dailyReadings,
+           primary.dailyReadings == nil || (overlay.historyReadAt ?? .distantPast) > (primary.historyReadAt ?? .distantPast) {
+            primary.dailyReadings = overlayDays
+            primary.historyReadAt = overlay.historyReadAt
+        }
+        return primary
+    }
+
     func readWithWidgetReading() -> UsageSnapshot? {
         guard var appReading = read() else { return nil }
         guard WidgetConnections.shared?.read(appReading.sourceID) != nil,
-              var reading = widgetReading.read(), reading.sourceID == appReading.sourceID else {
+              let reading = widgetReading.read(), reading.sourceID == appReading.sourceID else {
             if appReading.report.codexReplicaState == nil {
                 appReading.report.reconcileCodexWeekReplicas()
             }
             return appReading
         }
-        if reading.receivedAt > appReading.receivedAt {
-            let beforeMerge = reading.report
-            if reading.report.preserveNewerQuotaReadings(from: appReading.report) || reading.report.codexReplicaState == nil {
-                reading.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
-            }
-            reading.dailyReadings = appReading.dailyReadings
-            reading.historyReadAt = appReading.historyReadAt
-            return reading
-        }
-        let beforeMerge = appReading.report
-        if appReading.report.preserveNewerQuotaReadings(from: reading.report) || appReading.report.codexReplicaState == nil {
-            appReading.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
-        }
-        return appReading
+        return Self.mergeSnapshots(appReading, reading)
     }
 
     func save(_ snapshot: UsageSnapshot) throws {
@@ -64,6 +176,13 @@ struct SnapshotStore: Sendable {
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
             return
         }
+    }
+
+    func clearWithWidgetReading() throws {
+        var failure: Error?
+        do { try clear() } catch { failure = error }
+        do { try widgetReading.clear() } catch { if failure == nil { failure = error } }
+        if let failure { throw failure }
     }
 }
 

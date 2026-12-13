@@ -271,7 +271,8 @@ struct AccountQuotaPage: View {
                 MeterMeta(tr("暂无账户额度")).modifier(MeterCard())
             }
             ForEach(ordered) { account in
-                QuotaAccountCard(model: model, sourceID: snapshot.sourceID, quota: account, label: report.quotaLabel(account, among: accounts),
+                QuotaAccountCard(model: model, sourceID: snapshot.sourceID, quota: account, accounts: accounts,
+                                 label: report.quotaLabel(account, among: accounts),
                                  windowOrder: display.windows(for: account.provider, in: report),
                                  date: now, open: openWindow, showPlans: showPlans)
             }
@@ -392,6 +393,7 @@ private struct QuotaAccountCard: View {
     let sourceID: String
     @AppStorage(LocalQuotaPlan.storageKey) private var savedPlans = Data()
     let quota: UsageReport.Quota
+    let accounts: [UsageReport.Quota]
     let label: String?
     let windowOrder: [String]
     let date: Date
@@ -403,7 +405,7 @@ private struct QuotaAccountCard: View {
         }
         let plan = LocalQuotaPlan.read(savedPlans).first { plan in
             plan.source == model.snapshot?.sourceID && plan.isDefault &&
-                windows.contains { plan.configuration(for: quota, window: $0) != nil }
+                windows.contains { plan.configuration(for: quota, window: $0, among: accounts) != nil }
         }
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
@@ -455,10 +457,10 @@ private struct QuotaAccountCard: View {
                     .buttonStyle(MeterCardPressStyle())
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("quota-window-" + window.id)
-                    if model.snapshot?.offlineSince == nil, !window.hasReset(at: date),
-                       let plan, let config = plan.configuration(for: quota, window: window) {
+                    if !window.hasReset(at: date),
+                       let plan, let config = plan.configuration(for: quota, window: window, among: accounts) {
                         DefaultQuotaWindowEstimate(model: model, plan: plan, config: config,
-                                                   observed: quota.observed(window), compact: true)
+                                                   quota: quota, window: window, date: date, compact: true)
                     }
                 }
             }
@@ -605,8 +607,10 @@ struct QuotaDetailSheet: View {
         let initial = choices.contains(requested) ? requested : preferred
         let current = scope.flatMap { choices.contains($0) ? $0 : nil } ?? initial
         let item = windows.first { current == .window($0.id) }.map { QuotaItem(quota: account, window: $0) }
-        let plan = LocalQuotaPlan.read(plans).first {
-            $0.isDefault && $0.source == model.snapshot?.sourceID && $0.provider == account.provider
+        let accounts = report.quotaAccounts
+        let plan = LocalQuotaPlan.read(plans).first { plan in
+            plan.isDefault && plan.source == model.snapshot?.sourceID &&
+                windows.contains { plan.configuration(for: account, window: $0, among: accounts) != nil }
         }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
@@ -616,7 +620,7 @@ struct QuotaDetailSheet: View {
                 if let item {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
                         VStack(alignment: .leading, spacing: 12) {
-                            QuotaWindowDetails(model: model, item: item, plan: plan, date: context.date,
+                            QuotaWindowDetails(model: model, item: item, accounts: accounts, plan: plan, date: context.date,
                                                device: report.quotaDeviceName(account, window: item.window))
                         }
                     }
@@ -691,6 +695,7 @@ struct QuotaDetailSheet: View {
 private struct QuotaWindowDetails: View {
     let model: MobileModel
     let item: QuotaItem
+    let accounts: [UsageReport.Quota]
     let plan: LocalQuotaPlan?
     let date: Date
     let device: String?
@@ -765,8 +770,9 @@ private struct QuotaWindowDetails: View {
                 .padding(.horizontal, 14).padding(.vertical, 13)
                 .modifier(MeterCard(padding: 0))
         }
-        if !expired, let plan, let config = plan.configuration(for: item.quota, window: window) {
-            DefaultQuotaWindowEstimate(model: model, plan: plan, config: config, observed: item.quota.observed(window))
+        if !expired, let plan, let config = plan.configuration(for: item.quota, window: window, among: accounts) {
+            DefaultQuotaWindowEstimate(model: model, plan: plan, config: config,
+                                       quota: item.quota, window: window, date: date)
         }
     }
 
@@ -838,22 +844,45 @@ private struct DefaultQuotaWindowEstimate: View {
     private struct Request: Equatable {
         let plan: LocalQuotaPlan
         let config: LocalQuotaPlan.Configuration
+        let resetAt: String?
         let observed: Date?
+        let snapshotReceivedAt: Date?
+        let budgetMicros: Int64?
         let online: Bool
     }
 
     let model: MobileModel
     let plan: LocalQuotaPlan
     let config: LocalQuotaPlan.Configuration
-    let observed: Date?
+    let quota: UsageReport.Quota
+    let window: UsageReport.Quota.Window
+    let date: Date
     var compact = false
-    @State private var loaded: (Request, QuotaPlanPreviewResult)?
 
     var body: some View {
-        let request = Request(plan: plan, config: config, observed: observed, online: model.snapshot?.offlineSince == nil)
+        let observed = quota.observed(window)
+        let snapshot = model.snapshot
+        let online = snapshot?.sourceID == plan.source && snapshot?.offlineSince == nil
+        let budgetMicros = window.projection?.fullCostMicros
+        let request = Request(
+            plan: plan,
+            config: config,
+            resetAt: window.resetAt,
+            observed: observed,
+            snapshotReceivedAt: snapshot?.receivedAt,
+            budgetMicros: budgetMicros,
+            online: online
+        )
+        let display = model.quotaPlanDisplayState(
+            plan: plan,
+            configuration: config,
+            quota: quota,
+            window: window,
+            at: date
+        )
         VStack(spacing: 0) {
             if compact {
-                if loaded?.0 == request, case .estimate(let estimate) = loaded?.1, let tokens = estimate.windowTokens {
+                if case .estimate(let estimate) = display.result, let tokens = estimate.windowTokens {
                     let terms = estimate.allocations.prefix(3).compactMap { item in
                         item.tokens.map { item.label + " " + UsageText.tokens($0, singleDay: true) }
                     }
@@ -861,48 +890,59 @@ private struct DefaultQuotaWindowEstimate: View {
                     let amount = Text(mobileText("方案整窗 ≈ ", "Full-window plan ≈ ") +
                                       UsageText.tokens(tokens, singleDay: true) + mobileText(" Token", " tokens"))
                         .fontWeight(.semibold).foregroundStyle(MeterColors.token).lineLimit(1).minimumScaleFactor(0.7)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 0) { summary.fixedSize(); Spacer(minLength: 4); amount.fixedSize() }
-                        VStack(alignment: .leading, spacing: 4) {
-                            if terms.isEmpty { summary }
-                            ForEach(Array(terms.enumerated()), id: \.offset) { _, term in Text(term) }
-                            amount
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 0) { summary.fixedSize(); Spacer(minLength: 4); amount.fixedSize() }
+                            VStack(alignment: .leading, spacing: 4) {
+                                if terms.isEmpty { summary }
+                                ForEach(Array(terms.enumerated()), id: \.offset) { _, term in Text(term) }
+                                amount
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let cachedAt = display.cachedAt {
+                            Text(tr("缓存 · ") + MeterDate.shortStamp(cachedAt, relativeTo: date))
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(MeterColors.warning)
+                                .lineLimit(1)
+                        }
                     }
                     .font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(MeterColors.secondary)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(MeterColors.raised, in: .rect(cornerRadius: 7))
                 }
             } else {
-                fullEstimate(request)
+                fullEstimate(display.result, cachedAt: display.cachedAt)
             }
         }
         .task(id: request) {
-            do {
-                let estimate = try await model.estimateQuotaPlan(source: plan.source, id: plan.id, name: plan.name, configuration: config)
-                try Task.checkCancellation()
-                loaded = (request, estimate.map(QuotaPlanPreviewResult.estimate) ?? .unavailable(tr("当前方案暂无可用的整窗估算")))
-            } catch {
-                guard !Task.isCancelled else { return }
-                loaded = (request, .unavailable(error.localizedDescription))
-            }
+            guard request.online else { return }
+            model.ensureQuotaPlanEstimate(
+                plan: plan,
+                configuration: config,
+                quota: quota,
+                window: window,
+                at: date
+            )
         }
     }
 
-    private func fullEstimate(_ request: Request) -> some View {
+    private func fullEstimate(_ result: QuotaPlanPreviewResult?, cachedAt: Date?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 MeterSection(mobileText("方案整窗", "Full-window plan"))
                 Spacer(minLength: 8)
                 MeterMeta(plan.name, icon: "star.fill").lineLimit(1)
             }
-            switch loaded?.0 == request ? loaded?.1 : nil {
+            switch result {
             case .estimate(let estimate):
                 if let tokens = estimate.windowTokens {
                     MeterValue(label: mobileText("整窗 Token", "Full-window tokens"), value: UsageText.tokens(tokens), color: MeterColors.token,
                                font: .system(.title2, design: .monospaced, weight: .semibold))
                 } else {
                     MeterMeta(estimate.error ?? tr("当前方案暂无可用的整窗估算"))
+                }
+                if let cachedAt {
+                    MeterMeta(tr("缓存 · ") + MeterDate.cardStamp(cachedAt, now: date), icon: "clock")
                 }
             case .unavailable(let message):
                 MeterMeta(message)

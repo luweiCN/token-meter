@@ -36,7 +36,7 @@ struct TokenMeterMobileApp: App {
     }
 
     private func scheduleUsageRefresh() {
-        guard model.snapshot != nil || SnapshotStore.application.read() != nil else { return }
+        guard model.snapshot != nil || SnapshotStore.readApplicationSnapshot() != nil else { return }
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
         request.earliestBeginDate = .now.addingTimeInterval(15 * 60)
         do {
@@ -177,8 +177,12 @@ struct MobileHome: View {
             Task {
                 guard needsNetworkRefresh, phase == .active, !model.isRefreshing, !model.isRemoving else { return }
                 needsNetworkRefresh = false
-                if !model.sources.isEmpty { await model.refresh() }
+                if !model.sources.isEmpty || !model.sourcesLoaded { await model.refresh() }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            guard phase == .active, !model.sourcesLoaded, !model.isRefreshing, !model.isRemoving else { return }
+            Task { await model.refresh() }
         }
         .task(id: phase == .active ? model.snapshot?.receivedAt : nil) {
             if phase == .active { await model.loadInsights() }
