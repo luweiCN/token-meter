@@ -1,14 +1,35 @@
 import SwiftUI
 
 struct UsagePeriodMenu: View {
+    enum Host {
+        case standalone, toolbar
+    }
+
     @Binding var period: DeviceUsagePeriod
     let day: String
+    var host: Host = .standalone
     var identifier: String? = nil
     @State private var editing = false
 
     var body: some View {
         let current = period.range(through: day).flatMap { $0.hasTime ? $0.title : nil } ?? period.title
-        MeterMenu(title: tr("统计范围"), value: current, identifier: identifier) {
+        identified(menu(current: current))
+            .sheet(isPresented: $editing) {
+                UsageTimeRangeEditor(range: period.customRange(through: day)) { period = .custom($0) }
+            }
+    }
+
+    @ViewBuilder
+    private func identified<Content: View>(_ view: Content) -> some View {
+        if let identifier {
+            view.accessibilityIdentifier(identifier)
+        } else {
+            view
+        }
+    }
+
+    private func menu(current: String) -> some View {
+        Menu {
             Section { ForEach(DeviceUsagePeriod.presets.prefix(2), id: \.self, content: option) }
             Section { ForEach(DeviceUsagePeriod.presets.dropFirst(2), id: \.self, content: option) }
             Section {
@@ -19,22 +40,36 @@ struct UsagePeriodMenu: View {
                 if period != .today { Button(tr("清除筛选"), systemImage: "xmark.circle") { period = .today } }
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "calendar").foregroundStyle(MeterColors.token)
-                Text(period.title)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(MeterColors.muted)
+            if host == .toolbar, #available(iOS 26.0, *) {
+                triggerLabel
+                    .foregroundStyle(MeterColors.title)
+            } else {
+                triggerLabel
+                    .padding(.horizontal, 10)
+                    .frame(height: 44)
+                    .modifier(MeterGlassSurface(shape: Capsule()))
+                    .contentShape(Capsule())
             }
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(MeterColors.title)
-            .lineLimit(1).padding(.horizontal, 10)
-            .frame(height: 32)
-            .modifier(MeterInset(radius: 10, fill: MeterColors.surface, outlined: true))
-            .frame(minHeight: 44)
-            .contentShape(.rect)
         }
-        .sheet(isPresented: $editing) {
-            UsageTimeRangeEditor(range: period.customRange(through: day)) { period = .custom($0) }
+        .accessibilityLabel(tr("统计范围"))
+        .accessibilityValue(current)
+    }
+
+    private var triggerLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "calendar")
+                .font(.system(size: 16, weight: .medium))
+                .accessibilityHidden(true)
+            Text(period.title)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(MeterColors.muted)
+                .accessibilityHidden(true)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func option(_ value: DeviceUsagePeriod) -> some View {
@@ -43,10 +78,16 @@ struct UsagePeriodMenu: View {
         }
     }
 
+    @ViewBuilder
     private func optionTitle(_ title: String, selected: Bool) -> some View {
-        Text(selected ? title + "  ✓" : title)
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(selected ? .isSelected : [])
+        if selected {
+            Label(title, systemImage: "checkmark")
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isSelected)
+        } else {
+            Text(title)
+                .accessibilityLabel(title)
+        }
     }
 }
 
@@ -55,6 +96,7 @@ private struct UsageTimeRangeEditor: View {
     @State private var range: UsageTimeRange
     @State private var secondsField: String?
     @State private var detent: PresentationDetent = .fraction(1.0 / 3)
+    @State private var narrow = false
     let apply: (UsageTimeRange) -> Void
 
     init(range: UsageTimeRange, apply: @escaping (UsageTimeRange) -> Void) {
@@ -63,35 +105,45 @@ private struct UsageTimeRangeEditor: View {
     }
 
     var body: some View {
+        let invalid = range.start > range.end
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
                 field(tr("开始"), instant: $range.start)
                 field(tr("结束"), instant: $range.end)
-                if range.start > range.end {
+                if invalid {
                     MeterMeta(tr("结束时间需晚于或等于开始时间。"), icon: "exclamationmark.circle")
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            .padding(.horizontal, narrow ? 12 : 16)
+            .padding(.vertical, 12)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .top, spacing: 0) {
-            MeterDrawerBar {
-                Text(tr("自选时间范围")).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 5)
+            MeterDrawerBar(metrics: .timeRange(narrow: narrow)) {
+                Text(tr("自选时间范围"))
+                    .font(.system(size: 15, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
                 Button { apply(range); dismiss() } label: {
-                    Text(tr("应用")).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.token)
-                        .frame(minHeight: 40)
-                        .contentShape(Rectangle().inset(by: -2))
+                    Text(tr("应用"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(invalid ? MeterColors.muted : MeterColors.token)
+                        .frame(minWidth: 48, minHeight: 44)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .disabled(range.start > range.end)
+                .disabled(invalid)
                 .accessibilityIdentifier("usage-time-apply")
             }
         }
         .presentationDetents([.fraction(1.0 / 3), .large], selection: $detent)
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
+        .presentationCornerRadius(26)
         .modifier(MeterSheetSurface())
+        .onGeometryChange(for: Bool.self, of: { $0.size.width <= 350 }) { narrow = $0 }
     }
 
     private func field(_ title: String, instant: Binding<Date>) -> some View {
@@ -110,22 +162,22 @@ private struct UsageTimeRangeEditor: View {
                 timePicker(title, minute: minute)
                 secondsPicker(title, seconds: seconds)
             }
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 8) {
                 titleText
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         timePicker(title, minute: minute)
                         Spacer(minLength: 0)
                         secondsPicker(title, seconds: seconds)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         timePicker(title, minute: minute)
                         secondsPicker(title, seconds: seconds)
                     }
                 }
             }
         }
-        .modifier(MeterCard(hero: true, padding: 9))
+        .modifier(MeterCard(padding: 12, horizontalPadding: 13, radius: 15))
     }
 
     private func timePicker(_ title: String, minute: Binding<Date>) -> some View {

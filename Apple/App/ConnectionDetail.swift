@@ -81,9 +81,7 @@ struct ConnectionDetail: View {
         .toolbar {
             if let source {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { editor = PathEdit(path: nil) } label: { MeterRoundActionIcon(symbol: "plus") }
-                        .buttonStyle(.plain).accessibilityLabel(tr("添加路径"))
-                        .disabled(model.paths.plan(for: source).paths.count >= 8)
+                    addPathButton(disabled: model.paths.plan(for: source).paths.count >= 8)
                 }
             }
         }
@@ -196,34 +194,30 @@ struct ConnectionDetail: View {
                 let latency = path.flatMap { state.checks[$0.id]?.latency }
                 MeterBadge(title: latency ?? stateTitle, tone: offline ? .warning : path == nil ? .neutral : .success, dot: true)
             }
-            let actions = layout.stackMetrics ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 7))
+            let actions = layout.stackMetrics ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            let isTesting = testing == source.id
+            let isRefreshingSource = model.isRefreshing && (model.pendingSourceID ?? model.snapshot?.sourceID) == source.id
             actions {
                 Button { testRequest = UUID() } label: {
-                    actionLabel(tr("立即测速"), symbol: "waveform.path", solid: false)
+                    PathHeroActionLabel(title: tr("立即测速"), symbol: "waveform.path", solid: false, loading: isTesting)
                 }
                 .buttonStyle(MeterCardPressStyle())
-                .disabled(testing == source.id)
+                .disabled(isTesting)
+                .accessibilityLabel(isTesting ? tr("正在测试路径") : tr("立即测速"))
                 .accessibilityIdentifier("path-test-all")
                 Button {
                     Task { await model.refresh(preferred: source.id) }
                 } label: {
-                    actionLabel(tr("刷新用量"), symbol: "arrow.clockwise", solid: true)
+                    PathHeroActionLabel(title: tr("刷新用量"), symbol: "arrow.clockwise", solid: true, loading: isRefreshingSource)
                 }
                 .buttonStyle(MeterCardPressStyle())
                 .disabled(model.isRefreshing || model.snapshot?.sourceID != source.id)
+                .accessibilityLabel(isRefreshingSource ? tr("正在刷新") : tr("刷新用量"))
             }
         }
         .modifier(MeterCard(padding: 14))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("path-status")
-    }
-
-    private func actionLabel(_ title: String, symbol: String, solid: Bool) -> some View {
-        Label(title, systemImage: symbol).font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(solid ? MeterColors.onPrimary : MeterColors.title).lineLimit(1).minimumScaleFactor(0.75)
-            .frame(maxWidth: .infinity, minHeight: 38)
-            .modifier(MeterInset(radius: 10, fill: solid ? MeterColors.primary : MeterColors.raised, outlined: !solid))
-            .frame(minHeight: 44).contentShape(.rect)
     }
 
     @ViewBuilder
@@ -252,8 +246,7 @@ struct ConnectionDetail: View {
                     Task { await check(source) }
                 })
                 MeterChoice(title: tr("连接策略"), choices: PathStrategy.allCases, selection: mode,
-                            label: { $0 == .auto ? mobileText("自动择优", "Automatic") : mobileText("按优先级顺序", "Priority Order") },
-                            styled: true)
+                            label: { $0 == .auto ? mobileText("自动择优", "Automatic") : mobileText("按优先级顺序", "Priority Order") })
                 MeterMeta(plan.mode.summary)
                 if plan.mode == .ordered && plan.paths.count > 1 {
                     Button(tr("编辑顺序"), systemImage: "list.number") { editingOrder = true }
@@ -291,7 +284,7 @@ struct ConnectionDetail: View {
     @ViewBuilder
     private func pathMenu(_ path: DevicePath, in plan: PathPlan) -> some View {
         if path.kind != .relay || plan.paths.count > 1 {
-            MeterMenu(title: path.title + tr("操作"), identifier: "path-menu-" + path.id) {
+            Menu {
                 if path.kind != .relay {
                     Button(tr("编辑路径"), systemImage: "pencil") { editor = PathEdit(path: path) }
                 }
@@ -299,11 +292,31 @@ struct ConnectionDetail: View {
                     Button(tr("移除路径"), systemImage: "trash", role: .destructive) { action = .removePath(path) }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.muted)
-                    .frame(width: 30, height: 30).modifier(MeterInset(radius: 10))
-                    .frame(width: 44, height: 44).contentShape(.rect)
+                MeterRoundActionIcon(symbol: "ellipsis")
             }
+            .padding(.trailing, 8)
+            .accessibilityLabel(path.title + tr("操作"))
+            .accessibilityIdentifier("path-menu-" + path.id)
+        }
+    }
+
+    @ViewBuilder
+    private func addPathButton(disabled: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            Button { editor = PathEdit(path: nil) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .medium))
+            }
+            .tint(MeterColors.title)
+            .accessibilityLabel(tr("添加路径"))
+            .disabled(disabled)
+        } else {
+            Button { editor = PathEdit(path: nil) } label: {
+                MeterRoundActionIcon(symbol: "plus")
+            }
+            .buttonStyle(MeterGlassButtonStyle())
+            .accessibilityLabel(tr("添加路径"))
+            .disabled(disabled)
         }
     }
 
@@ -350,6 +363,52 @@ struct ConnectionDetail: View {
         case .switchSource:
             await model.refresh(preferred: source.id)
         }
+    }
+}
+
+private struct PathHeroActionLabel: View {
+    let title: String
+    let symbol: String
+    let solid: Bool
+    let loading: Bool
+
+    @Environment(\.isEnabled) private var enabled
+
+    private var disabledAppearance: Bool { !enabled && !loading }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
+        let ink = disabledAppearance ? MeterColors.muted : (solid ? MeterColors.onPrimary : MeterColors.title)
+        let fill = disabledAppearance ? MeterColors.raised : (solid ? MeterColors.primary : MeterColors.raised)
+        let border: Color? = disabledAppearance ? MeterColors.line : (solid ? nil : MeterColors.edge)
+        HStack(spacing: 6) {
+            ZStack {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .opacity(loading ? 0 : 1)
+                if loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(ink)
+                }
+            }
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 12, weight: solid ? .bold : .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(ink)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(fill, in: shape)
+        .overlay {
+            if let border {
+                shape.strokeBorder(border).allowsHitTesting(false)
+            }
+        }
+        .contentShape(shape)
     }
 }
 
@@ -660,8 +719,8 @@ private struct PathOrderEditor: View {
                 Spacer()
                 Button { save(draft); dismiss() } label: {
                     Text(tr("完成")).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.token)
-                        .frame(minHeight: 40)
-                        .contentShape(Rectangle().inset(by: -2))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }

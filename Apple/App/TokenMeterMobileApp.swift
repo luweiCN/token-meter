@@ -352,56 +352,55 @@ struct MobileHome: View {
                         .font(.system(size: 12)).foregroundStyle(MeterColors.muted).lineLimit(1).padding(.leading, 9)
                 }
             }
-            Spacer(minLength: 4)
-            if entry == .devices {
-                roundAction(tr("添加设备"), symbol: "plus", prominent: true, action: startPairing)
-                    .accessibilityIdentifier("add-device-toolbar")
-            }
-            if entry == .quotas {
-                if quotaSection == .readings {
-                    roundAction(tr("排序"), symbol: "arrow.up.arrow.down") { showsQuotaOrder = true }
-                        .disabled(model.snapshot?.report.quotaAccounts.isEmpty != false)
-                        .accessibilityIdentifier("quota-order")
-                } else {
-                    roundAction(tr("新建方案"), symbol: "plus", prominent: true) { showsNewPlan = true }
-                        .disabled(!QuotaPlanningPage.canCreate(in: model.snapshot))
-                        .accessibilityIdentifier("quota-plan-new")
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                if entry == .devices {
+                    roundAction(tr("添加设备"), symbol: "plus", prominent: true, action: startPairing)
+                        .accessibilityIdentifier("add-device-toolbar")
                 }
-            }
-            if entry == .analytics {
-                if analytics == .models, let snapshot = model.snapshot {
-                    UsagePeriodMenu(period: rankingPeriod, day: snapshot.day, identifier: "model-ranking-date")
-                } else {
-                    MeterMenu(title: tr("用量报表")) {
-                        Button(tr("周报")) { push(.report(.weekly)) }
-                        Button(tr("月报")) { push(.report(.monthly)) }
-                    } label: {
-                        MeterRoundActionIcon(symbol: "square.and.arrow.up")
-                    }
-                }
-            }
-            if entry == .overview || entry == .devices || entry == .quotas {
-                Button {
-                    Task { await model.refresh(refreshResetCards: viewingQuotas) }
-                } label: {
-                    if entry == .overview && layout.columns {
-                        Label(model.isRefreshing ? tr("正在刷新") : tr("刷新"), systemImage: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .medium)).foregroundStyle(MeterColors.secondary)
-                            .padding(.horizontal, 12).frame(height: 32).modifier(MeterInset(fill: MeterColors.surface, outlined: true))
-                            .frame(minHeight: 44).contentShape(.rect)
+                if entry == .quotas {
+                    if quotaSection == .readings {
+                        roundAction(tr("排序"), symbol: "arrow.up.arrow.down") { showsQuotaOrder = true }
+                            .disabled(model.snapshot?.report.quotaAccounts.isEmpty != false)
+                            .accessibilityIdentifier("quota-order")
                     } else {
-                        MeterRoundActionIcon(symbol: "arrow.clockwise", loading: model.isRefreshing)
+                        roundAction(tr("新建方案"), symbol: "plus", prominent: true) { showsNewPlan = true }
+                            .disabled(!QuotaPlanningPage.canCreate(in: model.snapshot))
+                            .accessibilityIdentifier("quota-plan-new")
                     }
                 }
-                .buttonStyle(.plain)
-                .disabled(model.isRefreshing || model.isRemoving)
-                .accessibilityLabel(model.isRefreshing ? tr("正在刷新") : tr("刷新"))
-                .accessibilityIdentifier("refresh-source")
+                if entry == .analytics {
+                    if analytics == .models, let snapshot = model.snapshot {
+                        UsagePeriodMenu(period: rankingPeriod, day: snapshot.day, identifier: "model-ranking-date")
+                    } else {
+                        Menu {
+                            Button(tr("周报")) { push(.report(.weekly)) }
+                            Button(tr("月报")) { push(.report(.monthly)) }
+                        } label: {
+                            MeterRoundActionIcon(symbol: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel(tr("用量报表"))
+                    }
+                }
+                if entry == .overview || entry == .devices || entry == .quotas {
+                    Button {
+                        Task { await model.refresh(refreshResetCards: viewingQuotas) }
+                    } label: {
+                        if entry == .overview && layout.columns {
+                            MeterCapsuleActionLabel(title: tr("刷新"), symbol: "arrow.clockwise", loading: model.isRefreshing)
+                        } else {
+                            MeterRoundActionIcon(symbol: "arrow.clockwise", loading: model.isRefreshing)
+                        }
+                    }
+                    .buttonStyle(MeterGlassButtonStyle())
+                    .disabled(model.isRefreshing || model.isRemoving)
+                    .accessibilityLabel(model.isRefreshing ? tr("正在刷新") : tr("刷新"))
+                    .accessibilityIdentifier("refresh-source")
+                }
             }
         }
         .frame(minHeight: layout.sidebar && !layout.columns ? 44 : 48)
-        .padding(.leading, layout.gutter)
-        .padding(.trailing, entry == .settings || layout.columns ? layout.gutter : layout.gutter - 6)
+        .padding(.horizontal, layout.gutter)
         .frame(maxWidth: layout.contentWidth)
         .frame(maxWidth: .infinity)
         .background(MeterColors.canvas)
@@ -409,7 +408,7 @@ struct MobileHome: View {
 
     private func roundAction(_ title: String, symbol: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { MeterRoundActionIcon(symbol: symbol, prominent: prominent) }
-            .buttonStyle(.plain)
+            .buttonStyle(MeterGlassButtonStyle())
             .accessibilityLabel(title)
     }
 
@@ -436,7 +435,7 @@ struct MobileHome: View {
                         openConnection: { push(.connection($0)) })
         case .quotas:
             VStack(spacing: 0) {
-                MeterChoice(title: tr("额度"), choices: QuotaSection.allCases, selection: $quotaSection, label: \.title, styled: true)
+                MeterChoice(title: tr("额度"), choices: QuotaSection.allCases, selection: $quotaSection, label: \.title)
                     .padding(.horizontal, layout.gutter)
                     .padding(.top, 6)
                     .padding(.bottom, 4)

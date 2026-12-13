@@ -20,26 +20,34 @@ struct ModelsPage: View {
                     let filtered = report.agents.filter { active == nil || $0.agent == active }
                     totals(filtered, singleDay: range.isSingleDay)
                     if stale { MeterMeta(tr("缓存读数"), icon: "clock") }
-                    HStack {
-                        MeterChoice(title: tr("模型排序"), choices: UsageMetric.allCases, selection: $metric,
-                                    label: { $0 == .tokens ? tr("按 Token") : tr("按费用") }, compact: true, styled: true)
-                            .accessibilityIdentifier("model-ranking-sort")
-                        Spacer(minLength: 4)
-                        let activeAgent = active.map(ProviderNames.shortLabel) ?? tr("全部 Agent")
-                        MeterMenu(title: mobileText("筛选 Agent", "Filter by Agent"), value: activeAgent, identifier: "model-ranking-agent") {
-                            Picker(tr("全部 Agent"), selection: Binding(get: { active }, set: { agent = $0 })) {
-                                Text(tr("全部 Agent")).tag(nil as String?)
-                                ForEach(agents, id: \.self) { key in
-                                    Text(ProviderNames.shortLabel(key)).tag(Optional(key))
-                                }
+                    let sortChoice = MeterChoice(title: tr("模型排序"), choices: UsageMetric.allCases, selection: $metric,
+                                                 label: { $0 == .tokens ? tr("按 Token") : tr("按费用") }, density: .compact)
+                        .accessibilityIdentifier("model-ranking-sort")
+                    let activeAgent = active.map(ProviderNames.shortLabel) ?? tr("全部 Agent")
+                    let agentMenu = MeterMenu(title: mobileText("筛选 Agent", "Filter by Agent"), value: activeAgent, identifier: "model-ranking-agent") {
+                        Picker(tr("全部 Agent"), selection: Binding(get: { active }, set: { agent = $0 })) {
+                            Text(tr("全部 Agent")).tag(nil as String?)
+                            ForEach(agents, id: \.self) { key in
+                                Text(ProviderNames.shortLabel(key)).tag(Optional(key))
                             }
-                        } label: {
-                            Label(activeAgent, systemImage: "chevron.down")
-                                .labelStyle(MeterTrailingIcon()).font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(MeterColors.secondary)
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                                .padding(.horizontal, 9).frame(height: 30)
-                                .modifier(MeterInset(fill: MeterColors.surface, outlined: true))
+                        }
+                    } label: {
+                        Label(activeAgent, systemImage: "chevron.down")
+                            .labelStyle(MeterTrailingIcon()).font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(MeterColors.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.horizontal, 9).frame(height: 30)
+                            .modifier(MeterInset(fill: MeterColors.surface, outlined: true))
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            sortChoice.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 4)
+                            agentMenu.fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            sortChoice
+                            agentMenu
                         }
                     }
                     UsageRanking(entries: ModelUsageRollup.entries(filtered), metric: metric,
@@ -100,6 +108,7 @@ struct ModelDetailPage: View {
         MeterScroll(layout: layout, spacing: 9) {
             SourceNotice(model: model)
             if let snapshot = model.snapshot, let range = (selectedPeriod ?? period).range(through: snapshot.day) {
+                if range.hasTime { MeterMeta(range.title).accessibilityIdentifier("model-detail-custom-range") }
                 UsageReadingContent(model: model, snapshot: snapshot, range: range, showTrendPlaceholder: true) { report, _, stale in
                     if let entry = selection.entry(in: report.agents) {
                         if stale { MeterMeta(tr("缓存读数"), icon: "clock") }
@@ -120,9 +129,19 @@ struct ModelDetailPage: View {
         }
         .navigationTitle(selection.title)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(selection.title)
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(MeterColors.title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel(selection.title)
+                    .accessibilityAddTraits(.isHeader)
+            }
             if let snapshot = model.snapshot {
                 ToolbarItem(placement: .topBarTrailing) {
-                    UsagePeriodMenu(period: Binding(get: { selectedPeriod ?? period }, set: { selectedPeriod = $0 }), day: snapshot.day)
+                    UsagePeriodMenu(period: Binding(get: { selectedPeriod ?? period }, set: { selectedPeriod = $0 }),
+                                    day: snapshot.day, host: .toolbar, identifier: "model-detail-period")
                 }
             }
         }

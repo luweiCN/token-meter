@@ -356,10 +356,19 @@ struct DevicesPage: View {
 
     private func usage(_ snapshot: UsageSnapshot, range: UsageRange) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                UsagePeriodMenu(period: $period, day: snapshot.day, identifier: "devices-period")
-                Spacer(minLength: 4)
-                MeterChoice(title: tr("设备排序"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : tr("费用") }, compact: true, styled: true)
+            let periodMenu = UsagePeriodMenu(period: $period, day: snapshot.day, identifier: "devices-period")
+            let sortChoice = MeterChoice(title: tr("设备排序"), choices: UsageMetric.allCases, selection: $metric,
+                                         label: { $0 == .tokens ? "Token" : tr("费用") }, density: .compact)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    periodMenu.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    sortChoice.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    periodMenu
+                    sortChoice
+                }
             }
             UsageReadingContent(model: model, snapshot: snapshot, range: range) { report, _, stale in
                 VStack(alignment: .leading, spacing: 9) {

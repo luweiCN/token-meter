@@ -177,7 +177,7 @@ struct ModelUsageTrend: View {
                 Text(title).font(.system(size: 13, weight: .bold))
                     .accessibilityAddTraits(.isHeader).accessibilityHint(span.resolution).accessibilityIdentifier("model-trend-resolution")
                 Spacer(minLength: 5)
-                MeterChoice(title: tr("模型趋势口径"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : tr("费用") }, compact: true, styled: true)
+                MeterChoice(title: tr("模型趋势口径"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : tr("费用") }, density: .compact)
             }
             if series.isEmpty && (loading || request != requestLoaded) && !request.offline {
                 MeterSkeleton(shape: .chart(120), label: tr("正在读取用量趋势"))

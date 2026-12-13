@@ -30,12 +30,12 @@ struct UsageCalendar: View {
             let selected = day.flatMap { month.days.contains($0) && $0 <= today ? $0 : nil } ?? min(month.days.last ?? snapshot.day, snapshot.day)
             VStack(alignment: .leading, spacing: 12) {
                 if showWeekly != nil {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 8) {
                             Text(month.title).font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(MeterColors.title).accessibilityAddTraits(.isHeader)
                             Spacer(minLength: 4)
-                            if showWeekly != nil {
+                            HStack(spacing: 8) {
                                 monthButton(-1, symbol: "chevron.left", label: tr("上个月")).disabled(monthOffset <= -11)
                                 monthButton(1, symbol: "chevron.right", label: tr("下个月")).disabled(monthOffset >= 0)
                             }
@@ -268,13 +268,9 @@ struct UsageCalendar: View {
 
     private func monthButton(_ offset: Int, symbol: String, label: String) -> some View {
         Button { monthOffset += offset } label: {
-            Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(MeterColors.secondary)
-                .frame(width: 28, height: 28).background(MeterColors.raised, in: .rect(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MeterColors.line))
-                .frame(minWidth: 28, minHeight: type.isAccessibilitySize ? 44 : 28).contentShape(.rect)
+            MeterRoundActionIcon(symbol: symbol)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MeterGlassButtonStyle())
         .accessibilityLabel(label)
     }
 
@@ -325,7 +321,7 @@ struct UsageCalendar: View {
             .padding(.horizontal, 16).padding(.vertical, 11)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            MeterDrawerBar(compact: true, reservesGrabber: !layout.sidebar, solid: true) {
+            MeterDrawerBar(metrics: .compact, reservesGrabber: !layout.sidebar, solid: true) {
                 Capsule().fill(color).frame(width: 4, height: 16).accessibilityHidden(true)
                 let weekday = UsageDay.date(day)?.formatted(.dateTime.weekday(.wide).locale(UsageDay.displayLocale))
                 Text([UsageDay.display(day), weekday].compactMap { $0 }.joined(separator: " · "))

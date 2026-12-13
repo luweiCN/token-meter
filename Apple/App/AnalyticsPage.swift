@@ -15,7 +15,7 @@ struct AnalyticsPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MeterChoice(title: tr("统计"), choices: AnalyticsSection.allCases, selection: $section, label: \.title, styled: true)
+            MeterChoice(title: tr("统计"), choices: AnalyticsSection.allCases, selection: $section, label: \.title)
                 .padding(.horizontal, layout.gutter)
                 .padding(.top, 6)
                 .padding(.bottom, 4)

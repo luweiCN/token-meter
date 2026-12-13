@@ -5,21 +5,38 @@ private var tokenUnit: String { mobileText(" Token", " tokens") }
 private var unknownPrice: String { mobileText("API 价格未知", "API price unknown") }
 
 struct QuotaEstimateSummary: View {
+    enum ComparisonSource {
+        case compute
+        case precomputed(QuotaComparison?)
+    }
+
+    private enum OverviewBadge {
+        case history
+        case comparison(QuotaComparison)
+        case danger
+    }
+
     let window: UsageReport.Quota.Window
     let date: Date
     var overview = false
     var wide = false
+    var narrow = false
     var cached = false
+    var comparison: ComparisonSource = .compute
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .title) private var overviewScale: CGFloat = 10
+    @ScaledMetric(relativeTo: .largeTitle) private var overviewBadgeScale: CGFloat = 9
 
     @ViewBuilder var body: some View {
-        if window.hasReset(at: date) {
-            MeterBadge(title: tr("待刷新"), size: overview ? 9 : 10, radius: overview ? 4 : 5)
+        if overview {
+            overviewBody
+        } else if window.hasReset(at: date) {
+            MeterBadge(title: tr("待刷新"), size: 10, radius: 5)
         } else if window.projection != nil {
             ViewThatFits(in: .horizontal) {
-                row(size: overview && !wide ? 10 : 11)
-                if overview && !wide { row(size: 9) }
+                row(size: 11)
                 VStack(alignment: .leading, spacing: 5) {
-                    amounts(size: overview && !wide ? 10 : 11)
+                    amounts(size: 11)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 0) { full.fixedSize(); Spacer(minLength: 4); badge.fixedSize() }
                         VStack(alignment: .leading, spacing: 5) { full; badge }
@@ -29,9 +46,9 @@ struct QuotaEstimateSummary: View {
             .monospacedDigit()
         } else if window.hasUnknownPrice {
             Text(unknownPrice).font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.warning)
-        } else if !overview, let previous = window.previousReading {
+        } else if let previous = window.previousReading {
             QuotaEarlierReading(reading: previous, detail: false)
-        } else if !overview && window.collecting && !cached {
+        } else if window.collecting && !cached {
             MeterBadge(title: tr("样本积累中"), size: 10, radius: 5)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         } else {
@@ -39,21 +56,173 @@ struct QuotaEstimateSummary: View {
         }
     }
 
+    private var overviewPrimarySize: CGFloat { wide ? overviewScale * 1.1 : overviewScale }
+    private var overviewTightSize: CGFloat { overviewScale * 0.9 }
+    private var overviewBadgeSize: CGFloat {
+        narrow || type.isAccessibilitySize ? overviewBadgeScale * 8.5 / 9 : overviewBadgeScale
+    }
+    private var overviewSingleLineMinHeight: CGFloat { narrow || type.isAccessibilitySize ? 0 : 18 }
+
+    private var overviewBadgeKind: OverviewBadge? {
+        if window.usesHistory { return .history }
+        let resolved: QuotaComparison? = switch comparison {
+        case .compute: QuotaComparison(window.basis)
+        case .precomputed(let value): value
+        }
+        if let resolved { return .comparison(resolved) }
+        if QuotaHealth(window, at: date) == .danger { return .danger }
+        return nil
+    }
+
+    @ViewBuilder private var overviewBody: some View {
+        if window.hasReset(at: date) {
+            MeterBadge(title: tr("待刷新"), size: overviewBadgeSize, radius: 4,
+                       ink: MeterColors.secondary, compact: !wide)
+                .frame(maxWidth: .infinity, minHeight: overviewSingleLineMinHeight, alignment: .leading)
+        } else if let value = window.projection, value.tokens != nil || value.costMicros != nil || window.hasUnknownPrice {
+            let prefix = wide ? mobileText("可用 ", "Available ") : ""
+            let tokens = value.tokens.map { prefix + (wide ? "≈ " : "") + UsageText.tokens($0, singleDay: true) + tokenUnit }
+            let cost = value.costMicros.map { (value.tokens == nil ? prefix : "") + UsageText.estimate($0, fractionDigits: 0...2) }
+            let unknown = value.costMicros == nil && window.hasUnknownPrice
+            let badgeKind = overviewBadgeKind
+            let amountGap: CGFloat = type.isAccessibilitySize ? 8 : wide ? 7 : 5
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 0) {
+                    overviewAmounts(tokens: tokens, cost: cost, unknown: unknown,
+                                    size: overviewPrimarySize, gap: amountGap)
+                    if let badgeKind {
+                        Spacer(minLength: 4)
+                        overviewBadge(badgeKind).fixedSize()
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: overviewSingleLineMinHeight, alignment: .leading)
+                if !wide && !narrow && !type.isAccessibilitySize, let badgeKind {
+                    HStack(alignment: .center, spacing: 0) {
+                        overviewAmounts(tokens: tokens, cost: cost, unknown: unknown,
+                                        size: overviewTightSize, gap: 4)
+                        Spacer(minLength: 4)
+                        overviewBadge(badgeKind).fixedSize()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: overviewSingleLineMinHeight, alignment: .leading)
+                }
+                if !narrow, let badgeKind, tokens != nil, cost != nil || unknown {
+                    VStack(alignment: .leading, spacing: 2) {
+                        overviewAmounts(tokens: tokens, cost: cost, unknown: unknown,
+                                        size: overviewPrimarySize, gap: amountGap)
+                        overviewBadge(badgeKind).fixedSize()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let tokens {
+                        Text(tokens)
+                            .font(.system(size: overviewPrimarySize, weight: .semibold))
+                            .foregroundStyle(MeterColors.token)
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    if let cost {
+                        Text(cost)
+                            .font(.system(size: overviewPrimarySize, weight: .semibold,
+                                          design: narrow || type.isAccessibilitySize ? .monospaced : .default))
+                            .foregroundStyle(MeterColors.cost)
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                    } else if unknown {
+                        Text(unknownPrice)
+                            .font(.system(size: overviewPrimarySize, weight: .semibold))
+                            .foregroundStyle(MeterColors.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let badgeKind {
+                        overviewBadge(badgeKind)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .monospacedDigit()
+        } else if window.hasUnknownPrice {
+            let badgeKind = overviewBadgeKind
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 0) {
+                    Text(unknownPrice)
+                        .font(.system(size: overviewPrimarySize, weight: .medium))
+                        .foregroundStyle(MeterColors.warning)
+                        .fixedSize()
+                    if let badgeKind {
+                        Spacer(minLength: 4)
+                        overviewBadge(badgeKind).fixedSize()
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: overviewSingleLineMinHeight, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(unknownPrice)
+                        .font(.system(size: overviewPrimarySize, weight: .medium))
+                        .foregroundStyle(MeterColors.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let badgeKind {
+                        overviewBadge(badgeKind)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .monospacedDigit()
+        } else if let badgeKind = overviewBadgeKind {
+            overviewBadge(badgeKind)
+                .frame(maxWidth: .infinity, minHeight: overviewSingleLineMinHeight, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func overviewAmounts(tokens: String?, cost: String?, unknown: Bool,
+                                              size: CGFloat, gap: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: gap) {
+            if let tokens {
+                Text(tokens)
+                    .font(.system(size: size, weight: .semibold))
+                    .foregroundStyle(MeterColors.token)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            if let cost {
+                Text(cost)
+                    .font(.system(size: size, weight: .semibold,
+                                  design: narrow || type.isAccessibilitySize ? .monospaced : .default))
+                    .foregroundStyle(MeterColors.cost)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else if unknown {
+                Text(unknownPrice)
+                    .font(.system(size: size, weight: .semibold))
+                    .foregroundStyle(MeterColors.warning)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+    }
+
+    @ViewBuilder private func overviewBadge(_ kind: OverviewBadge) -> some View {
+        switch kind {
+        case .history:
+            MeterBadge(title: historyLabel, size: overviewBadgeSize, radius: wide ? 5 : 4,
+                       ink: MeterColors.secondary, compact: !wide)
+        case .comparison(let comparison):
+            comparisonBadge(comparison, size: overviewBadgeSize, radius: wide ? 5 : 4, compact: !wide)
+        case .danger:
+            MeterBadge(title: tr("低余量"), tone: .danger, size: overviewBadgeSize,
+                       radius: wide ? 5 : 4, compact: !wide)
+        }
+    }
+
     private func row(size: CGFloat) -> some View {
         HStack(spacing: 0) {
             amounts(size: size).fixedSize()
-            if !overview { full.fixedSize().padding(.leading, 6) }
+            full.fixedSize().padding(.leading, 6)
             Spacer(minLength: 4)
             badge.fixedSize()
         }
     }
 
     private func amounts(size: CGFloat) -> some View {
-        QuotaAvailable(window: window, size: size, overview: overview, wide: wide)
+        QuotaAvailable(window: window, size: size)
     }
 
     @ViewBuilder private var full: some View {
-        if !overview, let value = window.projection {
+        if let value = window.projection {
             let amount = value.fullCostMicros.map { UsageText.estimate($0, fractionDigits: 0...2) }
                 ?? value.fullTokens.map { "≈ " + UsageText.tokens($0, singleDay: true) + tokenUnit }
             if let amount {
@@ -66,23 +235,21 @@ struct QuotaEstimateSummary: View {
 
     @ViewBuilder private var badge: some View {
         if window.usesHistory {
-            MeterBadge(title: historyLabel, size: overview ? 9 : 10, radius: overview && !wide ? 4 : 5,
-                       ink: MeterColors.secondary, compact: overview && !wide)
+            MeterBadge(title: historyLabel, size: 10, radius: 5, ink: MeterColors.secondary)
         } else if let comparison = QuotaComparison(window.basis) {
             comparisonBadge(comparison)
-        } else if overview && QuotaHealth(window, at: date) == .danger {
-            MeterBadge(title: tr("低余量"), tone: .danger, size: 9, radius: wide ? 5 : 4, compact: !wide)
         }
     }
 
-    private func comparisonBadge(_ comparison: QuotaComparison) -> some View {
+    private func comparisonBadge(_ comparison: QuotaComparison, size: CGFloat = 10,
+                                 radius: CGFloat = 5, compact: Bool = false) -> some View {
         let value = (comparison.deltaPercent / 100).formatted(
             .percent.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)).locale(MobileStrings.locale)
         )
         let count = comparison.referenceRounds
         let title = comparison.isStable ? tr("稳定 \(value)") : mobileText("较近\(count)轮 \(value)", "\(value) vs. last \(count)")
         return MeterBadge(title: title, tone: comparison.isShrink ? .warning : .success,
-                          size: overview ? 9 : 10, radius: overview && !wide ? 4 : 5, compact: overview && !wide)
+                          size: size, radius: radius, compact: compact)
     }
 }
 
@@ -90,12 +257,9 @@ struct QuotaAvailable: View {
     @Environment(\.dynamicTypeSize) private var type
     let window: UsageReport.Quota.Window
     let size: CGFloat
-    var overview = false
-    var wide = false
     var detail = false
     private var spacing: CGFloat {
-        if overview { return wide ? 7 : size == 9 ? 4 : 5 }
-        return detail && !window.usesHistory ? 5 : 6
+        detail && !window.usesHistory ? 5 : 6
     }
 
     var body: some View {
@@ -115,18 +279,16 @@ struct QuotaAvailable: View {
     }
 
     @ViewBuilder private func amounts(_ value: QuotaValuation) -> some View {
-        let prefix = overview && !wide ? "" : mobileText("可用 ", "Available ")
+        let prefix = mobileText("可用 ", "Available ")
         if let tokens = value.tokens {
-            Text(prefix + (overview && !wide ? "" : "≈ ") + UsageText.tokens(tokens, singleDay: true) + tokenUnit)
+            Text(prefix + "≈ " + UsageText.tokens(tokens, singleDay: true) + tokenUnit)
                 .foregroundStyle(MeterColors.token).lineLimit(1).minimumScaleFactor(0.7)
         }
         if let cost = value.costMicros {
             HStack(spacing: spacing) {
                 Text((value.tokens == nil ? prefix : "") + UsageText.estimate(cost, fractionDigits: 0...2))
                     .foregroundStyle(MeterColors.cost).lineLimit(1).minimumScaleFactor(0.7)
-                if !overview {
-                    MeterAPIBadge(size: detail ? (window.usesHistory ? 9.5 : 8) : 9)
-                }
+                MeterAPIBadge(size: detail ? (window.usesHistory ? 9.5 : 8) : 9)
             }
             if detail && value.tokens == nil {
                 Text(mobileText("暂无 Token 估值", "Token estimate unavailable"))

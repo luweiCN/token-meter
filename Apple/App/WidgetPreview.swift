@@ -58,7 +58,7 @@ struct WidgetPreview: View {
 
     var body: some View {
         MeterScroll(layout: layout, spacing: 10) {
-            MeterChoice(title: tr("预览外观"), choices: Appearance.allCases, selection: $appearance, label: \.title, styled: true)
+            MeterChoice(title: tr("预览外观"), choices: Appearance.allCases, selection: $appearance, label: \.title)
             if showsExample { MeterBadge(title: tr("示例数据")) }
             switch appearance {
             case .color, .tinted:

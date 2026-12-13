@@ -221,7 +221,7 @@ private struct CodexAutoSheet: View {
         let state = auto.state(for: entry, source: source)
         let name = source?.name ?? tr("未连接")
         VStack(spacing: 0) {
-            MeterDrawerBar(compact: true, solid: true) {
+            MeterDrawerBar(metrics: .resetSettings, solid: true) {
                 Text(resetCardsTitle).font(.system(size: heading, weight: .bold))
                     .accessibilityAddTraits(.isHeader).accessibilityFocused($titleFocused)
                     .fixedSize(horizontal: false, vertical: true)

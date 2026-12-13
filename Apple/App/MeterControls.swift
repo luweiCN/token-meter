@@ -12,13 +12,15 @@ struct MeterCard: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
     var hero = false
     var padding: CGFloat = 14
+    var horizontalPadding: CGFloat? = nil
     var radius: CGFloat = Self.cornerRadius
     var border: Color? = nil
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         content
-            .padding(padding)
+            .padding(.vertical, padding)
+            .padding(.horizontal, horizontalPadding ?? padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(hero ? MeterColors.hero : MeterColors.surface, in: shape)
             .overlay {
@@ -31,6 +33,7 @@ struct MeterCard: ViewModifier {
 struct MeterCardPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.85 : 1)
@@ -334,9 +337,30 @@ struct MeterFeedback<Shape: InsettableShape, Icon: View>: View {
     }
 }
 
+struct MeterDrawerBarMetrics {
+    var top: CGFloat
+    var minHeight: CGFloat
+    var bottom: CGFloat
+    var leading: CGFloat
+    var trailing: CGFloat
+    var spacing: CGFloat = 8
+    var dividerInset: CGFloat = 0
+
+    static let regular = Self(top: 16, minHeight: 48, bottom: 8, leading: 16, trailing: 16)
+    static let compact = Self(top: 14, minHeight: 48, bottom: 0, leading: 16, trailing: 16)
+    static let editor = Self(top: 14, minHeight: 56, bottom: 0, leading: 16, trailing: 16)
+    static let windowDetail = Self(top: 12, minHeight: 44, bottom: 4, leading: 16, trailing: 16, spacing: 9)
+    static let resetSettings = Self(top: 12, minHeight: 48, bottom: 0, leading: 16, trailing: 9)
+
+    static func timeRange(narrow: Bool) -> Self {
+        let edge: CGFloat = narrow ? 12 : 16
+        return Self(top: 14, minHeight: 49, bottom: 4, leading: edge, trailing: edge, spacing: 8, dividerInset: edge)
+    }
+}
+
 struct MeterDrawerBar<Content: View>: View {
     var showsClose = true
-    var compact = false
+    var metrics: MeterDrawerBarMetrics = .regular
     var reservesGrabber = true
     var solid = false
     @ViewBuilder var content: Content
@@ -344,40 +368,37 @@ struct MeterDrawerBar<Content: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        HStack(spacing: 9) {
-            content
-            if showsClose {
-                Button(action: { dismiss() }) {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .frame(width: 30, height: 30)
-                        .background(MeterColors.raised, in: .circle)
-                        .overlay(Circle().strokeBorder(MeterColors.edge))
-                        .frame(width: 36, height: 36, alignment: .trailing)
-                        .contentShape(Rectangle().inset(by: -4))
+        VStack(spacing: 0) {
+            HStack(spacing: metrics.spacing) {
+                content
+                if showsClose {
+                    Button(action: { dismiss() }) {
+                        MeterRoundActionIcon(symbol: "xmark")
+                    }
+                    .buttonStyle(MeterGlassButtonStyle())
+                    .accessibilityLabel(tr("关闭"))
+                    .keyboardShortcut(.cancelAction)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tr("关闭"))
-                .keyboardShortcut(.cancelAction)
             }
-        }
             .font(.headline)
             .foregroundStyle(MeterColors.title)
-            .frame(maxWidth: .infinity, minHeight: compact ? 36 : 40, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.top, reservesGrabber ? (compact ? 16 : 18) : 9)
-            .padding(.bottom, compact ? 9 : 10)
-            .background {
-                if solid || reduceTransparency {
-                    MeterColors.canvas.ignoresSafeArea(edges: .top)
-                } else {
-                    Rectangle().fill(.regularMaterial)
-                        .overlay(MeterColors.canvas.opacity(0.58))
-                        .ignoresSafeArea(edges: .top)
-                }
+            .frame(maxWidth: .infinity, minHeight: metrics.minHeight, alignment: .leading)
+            .padding(.leading, metrics.leading)
+            .padding(.trailing, metrics.trailing)
+            .padding(.top, reservesGrabber ? metrics.top : 6)
+            .padding(.bottom, metrics.bottom)
+            MeterDivider()
+                .padding(.horizontal, metrics.dividerInset)
+        }
+        .background {
+            if solid || reduceTransparency {
+                MeterColors.canvas.ignoresSafeArea(edges: .top)
+            } else {
+                Rectangle().fill(.regularMaterial)
+                    .overlay(MeterColors.canvas.opacity(0.58))
+                    .ignoresSafeArea(edges: .top)
             }
-            .overlay(alignment: .bottom) { MeterDivider() }
+        }
     }
 }
 
@@ -508,29 +529,57 @@ extension MeterNotice where Actions == EmptyView {
 }
 
 struct MeterChoice<Value: Hashable>: View {
+    enum Density {
+        case standard, raised, compact
+    }
+
     let title: String
     let choices: [Value]
     @Binding var selection: Value
     let label: (Value) -> String
-    var compact = false
-    var styled = false
-    var prominent = false
-    var raised = false
+    var density: Density = .standard
     var scrollable = false
 
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var segmentHeight: CGFloat { compact ? 24 : raised ? 32 : 34 }
-    private var segmentFont: CGFloat { compact ? 11.5 : raised ? 12.5 : scrollable ? 13 : 13.5 }
-    private var segmentRadius: CGFloat { compact ? 6 : 8 }
-    private var trackRadius: CGFloat { compact ? 8 : raised ? 10 : 11 }
+    private var segmentHeight: CGFloat {
+        switch density {
+        case .standard: 34
+        case .raised: 32
+        case .compact: 24
+        }
+    }
+
+    private var segmentFont: CGFloat {
+        switch density {
+        case .standard: scrollable ? 13 : 13.5
+        case .raised: 12.5
+        case .compact: 11.5
+        }
+    }
+
+    private var segmentRadius: CGFloat { density == .compact ? 6 : 8 }
+
+    private var trackRadius: CGFloat {
+        switch density {
+        case .standard: 11
+        case .raised: 10
+        case .compact: 8
+        }
+    }
+
+    private var trackPadding: CGFloat { density == .standard ? 4 : 3 }
+    private var horizontalPadding: CGFloat { scrollable ? 12 : density == .compact ? 9 : 8 }
 
     var body: some View {
         if type.isAccessibilitySize {
-            picker.pickerStyle(.menu).controlSize(.large)
-        } else if styled {
+            picker
+                .pickerStyle(.menu)
+                .controlSize(.large)
+                .frame(minHeight: 44)
+        } else {
             Group {
                 if scrollable {
                     ScrollViewReader { proxy in
@@ -545,18 +594,17 @@ struct MeterChoice<Value: Hashable>: View {
                     segments
                 }
             }
-            .padding(compact || raised ? 3 : 4)
-            .background(compact || raised ? MeterColors.raised : MeterColors.surface, in: .rect(cornerRadius: trackRadius))
+            .padding(trackPadding)
+            .background(density == .standard ? MeterColors.surface : MeterColors.raised, in: .rect(cornerRadius: trackRadius))
             .overlay {
-                if !compact && !raised { RoundedRectangle(cornerRadius: trackRadius).strokeBorder(MeterColors.line) }
+                if density == .standard {
+                    RoundedRectangle(cornerRadius: trackRadius)
+                        .strokeBorder(MeterColors.line)
+                        .allowsHitTesting(false)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(title)
-        } else {
-            picker.pickerStyle(.segmented)
-                .controlSize(compact ? .small : .large)
-                .fixedSize(horizontal: compact, vertical: false)
-                .frame(minHeight: compact ? 34 : 44)
         }
     }
 
@@ -570,9 +618,8 @@ struct MeterChoice<Value: Hashable>: View {
 
     private func segment(_ value: Value) -> some View {
         let chosen = selection == value
-        let flatSelection = prominent && raised
         let shape = RoundedRectangle(cornerRadius: segmentRadius)
-        let fill = prominent ? MeterColors.primary : scheme == .light ? Color.white : raised ? MeterColors.surface : MeterColors.raised
+        let naturalWidth = density == .compact || scrollable
         return Button {
             selection = value
         } label: {
@@ -580,20 +627,20 @@ struct MeterChoice<Value: Hashable>: View {
                 .font(.system(size: segmentFont, weight: chosen ? .semibold : .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .fixedSize(horizontal: scrollable, vertical: false)
-                .padding(.horizontal, scrollable ? 12 : compact ? 9 : 8)
-                .frame(maxWidth: compact || scrollable ? nil : .infinity)
+                .fixedSize(horizontal: naturalWidth, vertical: false)
+                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: naturalWidth ? nil : .infinity)
                 .frame(height: segmentHeight)
-                .foregroundStyle(chosen ? (prominent ? MeterColors.onPrimary : compact ? MeterColors.token : MeterColors.title) : MeterColors.muted)
+                .foregroundStyle(chosen ? MeterColors.onPrimary : MeterColors.muted)
                 .background {
                     if chosen {
-                        shape.fill(fill)
-                            .shadow(color: scheme == .light && !flatSelection ? .black.opacity(0.07) : .clear, radius: 2, y: 1)
+                        shape.fill(MeterColors.primary)
+                            .shadow(color: scheme == .light ? .black.opacity(0.07) : .clear, radius: 2, y: 1)
                     }
                 }
                 .overlay {
-                    if chosen && !flatSelection && !compact && scheme == .dark {
-                        shape.strokeBorder(MeterColors.edge)
+                    if chosen && scheme == .dark {
+                        shape.strokeBorder(MeterColors.edge).allowsHitTesting(false)
                     }
                 }
                 .contentShape(.rect)
@@ -611,25 +658,118 @@ struct MeterChoice<Value: Hashable>: View {
     }
 }
 
+struct MeterGlassSurface<SurfaceShape: InsettableShape>: ViewModifier {
+    let shape: SurfaceShape
+    var prominent = false
+    var loading = false
+    var interactive = true
+
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var disabledAppearance: Bool { !enabled && !loading }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if disabledAppearance {
+            content
+                .foregroundStyle(MeterColors.muted)
+                .background(MeterColors.raised, in: shape)
+                .overlay {
+                    shape.strokeBorder(MeterColors.line).allowsHitTesting(false)
+                }
+        } else if !reduceTransparency, #available(iOS 26.0, *) {
+            let glass = (prominent ? Glass.regular.tint(MeterColors.primary) : Glass.regular).interactive(interactive)
+            content
+                .foregroundStyle(prominent ? MeterColors.onPrimary : MeterColors.title)
+                .glassEffect(glass, in: shape)
+        } else {
+            content
+                .foregroundStyle(prominent ? MeterColors.onPrimary : MeterColors.title)
+                .background(prominent ? MeterColors.primary : MeterColors.surface, in: shape)
+                .overlay {
+                    shape.strokeBorder(prominent ? MeterColors.primary : MeterColors.edge)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+}
+
+struct MeterGlassButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        if !reduceTransparency, #available(iOS 26.0, *) {
+            configuration.label
+        } else {
+            configuration.label
+                .opacity(configuration.isPressed ? 0.82 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+        }
+    }
+}
+
 struct MeterRoundActionIcon: View {
     let symbol: String
     var prominent = false
     var loading = false
+    var interactive = true
 
     var body: some View {
-        Group {
+        ZStack {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .opacity(loading ? 0 : 1)
             if loading {
-                ProgressView().controlSize(.mini)
-            } else {
-                Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(prominent ? MeterColors.onPrimary : MeterColors.title)
             }
         }
-        .foregroundStyle(prominent ? MeterColors.onPrimary : MeterColors.secondary)
-        .frame(width: 32, height: 32)
-        .background(prominent ? MeterColors.primary : MeterColors.surface, in: .circle)
-        .overlay(Circle().strokeBorder(prominent ? MeterColors.primary : MeterColors.line))
+        .frame(width: 18, height: 18)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(width: 44, height: 44)
-        .contentShape(.rect)
+        .modifier(MeterGlassSurface(shape: Circle(), prominent: prominent, loading: loading, interactive: interactive))
+        .contentShape(Circle())
+    }
+}
+
+struct MeterCapsuleActionLabel: View {
+    let title: String
+    var symbol: String? = nil
+    var prominent = false
+    var loading = false
+    var horizontalPadding: CGFloat = 12
+    var interactive = true
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let symbol {
+                ZStack {
+                    Image(systemName: symbol)
+                        .font(.system(size: 18, weight: .medium))
+                        .opacity(loading ? 0 : 1)
+                    if loading {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(prominent ? MeterColors.onPrimary : MeterColors.title)
+                    }
+                }
+                .frame(width: 18, height: 18)
+                .accessibilityHidden(true)
+            }
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, horizontalPadding)
+        .frame(minWidth: 44)
+        .frame(height: 44)
+        .fixedSize(horizontal: true, vertical: false)
+        .modifier(MeterGlassSurface(shape: Capsule(), prominent: prominent, loading: loading, interactive: interactive))
+        .contentShape(Capsule())
     }
 }
 
@@ -695,7 +835,7 @@ struct MeterMenuChoice<Value: Hashable>: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(MeterColors.token)
             .lineLimit(1)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .accessibilityLabel(title)

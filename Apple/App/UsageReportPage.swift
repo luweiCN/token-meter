@@ -65,11 +65,15 @@ struct UsageReportPage: View {
         .task(id: model.snapshot?.receivedAt) { await loadMonthly() }
         .toolbar {
             if let comparison {
-                if #available(iOS 26, *) {
-                    ToolbarItem(placement: .topBarTrailing) { shareButton(comparison) }
-                        .sharedBackgroundVisibility(.hidden)
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) { shareButton(comparison) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if #available(iOS 26, *) {
+                        shareButton(comparison, nativeGlass: true)
+                            .buttonStyle(.glassProminent)
+                            .tint(MeterColors.primary)
+                    } else {
+                        shareButton(comparison, nativeGlass: false)
+                            .buttonStyle(MeterGlassButtonStyle())
+                    }
                 }
             }
         }
@@ -82,22 +86,35 @@ struct UsageReportPage: View {
         }
     }
 
-    private func shareButton(_ comparison: UsageComparison) -> some View {
+    private func shareButton(_ comparison: UsageComparison, nativeGlass: Bool) -> some View {
         let title = period == .monthly ? mobileText("分享月报", "Share Month") : mobileText("分享周报", "Share Week")
         return Button {
             if let image = UsageReportImage(comparison: comparison, scheme: scheme).render() {
                 sharedReport = SharedReport(image: image)
             } else { shareFailed = true }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "square.and.arrow.up").accessibilityHidden(true)
+            let content = HStack(spacing: 6) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 18, weight: .medium))
+                    .accessibilityHidden(true)
                 Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
             }
-            .font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.onPrimary)
-            .padding(.horizontal, 10).frame(height: 30).background(MeterColors.primary, in: .capsule)
+            .foregroundStyle(MeterColors.onPrimary)
             .fixedSize(horizontal: true, vertical: false)
+            if nativeGlass {
+                content
+            } else {
+                content
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .background(MeterColors.primary, in: .capsule)
+                    .contentShape(Capsule())
+            }
         }
-        .buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier("share-usage-report")
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("share-usage-report")
     }
 
     private func loadMonthly() async {

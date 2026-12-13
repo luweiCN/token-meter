@@ -24,29 +24,60 @@ private struct QuotaItem: Identifiable {
 }
 
 struct QuotaSummary: View {
+    private struct CardEntry: Identifiable {
+        let quota: UsageReport.Quota
+        let window: UsageReport.Quota.Window?
+        let label: String?
+        let comparison: QuotaComparison?
+        var id: String { quota.id }
+    }
+
     let snapshot: UsageSnapshot
     let date: Date
     let layout: MobileLayout
     let open: (QuotaWindowReference) -> Void
     @AppStorage(QuotaDisplayOrder.key) private var preferences = Data()
+    @ScaledMetric(relativeTo: .title) private var titleScale: CGFloat = 12
+    @ScaledMetric(relativeTo: .largeTitle) private var compactScale: CGFloat = 10
+
+    private var accessibility: Bool { layout.type.isAccessibilitySize }
+    private var narrow: Bool { layout.width <= 350 && !accessibility }
+    private var stackedHeader: Bool { narrow || accessibility }
+    private var providerFontSize: CGFloat { narrow ? titleScale * 11 / 12 : titleScale }
+    private var windowFontSize: CGFloat { narrow ? compactScale * 9.5 / 10 : compactScale }
+    private var readingFontSize: CGFloat {
+        if accessibility { return compactScale * 1.8 }
+        if layout.columns { return compactScale * 2.2 }
+        return narrow ? compactScale * 1.7 : compactScale * 2
+    }
+    private var headerMinHeight: CGFloat { stackedHeader ? 0 : (layout.columns ? 18 : 17) }
+    private var readingMinHeight: CGFloat { accessibility ? 0 : (layout.columns ? 28 : narrow ? 23 : 26) }
+    private var estimateMinHeight: CGFloat { accessibility ? compactScale * 1.8 : 18 }
 
     var body: some View {
         let report = snapshot.report
         let accounts = report.quotaAccounts
-        let rows = QuotaDisplayOrder(preferences).accounts(in: report, at: date).prefix(4)
+        let entries = QuotaDisplayOrder(preferences).accounts(in: report, at: date).prefix(4).map { quota in
+            let window = quota.summaryWindow(at: date)
+            let comparison = window.flatMap { !$0.hasReset(at: date) && !$0.usesHistory ? QuotaComparison($0.basis) : nil }
+            return CardEntry(quota: quota, window: window,
+                             label: report.quotaLabel(quota, among: accounts),
+                             comparison: comparison)
+        }
         Group {
-            if rows.isEmpty {
+            if entries.isEmpty {
                 MeterMeta(tr("暂无套餐额度")).modifier(MeterCard())
             } else {
                 let gap: CGFloat = layout.columns ? 10 : 8
-                let columns = Array(repeating: GridItem(.flexible(), spacing: gap), count: layout.type.isAccessibilitySize ? 1 : 2)
+                let columns = Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top),
+                                    count: accessibility ? 1 : 2)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: gap) {
-                    ForEach(rows) { quota in
-                        let window = quota.summaryWindow(at: date)
+                    ForEach(entries) { entry in
                         Button {
-                            open(QuotaWindowReference(account: quota.id, window: window?.id, isBalance: window == nil))
+                            open(QuotaWindowReference(account: entry.quota.id, window: entry.window?.id,
+                                                      isBalance: entry.window == nil))
                         } label: {
-                            quotaCard(quota, window: window, label: report.quotaLabel(quota, among: accounts))
+                            quotaCard(entry, among: entries)
                                 .contentShape(.rect)
                         }
                         .buttonStyle(MeterCardPressStyle())
@@ -58,48 +89,141 @@ struct QuotaSummary: View {
         .accessibilityIdentifier("overview-quota-summary")
     }
 
-    private func quotaCard(_ quota: UsageReport.Quota, window: UsageReport.Quota.Window?, label: String?) -> some View {
-        let amount = window.map(quotaAmount) ?? quota.balance.map { QuotaBalanceLine.formattedBalance($0, quota: quota) } ?? tr("未知")
-        let ink = window.map { quotaTone($0, at: date).ink } ?? (quota.balance == nil ? MeterColors.muted : MeterColors.cost)
-        let period = window.map(quota.displayName(for:)) ?? (quota.balance == nil ? tr("余量") : quota.isCreditBalance ? tr("积分余额") : tr("账户余额"))
-        let countdown = window?.resetDate.flatMap { $0 > date ? MeterDate.remaining(until: $0, from: date, compact: true) : nil }
+    private func quotaCard(_ entry: CardEntry, among entries: [CardEntry]) -> some View {
+        let ink = cardInk(entry)
         return VStack(alignment: .leading, spacing: layout.columns ? 7 : 6) {
-            HStack(spacing: 4) {
-                Circle().fill(MeterColors.provider(quota.provider)).frame(width: 6, height: 6)
-                Text(accountTitle(quota, label: label))
-                    .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 1)
-                Text(window.map {
-                    if let pool = AntigravityQuotaPool(window: $0.id) { return pool.title + (layout.columns ? " · " + quota.shortWindow($0) : "") }
-                    return layout.columns ? windowTitle(quota, $0) : quota.shortWindow($0)
-                } ?? period)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(MeterColors.muted).lineLimit(1).minimumScaleFactor(0.8)
+            alignedSlot(for: entry, among: entries, alignment: stackedHeader ? .topLeading : .leading,
+                        minHeight: headerMinHeight) { headerSlot($0) }
+            alignedSlot(for: entry, among: entries, alignment: .leading,
+                        minHeight: readingMinHeight) { readingSlot($0) }
+            QuotaMeter(fraction: (entry.window?.remainingPercent ?? 0) / 100, ink: ink,
+                       height: layout.columns ? 6 : 5)
+            alignedSlot(for: entry, among: entries, alignment: .topLeading,
+                        minHeight: estimateMinHeight) { estimateSlot($0) }
+        }
+        .foregroundStyle(MeterColors.title)
+        .padding(.horizontal, layout.columns ? 13 : accessibility ? 12 : 11)
+        .padding(.vertical, layout.columns || accessibility ? 11 : 10)
+        .modifier(MeterCard(padding: 0, radius: 14))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("overview-quota-account-" + entry.quota.id)
+    }
+
+    private func alignedSlot<Content: View>(
+        for entry: CardEntry,
+        among entries: [CardEntry],
+        alignment: Alignment,
+        minHeight: CGFloat,
+        @ViewBuilder content: @escaping (CardEntry) -> Content
+    ) -> some View {
+        // Hidden peers share the exact column width so all cards align each slot in one layout pass without state feedback loops.
+        ZStack(alignment: alignment) {
+            ForEach(entries.filter { $0.id != entry.id }) { peer in
+                content(peer)
+                    .hidden()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(amount).font(.system(size: layout.columns ? 22 : 20, weight: .bold, design: .monospaced))
-                    .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.7)
-                    .accessibilityLabel(window.map { $0.usesHistory && QuotaHealth($0, at: date) == .danger } == true
-                                        ? amount + " · " + tr("低余量") : amount)
+            content(entry)
+        }
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: alignment)
+    }
+
+    private func cardInk(_ entry: CardEntry) -> Color {
+        entry.window.map { quotaTone($0, at: date).ink }
+            ?? (entry.quota.balance == nil ? MeterColors.muted : MeterColors.cost)
+    }
+
+    @ViewBuilder private func headerSlot(_ entry: CardEntry) -> some View {
+        let quota = entry.quota
+        let window = entry.window
+        let period = window.map {
+            if let pool = AntigravityQuotaPool(window: $0.id) {
+                return pool.title + (layout.columns ? " · " + quota.shortWindow($0) : "")
+            }
+            return layout.columns ? windowTitle(quota, $0) : quota.shortWindow($0)
+        } ?? (quota.balance == nil ? tr("余量") : quota.isCreditBalance ? tr("积分余额") : tr("账户余额"))
+        let providerRow = HStack(spacing: stackedHeader ? 4 : layout.columns ? 6 : 5) {
+            Circle().fill(MeterColors.provider(quota.provider)).frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(accountTitle(quota, label: entry.label))
+                .font(.system(size: providerFontSize, weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+        }
+        let periodLabel = Text(period)
+            .font(.system(size: windowFontSize, weight: .medium,
+                          design: !layout.columns && !stackedHeader ? .monospaced : .default))
+            .foregroundStyle(MeterColors.muted)
+            .lineLimit(1).minimumScaleFactor(0.8)
+        if stackedHeader {
+            VStack(alignment: .leading, spacing: 2) {
+                providerRow
+                periodLabel
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .center, spacing: 4) {
+                providerRow
                 Spacer(minLength: 1)
-                if let countdown {
-                    Text(countdown + mobileText("重置", layout.columns ? " reset" : ""))
-                        .font(.system(size: 10, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(window.map { quotaTone($0, at: date) == .danger } == true ? MeterColors.danger : MeterColors.muted)
+                periodLabel.layoutPriority(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func readingSlot(_ entry: CardEntry) -> some View {
+        let quota = entry.quota
+        let window = entry.window
+        let amount = window.map(quotaAmount)
+            ?? quota.balance.map { QuotaBalanceLine.formattedBalance($0, quota: quota) }
+            ?? tr("未知")
+        let ink = cardInk(entry)
+        let countdown = window?.resetDate.flatMap { $0 > date ? MeterDate.remaining(until: $0, from: date, compact: true) : nil }
+        let readingLabel = Text(amount)
+            .font(.system(size: readingFontSize, weight: .bold, design: .monospaced))
+            .foregroundStyle(ink)
+            .accessibilityLabel(window.map { $0.usesHistory && QuotaHealth($0, at: date) == .danger } == true
+                                ? amount + " · " + tr("低余量") : amount)
+        let countdownText = countdown.map { $0 + mobileText("重置", layout.columns ? " reset" : "") }
+        let countdownInk = window.map { quotaTone($0, at: date) == .danger } == true ? MeterColors.danger : MeterColors.muted
+        let countdownFont: Font = .system(size: compactScale, weight: .medium,
+                                          design: stackedHeader ? .monospaced : .default)
+        if accessibility, let countdownText {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 4) {
+                    readingLabel.fixedSize()
+                    Spacer(minLength: 1)
+                    Text(countdownText).font(countdownFont).monospacedDigit()
+                        .foregroundStyle(countdownInk).fixedSize()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    readingLabel.lineLimit(1).minimumScaleFactor(0.7)
+                    Text(countdownText).font(countdownFont).monospacedDigit()
+                        .foregroundStyle(countdownInk).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(alignment: .center, spacing: 4) {
+                readingLabel.lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 1)
+                if let countdownText {
+                    Text(countdownText).font(countdownFont).monospacedDigit()
+                        .foregroundStyle(countdownInk)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
-            QuotaMeter(fraction: (window?.remainingPercent ?? 0) / 100, ink: ink, height: layout.columns ? 6 : 5)
-            if let window {
-                QuotaEstimateSummary(window: window, date: date, overview: true, wide: layout.columns)
-                    .frame(minHeight: 14)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(MeterColors.title)
-        .padding(.horizontal, layout.columns ? 13 : 11).padding(.vertical, layout.columns ? 11 : 10)
-        .modifier(MeterCard(padding: 0, radius: 14))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("overview-quota-account-" + quota.id)
+    }
+
+    @ViewBuilder private func estimateSlot(_ entry: CardEntry) -> some View {
+        if let window = entry.window {
+            QuotaEstimateSummary(window: window, date: date, overview: true,
+                                 wide: layout.columns, narrow: narrow,
+                                 comparison: .precomputed(entry.comparison))
+        }
     }
 }
 
@@ -448,6 +572,7 @@ struct QuotaDetailSheet: View {
     let model: MobileModel
     let reference: QuotaWindowReference
 
+    @Environment(\.dynamicTypeSize) private var type
     @State private var scope: Scope?
     @State private var narrow = false
     @State private var detent: PresentationDetent = .large
@@ -518,15 +643,33 @@ struct QuotaDetailSheet: View {
         }
         .modifier(MeterScrollMotion())
         .safeAreaInset(edge: .top, spacing: 0) {
-            MeterDrawerBar(compact: true, solid: true) {
+            MeterDrawerBar(metrics: .windowDetail, solid: true) {
                 Circle().fill(MeterColors.provider(account.provider)).frame(width: 8, height: 8)
                     .accessibilityHidden(true)
-                Text(accountTitle(account, label: report.quotaLabel(account, among: report.quotaAccounts)))
-                    .font(.system(size: 16, weight: .bold)).lineLimit(1).truncationMode(.middle)
+                let title = Text(accountTitle(account, label: report.quotaLabel(account, among: report.quotaAccounts)))
+                    .font(.system(size: 16, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("quota-window-heading")
-                Text(mobileText("窗口详情", "Window details"))
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(MeterColors.muted).lineLimit(1)
+                let subtitle = Text(mobileText("窗口详情", "Window details"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(MeterColors.muted)
+                if type.isAccessibilitySize {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 9) {
+                            title.fixedSize()
+                            subtitle.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            title.fixedSize(horizontal: false, vertical: true)
+                            subtitle.fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 9) {
+                        title.lineLimit(1).truncationMode(.middle)
+                        subtitle.lineLimit(1).fixedSize()
+                    }
+                }
                 Spacer(minLength: 0)
             }
         }
@@ -540,7 +683,7 @@ struct QuotaDetailSheet: View {
             return windowTitle(account, window)
         }
         return MeterChoice(title: tr("额度窗口"), choices: choices, selection: selection, label: title,
-                           styled: true, prominent: true, scrollable: choices.count > 2)
+                           scrollable: choices.count > 2)
             .accessibilityIdentifier("quota-window-choice")
     }
 }

@@ -6,6 +6,8 @@ struct DeviceDetail: View {
     let deviceID: String
     @State private var period: DeviceUsagePeriod
     @State private var metric: UsageMetric = .tokens
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .title2) private var headingSize = 22.0
 
     init(model: MobileModel, layout: MobileLayout, deviceID: String, period: DeviceUsagePeriod) {
         self.model = model
@@ -19,11 +21,25 @@ struct DeviceDetail: View {
             if let snapshot = model.snapshot,
                let device = snapshot.report.devices.first(where: { $0.id == deviceID }),
                let range = period.range(through: snapshot.day) {
-                MeterHeading(title: device.name)
-                HStack {
-                    Text(range.hasTime ? tr("统计范围") : range.title).font(.subheadline.weight(.medium)).foregroundStyle(MeterColors.muted)
-                    Spacer()
-                    UsagePeriodMenu(period: $period, day: snapshot.day, identifier: "device-detail-period")
+                let deviceTitle = Text(device.name)
+                    .font(.system(size: headingSize, weight: .bold))
+                    .foregroundStyle(MeterColors.title)
+                    .accessibilityLabel(device.name)
+                    .accessibilityAddTraits(.isHeader)
+                let periodMenu = UsagePeriodMenu(period: $period, day: snapshot.day, identifier: "device-detail-period")
+                ViewThatFits(in: .horizontal) {
+                    if !type.isAccessibilitySize {
+                        HStack(alignment: .center, spacing: 8) {
+                            deviceTitle.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 4)
+                            periodMenu.fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        deviceTitle
+                            .fixedSize(horizontal: false, vertical: true)
+                        periodMenu
+                    }
                 }
                 if range.hasTime { MeterMeta(range.title) }
                 SourceNotice(model: model)
@@ -38,7 +54,7 @@ struct DeviceDetail: View {
                         VStack(alignment: .leading, spacing: 8) {
                             MeterSection(title: tr("模型用量")) {
                                 MeterChoice(title: tr("模型排序"), choices: UsageMetric.allCases,
-                                            selection: $metric, label: \.label, compact: true)
+                                            selection: $metric, label: { $0 == .tokens ? "Token" : tr("费用") }, density: .compact)
                                     .accessibilityIdentifier("device-model-sort")
                             }
                             UsageRanking(entries: entries, metric: metric, singleDay: range.isSingleDay)

@@ -109,7 +109,7 @@ struct UsageTrends: View {
     }
 
     private var selector: some View {
-        MeterChoice(title: tr("趋势口径"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : mobileText("花费", "Cost") }, compact: true, styled: true)
+        MeterChoice(title: tr("趋势口径"), choices: UsageMetric.allCases, selection: $metric, label: { $0 == .tokens ? "Token" : mobileText("花费", "Cost") }, density: .compact)
     }
 
     private var chart: some View {

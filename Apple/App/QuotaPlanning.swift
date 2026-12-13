@@ -422,7 +422,7 @@ struct QuotaPlanningPage: View {
 
     private func planControls(_ plan: LocalQuotaPlan, provider: String, providers: [String],
                               providerPlans: [LocalQuotaPlan], choice: QuotaPlanChoice) -> some View {
-        let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 7))
         let providerSelection = Binding(get: { provider }, set: { next in
             selectedProvider = next
             selection = nil
@@ -450,11 +450,9 @@ struct QuotaPlanningPage: View {
             Button {
                 actionSheet = PlanActions(plan: plan, choice: choice)
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(MeterColors.secondary)
-                    .frame(width: 34, height: 34).modifier(MeterInset(radius: 9, fill: MeterColors.surface, outlined: true))
-                    .contentShape(.rect)
+                MeterRoundActionIcon(symbol: "ellipsis")
             }
-            .buttonStyle(MeterCardPressStyle())
+            .buttonStyle(MeterGlassButtonStyle())
             .accessibilityLabel(tr("方案操作"))
             .accessibilityIdentifier("quota-plan-actions")
         }
@@ -605,7 +603,7 @@ private struct QuotaPlanActionsSheet: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .top, spacing: 0) {
-            MeterDrawerBar(compact: true, solid: true) {
+            MeterDrawerBar(metrics: .compact, solid: true) {
                 MeterDot(ink: MeterColors.provider(provider), size: 8)
                 let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
                     : AnyLayout(HStackLayout(spacing: 9))
@@ -841,7 +839,7 @@ private struct QuotaPlanEditor: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(tr("分配方式")).font(.system(size: 11, weight: .semibold)).foregroundStyle(MeterColors.secondary)
                         MeterChoice(title: tr("分配方式"), choices: LocalQuotaPlan.Entry.Mode.allCases, selection: allocationMode,
-                                    label: \.label, styled: true, raised: true)
+                                    label: \.label, density: .raised)
                     }
                 }
                 ForEach($drafts) { $draft in
@@ -860,11 +858,11 @@ private struct QuotaPlanEditor: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            MeterDrawerBar(showsClose: false, compact: true) {
+            MeterDrawerBar(showsClose: false, metrics: .editor) {
                 Button { dismiss() } label: {
-                    Text(tr("取消")).font(.system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.secondary)
-                        .frame(minWidth: 44, minHeight: 36, alignment: .leading)
-                        .contentShape(Rectangle().inset(by: -4))
+                    Text(tr("取消")).font(.system(size: 13, weight: .medium)).foregroundStyle(MeterColors.secondary)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 6)
@@ -876,13 +874,9 @@ private struct QuotaPlanEditor: View {
                     save(LocalQuotaPlan(source: seed.source, id: seed.id, name: cleanName,
                                         configurations: configurations, isDefault: isDefault))
                 } label: {
-                    Text(tr("保存")).font(.system(size: 12, weight: .bold)).foregroundStyle(MeterColors.onPrimary)
-                        .padding(.horizontal, 12).frame(height: 28).background(MeterColors.primary, in: .capsule)
-                        .frame(minWidth: 44, minHeight: 36)
-                        .contentShape(Rectangle().inset(by: -4))
+                    MeterCapsuleActionLabel(title: tr("保存"), prominent: true)
                 }
-                .buttonStyle(.plain)
-                .opacity(cleanName.isEmpty || cleanName.utf8.count > 240 || configurations == nil ? 0.5 : 1)
+                .buttonStyle(MeterGlassButtonStyle())
                 .disabled(cleanName.isEmpty || cleanName.utf8.count > 240 || configurations == nil)
                 .accessibilityIdentifier("quota-plan-save")
             }
@@ -1178,8 +1172,8 @@ private struct QuotaPlanPoolEditor: View {
                     }.disabled(target.isProviderOnly)
                 }.padding(.horizontal, 6).frame(width: 69, height: 36).modifier(MeterInset(radius: 8, outlined: true))
                 Button(role: .destructive) { draft.lines.removeAll { $0.id == entry.id } } label: {
-                    Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(MeterColors.muted)
-                        .frame(width: 34, height: 36).contentShape(.rect)
+                    Image(systemName: "trash").font(.system(size: 14)).foregroundStyle(MeterColors.muted)
+                        .frame(width: 44, height: 44).contentShape(.rect)
                 }.buttonStyle(.plain).accessibilityLabel(tr("移除模型"))
             }
             if catalogue != nil && missing { MeterMeta(tr("此额度暂不可选用该模型")) }

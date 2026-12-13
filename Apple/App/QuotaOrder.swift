@@ -103,8 +103,8 @@ struct QuotaOrderSheet: View {
                 Spacer()
                 Button { dismiss() } label: {
                     Text(tr("完成")).font(.subheadline.weight(.semibold)).foregroundStyle(MeterColors.token)
-                        .frame(minHeight: 40)
-                        .contentShape(Rectangle().inset(by: -2))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }

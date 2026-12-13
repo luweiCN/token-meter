@@ -38,14 +38,14 @@ struct MobileSettings: View {
                     VStack(alignment: .leading, spacing: 8) {
                         controlLabel(tr("主题外观"), symbol: appearance == .dark ? "moon" : "sun.max")
                         MeterChoice(title: tr("主题外观"), choices: [.system, .dark, .light], selection: $appearance,
-                                    label: \.title, styled: true, prominent: true, raised: true)
+                                    label: \.title, density: .raised)
                             .accessibilityIdentifier("appearance-picker")
                     }
                     MeterDivider()
                     VStack(alignment: .leading, spacing: 8) {
                         controlLabel(tr("界面语言"), symbol: "globe")
                         MeterChoice(title: tr("界面语言"), choices: MobileLanguage.allCases, selection: $language,
-                                    label: \.title, styled: true, raised: true)
+                                    label: \.title, density: .raised)
                             .accessibilityIdentifier("language-picker")
                     }
                 }
