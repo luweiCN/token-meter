@@ -15,8 +15,8 @@ function numericAmount(amount: string): number {
   return Number(amount.replaceAll(',', ''));
 }
 
-function hasReportedAmount(balance: WindowAmount): boolean {
-  return numericAmount(balance.amount) !== 0;
+export function hasReportedAmount(balance: WindowAmount): boolean {
+  return balance.amount.trim() !== '' && numericAmount(balance.amount) !== 0;
 }
 
 export function isCreditAmount(provider: string, balance: WindowAmount): boolean {
@@ -49,7 +49,8 @@ export function quotaBalances(account: WindowAccount, spending?: WindowAmount) {
 }
 
 function isIdentified(account: WindowAccount): boolean {
-  return Boolean(account.hash || (account.label && account.label !== '未指定'));
+  const label = account.label.trim();
+  return Boolean(account.hash || (label && label !== '未指定'));
 }
 
 export function remainingPercent(window: WindowView): number | undefined {
@@ -57,8 +58,64 @@ export function remainingPercent(window: WindowView): number | undefined {
   return raw === undefined ? undefined : Math.max(0, Math.min(100, raw));
 }
 
-function windowIsCurrent(window: WindowView, now: number) {
-  return !window.resetAt || parseUtcTimestamp(window.resetAt) > now;
+export function isExpiredWindow(window: WindowView, now = Date.now()): boolean {
+  return Boolean(window.resetAt) && parseUtcTimestamp(window.resetAt!) <= now;
+}
+
+export function windowIsCurrent(window: WindowView, now = Date.now()): boolean {
+  return !isExpiredWindow(window, now);
+}
+
+export function hasCurrentWindow(account: WindowAccount, now = Date.now()): boolean {
+  return account.windows.some((window) => windowIsCurrent(window, now));
+}
+
+export function hasIndependentBalance(account: WindowAccount): boolean {
+  return account.balances?.some(hasReportedAmount) ?? false;
+}
+
+function latestExpiredWindowResetAt(account: WindowAccount, now: number): number | undefined {
+  if (account.windows.length === 0 || !account.windows.every((window) => isExpiredWindow(window, now))) {
+    return undefined;
+  }
+  let latest = -Infinity;
+  for (const window of account.windows) {
+    const resetAt = parseUtcTimestamp(window.resetAt!);
+    if (!Number.isFinite(resetAt)) return undefined;
+    if (resetAt > latest) latest = resetAt;
+  }
+  return Number.isFinite(latest) ? latest : undefined;
+}
+
+export function isCurrentBalanceForAccount(
+  account: WindowAccount,
+  balance: WindowAmount,
+  providerHasCurrentWindow: boolean,
+  now = Date.now(),
+): boolean {
+  if (!hasReportedAmount(balance)) return false;
+  if (!providerHasCurrentWindow) return true;
+  const latestResetAt = latestExpiredWindowResetAt(account, now);
+  if (latestResetAt === undefined) return true;
+  const readingAt = balance.readingAt ? parseUtcTimestamp(balance.readingAt) : NaN;
+  return !Number.isFinite(readingAt) || readingAt > latestResetAt;
+}
+
+export function hasCurrentBalance(
+  account: WindowAccount,
+  providerHasCurrentWindow: boolean,
+  now = Date.now(),
+): boolean {
+  return account.balances?.some((balance) =>
+    isCurrentBalanceForAccount(account, balance, providerHasCurrentWindow, now)) ?? false;
+}
+
+export function isCurrentQuotaAccount(
+  account: WindowAccount,
+  providerHasCurrentWindow = false,
+  now = Date.now(),
+): boolean {
+  return hasCurrentWindow(account, now) || hasCurrentBalance(account, providerHasCurrentWindow, now);
 }
 
 function isWeekly(window: WindowView) {
@@ -145,14 +202,19 @@ export function plannerScopeId(account: WindowAccount, kind: 'window' | 'credits
   return JSON.stringify([account.hash ? `login:${account.hash}` : `alias:${account.label}`, kind, id]);
 }
 
-function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorScope> {
+function plannerScopes(
+  accounts: WindowAccount[],
+  providerHasCurrentWindow: boolean,
+  now: number,
+): Map<string, TokenEstimatorScope> {
   const scopes = new Map<string, TokenEstimatorScope>();
   for (const account of accounts) {
     const identity = accounts.length > 1 && isIdentified(account) ? account.label : null;
     for (const pool of quotaPools(account.provider, account.windows)) {
       for (const item of pool.windows) {
+        if (!windowIsCurrent(item.window, now)) continue;
         const id = plannerScopeId(account, 'window', item.window.id);
-        const evidence = quotaEvidence(item.window);
+        const evidence = quotaEvidence(item.window, now);
         scopes.set(id, {
           id,
           pool: pool.id,
@@ -161,11 +223,13 @@ function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorSco
           budgetSource: evidence.historical ? 'historicalWindow' : 'window',
           budgetMicros: evidence.valuation?.fullCostMicros,
           models: item.window.plannerModels ?? [],
+          resetAt: item.window.resetAt,
         });
       }
     }
     for (const [index, balance] of (account.balances ?? []).entries()) {
-      if (!isCreditAmount(account.provider, balance) || !(numericAmount(balance.amount) > 0)) continue;
+      if (!isCreditAmount(account.provider, balance) || !(numericAmount(balance.amount) > 0) ||
+        !isCurrentBalanceForAccount(account, balance, providerHasCurrentWindow, now)) continue;
       const id = plannerScopeId(account, 'credits', index);
       scopes.set(id, {
         id,
@@ -179,19 +243,101 @@ function plannerScopes(accounts: WindowAccount[]): Map<string, TokenEstimatorSco
   return scopes;
 }
 
-export function quotaProviderCard(provider: string, name: string, accounts: WindowAccount[], providerPlan?: WindowProviderPlan) {
-  const identified = accounts.filter(isIdentified);
-  const primary = identified.length > 0 ? identified : accounts;
-  const confirmedWindows = provider === 'codex' && identified.length === 1 && identified[0].hash
-    ? identified[0].windows
-    : [];
-  const other = identified.length > 0
-    ? accounts.filter((account) => !isIdentified(account)).map((account) => ({
-      ...account,
-      windows: account.windows.filter((window) => !hasNewerCodexReading(window, confirmedWindows))
-    })).filter(hasReportableQuota)
-    : [];
-  const scopes = [...plannerScopes(primary).values()];
+function filterReportableAccounts(accounts: readonly WindowAccount[]): WindowAccount[] {
+  return accounts.filter((account) => hasReportableQuota(account) || Boolean(account.balances?.length));
+}
+
+function fallbackAccounts(accounts: readonly WindowAccount[]): WindowAccount[] {
+  const reportable = accounts.filter(hasReportableQuota);
+  return reportable.length > 0 ? reportable : [...accounts];
+}
+
+export function reportQuotaAccounts(report: WindowReport | null): WindowAccount[] {
+  const source = Array.isArray(report?.groups) ? report.groups : report?.accounts ?? [];
+  return [...source];
+}
+
+export interface ProviderQuotaSelection {
+  primary: WindowAccount[];
+  other: WindowAccount[];
+  settingsCurrent: WindowAccount[];
+  providerHasCurrentWindow: boolean;
+}
+
+export function selectProviderQuotaAccounts(
+  provider: string,
+  accounts: readonly WindowAccount[],
+  now = Date.now(),
+): ProviderQuotaSelection {
+  const reportable = filterReportableAccounts(accounts);
+  const identified = reportable.filter(isIdentified);
+  const anonymous = reportable.filter((account) => !isIdentified(account));
+  const providerHasCurrentWindow = reportable.some((account) => hasCurrentWindow(account, now));
+
+  const currentIdentified = identified.filter((account) =>
+    isCurrentQuotaAccount(account, providerHasCurrentWindow, now));
+
+  if (identified.length > 0) {
+    const preCurrentAnonymous = anonymous.filter((account) =>
+      isCurrentQuotaAccount(account, providerHasCurrentWindow, now));
+    const primary = currentIdentified.length > 0
+      ? currentIdentified
+      : preCurrentAnonymous.length > 0
+        ? preCurrentAnonymous
+        : fallbackAccounts(identified);
+    const primarySet = new Set(primary);
+    const activeCodexWithWindows = provider === 'codex'
+      ? primary.filter((account) => Boolean(account.hash) && (hasCurrentWindow(account, now) || primary.length === 1))
+      : [];
+    const confirmedWindows = activeCodexWithWindows.length === 1 ? activeCodexWithWindows[0].windows : [];
+    const cleanedAnonymous = anonymous
+      .filter((account) => !primarySet.has(account))
+      .map((account) => ({
+        ...account,
+        windows: account.windows.filter((window) => !hasNewerCodexReading(window, confirmedWindows)),
+      }))
+      .filter(hasReportableQuota);
+    const currentAnonymous = cleanedAnonymous.filter((account) =>
+      isCurrentQuotaAccount(account, providerHasCurrentWindow, now));
+    const historicalIdentified = identified.filter((account) =>
+      !primarySet.has(account) && hasReportableQuota(account));
+    const historicalAnonymous = cleanedAnonymous.filter((account) =>
+      !currentAnonymous.includes(account));
+    const other = [
+      ...currentAnonymous,
+      ...historicalIdentified,
+      ...historicalAnonymous,
+    ];
+    return {
+      primary,
+      other,
+      settingsCurrent: [...primary, ...currentAnonymous],
+      providerHasCurrentWindow,
+    };
+  }
+
+  const currentAnonymous = anonymous.filter((account) =>
+    isCurrentQuotaAccount(account, providerHasCurrentWindow, now));
+  const primary = currentAnonymous.length > 0 ? currentAnonymous : fallbackAccounts(reportable);
+  const primarySet = new Set(primary);
+  const other = anonymous.filter((account) => !primarySet.has(account) && hasReportableQuota(account));
+  return {
+    primary,
+    other,
+    settingsCurrent: primary,
+    providerHasCurrentWindow,
+  };
+}
+
+export function quotaProviderCard(
+  provider: string,
+  name: string,
+  accounts: WindowAccount[],
+  providerPlan?: WindowProviderPlan,
+  now = Date.now(),
+) {
+  const { primary, other, providerHasCurrentWindow } = selectProviderQuotaAccounts(provider, accounts, now);
+  const scopes = [...plannerScopes(primary, providerHasCurrentWindow, now).values()];
   if (scopes.length === 0 && providerPlan?.models.length) {
     scopes.push({ id: 'provider-models', label: '', models: providerPlan.models, providerOnly: true });
   }
@@ -201,9 +347,9 @@ export function quotaProviderCard(provider: string, name: string, accounts: Wind
 
 export type ProviderQuota = ReturnType<typeof quotaProviderCard>;
 
-export function groupQuotas(report: WindowReport | null, overrides: Record<string, string>) {
+export function groupQuotas(report: WindowReport | null, overrides: Record<string, string>, now = Date.now()) {
   const providers = new Map<string, WindowAccount[]>();
-  for (const account of report?.groups ?? report?.accounts ?? []) {
+  for (const account of reportQuotaAccounts(report)) {
     if (!hasReportableQuota(account) && !account.balances?.length) continue;
     const accounts = providers.get(account.provider) ?? [];
     accounts.push(account);
@@ -216,16 +362,81 @@ export function groupQuotas(report: WindowReport | null, overrides: Record<strin
   return [...providers]
     .sort(([a], [b]) => (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size) || a.localeCompare(b))
     .map(([id, accounts]) => quotaProviderCard(id, quotaProviderLabel(id, overrides[id]), accounts,
-      report?.providerPlans?.find((plan) => plan.provider === id)));
+      report?.providerPlans?.find((plan) => plan.provider === id), now));
 }
 
 export function quotaSelection(account: WindowAccount, id: string) {
   return JSON.stringify([account.provider, account.hash || account.label, id]);
 }
 
-export function quotaAlert(window: WindowView) {
+export function scopeIsCurrent(scope: Pick<TokenEstimatorScope, 'resetAt'>, now = Date.now()): boolean {
+  return !scope.resetAt || parseUtcTimestamp(scope.resetAt) > now;
+}
+
+function earliestWindowReset(accounts: readonly WindowAccount[], now: number): number | undefined {
+  let earliest: number | undefined;
+  for (const account of accounts) {
+    for (const window of account.windows) {
+      if (!window.resetAt) continue;
+      const resetAt = parseUtcTimestamp(window.resetAt);
+      if (Number.isFinite(resetAt) && resetAt > now && (earliest === undefined || resetAt < earliest)) {
+        earliest = resetAt;
+      }
+    }
+  }
+  return earliest;
+}
+
+export function nextQuotaResetAt(report: WindowReport | null, now = Date.now()): number | undefined {
+  return earliestWindowReset(reportQuotaAccounts(report), now);
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+export function scheduleQuotaReset(targetAt: number, onReached: (now: number) => void): () => void {
+  let cancelled = false;
+  let timer: number | undefined;
+
+  const arm = () => {
+    if (cancelled) return;
+    const remaining = targetAt - Date.now();
+    const delay = remaining <= 0 ? 0 : remaining >= MAX_TIMEOUT_MS ? MAX_TIMEOUT_MS : remaining + 1;
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      if (cancelled) return;
+      const current = Date.now();
+      if (current < targetAt) {
+        arm();
+        return;
+      }
+      onReached(current);
+    }, delay);
+  };
+
+  arm();
+  return () => {
+    cancelled = true;
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+}
+
+export function nextProviderQuotaResetAt(quotas: readonly ProviderQuota[], now = Date.now()): number | undefined {
+  let earliest: number | undefined;
+  for (const quota of quotas) {
+    const candidate = earliestWindowReset([...quota.primary, ...quota.other], now);
+    if (candidate !== undefined && (earliest === undefined || candidate < earliest)) {
+      earliest = candidate;
+    }
+  }
+  return earliest;
+}
+
+export function quotaAlert(window: WindowView, now = Date.now()) {
   const remaining = remainingPercent(window);
-  const evidence = quotaEvidence(window);
+  const evidence = quotaEvidence(window, now);
   return (!evidence.expired && remaining !== undefined && remaining <= 20) ||
     compareQuotaRounds(evidence.comparisonBasis).status === 'shrink';
 }

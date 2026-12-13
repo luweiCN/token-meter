@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, SlidersHorizontal } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MenubarWindowOrder, TokenPlanEstimate, WindowAccount, WindowView } from '../api.js';
 import { Button } from '../components/ui/button.js';
 import { Choice } from '../components/ui/choice.js';
@@ -8,16 +8,16 @@ import { usePlanPreview } from '../hooks/usePlanPreview.js';
 import { useI18n } from '../i18n/index.js';
 import { parseUtcTimestamp } from '../format.js';
 import { ProviderDot, ProviderQuotaCard, QuotaBalance } from './ProviderQuotaCard.js';
-import { creditSpending, orderedQuotaWindows, primaryQuotaWindow, quotaBalances, quotaSelection, quotaTitle, remainingPercent, windowName, type ProviderQuota } from './quotaData.js';
+import { creditSpending, nextProviderQuotaResetAt, orderedQuotaWindows, primaryQuotaWindow, quotaBalances, quotaSelection, quotaTitle, remainingPercent, scheduleQuotaReset, scopeIsCurrent, windowIsCurrent, windowName, type ProviderQuota } from './quotaData.js';
 import { quotaDate, quotaProjection } from './quotaForecast.js';
 import { QuotaWindowSheet } from './QuotaWindowSheet.js';
 import { TokenEstimator, type PlanSelection } from './TokenEstimator.js';
 import { readSavedTokenPlans, updateTokenPlans, type ProviderTokenPlans, type TokenPlanChange } from './tokenPlanStore.js';
 
 
-export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', loading, failed, onReload, onManageProviders }: {
+export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', loading, failed, onReload, onManageProviders, now: reportedNow }: {
   quotas: ProviderQuota[]; initialWindow?: string; windowOrder?: MenubarWindowOrder; loading: boolean; failed: boolean;
-  onReload: () => Promise<void>; onManageProviders: () => void;
+  onReload: () => Promise<void>; onManageProviders: () => void; now?: number;
 }) {
   const i18n = useI18n();
   const [tab, setTab] = useState('monitor');
@@ -29,7 +29,16 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
   const [temp, setTemp] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [actionError, setActionError] = useState(false);
-  const now = Date.now();
+  const [resetTick, setResetTick] = useState(0);
+  const now = Math.max(reportedNow ?? Date.now(), resetTick);
+  const nextResetAt = nextProviderQuotaResetAt(quotas, now);
+  useEffect(() => {
+    if (reportedNow !== undefined || nextResetAt === undefined) return;
+    return scheduleQuotaReset(nextResetAt, (current) => {
+      setResetTick(current);
+      if (document.visibilityState !== 'hidden') void onReload();
+    });
+  }, [reportedNow, nextResetAt, onReload]);
 
   function openWindow(key: string) {
     setSelectedWindow(key);
@@ -80,7 +89,8 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
     const time = row.item.resetAt ? parseUtcTimestamp(row.item.resetAt) : NaN;
     return time > now ? [{ ...row, time }] : [];
   }).sort((a, b) => a.time - b.time).slice(0, 3);
-  const eligible = quotas.some((quota) => quota.scopes.some((scope) => scope.models.length > 0));
+  const activeScopes = (quota: ProviderQuota) => quota.scopes.filter((scope) => scopeIsCurrent(scope, now));
+  const eligible = quotas.some((quota) => activeScopes(quota).some((scope) => scope.models.length > 0));
 
   return <section className="tm-view tm-quota-report">
     <Tabs.Root value={tab} onValueChange={setTab}>
@@ -91,8 +101,8 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
         ]} />
         <div className="grow" />
         {tab === 'plans' ? <Button size="sm" disabled={!eligible}
-          onClick={() => setSelection({ provider: quotas.filter((quota) => quota.scopes.some((scope) => scope.models.length)).length === 1
-            ? quotas.find((quota) => quota.scopes.some((scope) => scope.models.length))?.id ?? '' : '' })}>
+          onClick={() => setSelection({ provider: quotas.filter((quota) => activeScopes(quota).some((scope) => scope.models.length)).length === 1
+            ? quotas.find((quota) => activeScopes(quota).some((scope) => scope.models.length))?.id ?? '' : '' })}>
           <Plus />{i18n.t('newPlan')}
         </Button> : <>
           <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void refresh()}>
@@ -140,7 +150,7 @@ export function Providers({ quotas, initialWindow, windowOrder = 'longFirst', lo
       </Tabs.Content>
       <Tabs.Content value="plans" className="tm-enter">
         <TokenEstimator quotas={quotas} saved={saved} selection={selection} onSelect={setSelection}
-          onChange={changePlan} saving={saving} />
+          onChange={changePlan} saving={saving} now={now} />
       </Tabs.Content>
     </Tabs.Root>
   </section>;
@@ -155,19 +165,36 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
   const title = quotaTitle(quota, account);
   const primary = primaryQuotaWindow(account, now);
   const spending = primary && creditSpending(account, primary, now);
-  const plan = saved?.plans.find((entry) => entry.id === (selectedPlan ?? saved.activeId));
   const { credits, other } = quotaBalances(account, spending);
   const ordered = orderedQuotaWindows(account, windowOrder);
-  const requests = ordered.map((item) => quotaProjection(item, account.provider, plan));
-  const needsPreview = Boolean(plan && ordered.some((item, index) =>
-    requests[index].entries.length && item.modelPlan?.id !== plan.id));
-  const preview = usePlanPreview(needsPreview ? requests : []);
+  const activeIndices = ordered.flatMap((item, index) => windowIsCurrent(item, now) ? [index] : []);
+  const hasActiveWindow = activeIndices.length > 0;
+  const plan = hasActiveWindow
+    ? saved?.plans.find((entry) => entry.id === (selectedPlan ?? saved.activeId))
+    : undefined;
+  const projections = new Map(
+    activeIndices.map((index) => [index, quotaProjection(ordered[index], account.provider, plan, now)] as const)
+  );
+  const previewEntries = plan
+    ? activeIndices.flatMap((index) => {
+      const item = ordered[index];
+      const request = projections.get(index)!;
+      return request.entries.length > 0 && item.modelPlan?.id !== plan.id
+        ? [{ index, request }]
+        : [];
+    })
+    : [];
+  const preview = usePlanPreview(previewEntries.map(({ request }) => request));
+  const previewByIndex = new Map(
+    previewEntries.map(({ index }, previewIndex) => [index, preview?.items?.[previewIndex]])
+  );
   const current = showDetail ? ordered.find((item) => quotaSelection(account, item.id) === selectedWindow) : undefined;
   const estimateFor = (item: WindowView, index: number): TokenPlanEstimate | undefined => {
+    if (!windowIsCurrent(item, now)) return undefined;
     if (!plan) return selectedPlan ? undefined : item.modelPlan;
-    if (requests[index].entries.length === 0) return undefined;
+    if (!projections.get(index)?.entries.length) return undefined;
     if (item.modelPlan?.id === plan.id) return item.modelPlan;
-    return preview?.items?.[index] ?? { allocations: [] };
+    return previewByIndex.get(index) ?? { allocations: [] };
   };
 
   return <article className="tm-panel tm-quota-account">
@@ -177,7 +204,7 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
       {credits.map((balance, index) =>
         <QuotaBalance key={index} provider={account.provider} balance={balance} compact="badge" />)}
       <div className="grow" />
-      {(saved?.plans.length ?? 0) > 0 && <Choice label={i18n.t('defaultPlan')} className="tm-default-choice"
+      {hasActiveWindow && (saved?.plans.length ?? 0) > 0 && <Choice label={i18n.t('defaultPlan')} className="tm-default-choice"
         value={selectedPlan ?? saved?.activeId ?? 'history'} onChange={onPlan}
         options={[{ value: 'history', label: i18n.t('noDefault') }, ...(saved?.plans ?? []).map((entry) => ({
           value: entry.id, label: (entry.id === saved?.activeId ? i18n.t('defaultBadge') + ' · ' : '') + entry.name,
@@ -192,6 +219,7 @@ function QuotaAccount({ account, quota, windowOrder, saved, selectedWindow, sele
       <QuotaBalance key={index} provider={account.provider} balance={balance} />)}
     {current && <QuotaWindowSheet account={account} title={title} selected={current} open={detailOpen}
       windowOrder={windowOrder} estimate={estimateFor(current, ordered.indexOf(current))}
+      now={now} showExpiredHistory
       onSelect={(id) => onOpen(quotaSelection(account, id))} onClose={onClose} />}
   </article>;
 }

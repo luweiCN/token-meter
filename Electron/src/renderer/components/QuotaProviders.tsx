@@ -7,6 +7,10 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { WindowAccount, WindowDevice, WindowPreferencePatch } from '../api.js';
 import { QUOTA_PROVIDERS, quotaWindowLabel, quotaProviderLabel, type QuotaProvider } from '../providers.js';
+import {
+  displayedBalances, hasCurrentWindow, isCurrentBalanceForAccount,
+  isExpiredWindow, remainingPercent, selectProviderQuotaAccounts
+} from '../routes/quotaData.js';
 import { useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { DetailDialog } from './DetailDialog.js';
@@ -19,6 +23,9 @@ import { Input } from './ui/input.js';
 
 type SaveAccount = (patch: WindowPreferencePatch) => Promise<void>;
 export type QuotaRefreshError = string | { providerId?: string; message: string } | null;
+
+const EMPTY_ACCOUNTS: WindowAccount[] = [];
+const EMPTY_DEVICES: WindowDevice[] = [];
 
 export interface QuotaProviderManagerProps {
   accounts: WindowAccount[];
@@ -110,25 +117,56 @@ export function QuotaProviderManager({
     return () => { active = false; };
   }, []);
 
+  const providerViews = useMemo(() => {
+    const now = Date.now();
+    const byProvider = new Map<string, WindowAccount[]>();
+    for (const account of accounts) {
+      const list = byProvider.get(account.provider) ?? [];
+      list.push(account);
+      byProvider.set(account.provider, list);
+    }
+    const views = new Map<string, {
+      current: WindowAccount[];
+      hasData: boolean;
+      providerHasCurrentWindow: boolean;
+      devices: WindowDevice[];
+    }>();
+    for (const [provider, list] of byProvider) {
+      const selection = selectProviderQuotaAccounts(provider, list, now);
+      const seen = new Map<string, WindowDevice>();
+      for (const account of [...selection.settingsCurrent, ...list]) {
+        for (const device of account.devices) {
+          if (device.id !== '' && !seen.has(device.id)) seen.set(device.id, device);
+        }
+      }
+      views.set(provider, {
+        current: selection.settingsCurrent,
+        hasData: selection.primary.length > 0 || selection.other.length > 0,
+        providerHasCurrentWindow: selection.providerHasCurrentWindow,
+        devices: [...seen.values()]
+      });
+    }
+    return views;
+  }, [accounts]);
+
   const entries = useMemo<ProviderListEntry[]>(() => {
     const map = new Map<string, { id: string; name: string; provider?: QuotaProvider }>(
       QUOTA_PROVIDERS.map((provider) => [provider.id, { id: provider.id, name: provider.name, provider }])
     );
-    for (const account of accounts) {
-      if (!map.has(account.provider) && (account.windows.length > 0 || (account.balances ?? []).length > 0)) {
-        map.set(account.provider, { id: account.provider, name: quotaProviderLabel(account.provider) });
+    for (const [providerId, view] of providerViews) {
+      if (!map.has(providerId) && view.hasData) {
+        map.set(providerId, { id: providerId, name: quotaProviderLabel(providerId) });
       }
     }
     return [...map.values()].map((item) => {
       const override = settings.providerOverrides.find((candidate) => candidate.providerId === item.id);
       const displayName = quotaProviderLabel(item.id, override?.displayName);
       const enabled = override?.enabled ?? item.id !== 'antigravity';
-      const hasData = accounts.some((account) => account.provider === item.id &&
-        (account.windows.length > 0 || (account.balances ?? []).length > 0));
+      const hasData = providerViews.get(item.id)?.hasData ?? false;
       const inMenubar = Boolean(item.provider?.menuWindows) && (override?.showInMenuBar ?? true);
       return { ...item, displayName, enabled, hasData, inMenubar };
     });
-  }, [accounts, settings.providerOverrides]);
+  }, [providerViews, settings.providerOverrides]);
 
   const enabledEntries = entries.filter((entry) => entry.enabled);
   const disabledEntries = entries.filter((entry) => !entry.enabled);
@@ -142,17 +180,9 @@ export function QuotaProviderManager({
   }, [requestedId]);
 
   const active = entries.find((entry) => entry.id === selectedId) ?? orderedEntries[0];
-  const activeAccounts = useMemo(
-    () => (active ? accounts.filter((account) => account.provider === active.id) : []),
-    [accounts, active]
-  );
-  const devices = useMemo(() => {
-    if (!active) return [];
-    return [...new Map(
-      activeAccounts
-        .flatMap((account) => account.devices.filter((device) => device.id !== '').map((device) => [device.id, device] as const))
-    ).values()];
-  }, [active, activeAccounts]);
+  const activeView = active ? providerViews.get(active.id) : undefined;
+  const activeAccounts = activeView?.current ?? EMPTY_ACCOUNTS;
+  const devices = activeView?.devices ?? EMPTY_DEVICES;
 
   function statusFor(entry: ProviderListEntry): { label: string; tone: 'ok' | 'warn' | 'muted' } {
     if (!entry.enabled) return { label: t('inactive'), tone: 'muted' };
@@ -212,6 +242,7 @@ export function QuotaProviderManager({
             key={active.id}
             entry={active}
             accounts={activeAccounts}
+            providerHasCurrentWindow={activeView?.providerHasCurrentWindow ?? false}
             devices={devices}
             credStored={credStates[active.id] ?? null}
             onCredChange={(stored) => setCredStates((prev) => ({ ...prev, [active.id]: stored }))}
@@ -239,6 +270,7 @@ export function QuotaProviderManager({
 function ProviderDetailPane({
   entry,
   accounts,
+  providerHasCurrentWindow,
   devices,
   credStored,
   onCredChange,
@@ -253,6 +285,7 @@ function ProviderDetailPane({
 }: {
   entry: ProviderListEntry;
   accounts: WindowAccount[];
+  providerHasCurrentWindow: boolean;
   devices: WindowDevice[];
   credStored: boolean | null;
   onCredChange: (stored: boolean) => void;
@@ -278,21 +311,46 @@ function ProviderDetailPane({
   const apply = (patch: Parameters<typeof save>[0]) => { void save(patch); };
 
   const summaryChips = useMemo(() => {
-    const chips: string[] = [];
-    for (const account of accounts) {
-      for (const w of account.windows) {
-        if (w.remainingPercent !== undefined) {
-          chips.push(quotaWindowLabel(w.label, locale) + ' · ' + t('remaining', { value: percent(w.remainingPercent / 100) }));
+    const now = Date.now();
+    const chips: { key: string; text: string }[] = [];
+    for (const [accountIndex, account] of accounts.entries()) {
+      const accountKey = `${account.hash || account.label || 'account'}:${accountIndex}`;
+      const accountHasCurrentWindow = hasCurrentWindow(account, now);
+      for (const [windowIndex, w] of account.windows.entries()) {
+        if (isExpiredWindow(w, now)) {
+          if (!accountHasCurrentWindow && providerHasCurrentWindow) continue;
+          chips.push({
+            key: `${accountKey}:w:${w.id}:${windowIndex}`,
+            text: quotaWindowLabel(w.label, locale) + ' · ' + t('noReset')
+          });
+          continue;
+        }
+        if (w.conflict) {
+          chips.push({
+            key: `${accountKey}:w:${w.id}:${windowIndex}`,
+            text: quotaWindowLabel(w.label, locale) + ' · ' + t('conflict')
+          });
+          continue;
+        }
+        const remaining = remainingPercent(w);
+        if (remaining !== undefined) {
+          chips.push({
+            key: `${accountKey}:w:${w.id}:${windowIndex}`,
+            text: quotaWindowLabel(w.label, locale) + ' · ' + t('remaining', { value: percent(remaining / 100) })
+          });
         }
       }
-      for (const b of account.balances ?? []) {
-        if (b.amount && b.amount !== '0' && b.amount !== '0.00') {
-          chips.push(`${b.label} ${b.amount}${b.unit ? ` ${b.unit}` : ''}`);
+      for (const [balanceIndex, b] of displayedBalances(account).entries()) {
+        if (isCurrentBalanceForAccount(account, b, providerHasCurrentWindow, now)) {
+          chips.push({
+            key: `${accountKey}:b:${b.label}:${b.unit ?? ''}:${balanceIndex}`,
+            text: `${b.label} ${b.amount}${b.unit ? ` ${b.unit}` : ''}`
+          });
         }
       }
     }
     return chips.slice(0, 4);
-  }, [accounts, percent, t, locale]);
+  }, [accounts, providerHasCurrentWindow, percent, t, locale]);
 
   return (
     <div className="qp-detail" aria-label={displayName}>
@@ -338,7 +396,7 @@ function ProviderDetailPane({
         <div className="qp-live-strip" aria-label={t('currentQuota')}>
           <span className="qp-live-label">{t('currentReading')}</span>
           <div className="qp-live-chips">
-            {summaryChips.map((chip) => <span key={chip} className="qp-chip num">{chip}</span>)}
+            {summaryChips.map((chip) => <span key={chip.key} className="qp-chip num">{chip.text}</span>)}
           </div>
         </div>
       ) : null}

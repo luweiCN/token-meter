@@ -74,14 +74,21 @@ function makePlot(basis: QuotaWindowBasis) {
   return { lines, costTicks, y };
 }
 
-export function QuotaTrendChart({ basis, previous }: { basis: QuotaWindowBasis; previous?: EstimateContext['previous'] }) {
+export function QuotaTrendChart({ basis, previous, expired = false }: {
+  basis: QuotaWindowBasis; previous?: EstimateContext['previous']; expired?: boolean;
+}) {
   const i18n = useI18n();
+  const currentLast = basis.current.readings?.at(-1);
   const last = basis.previous?.readings?.at(-1);
   const label = (index: number) => {
-    if (index === 0) return i18n.t('currentRound');
+    if (index === 0) {
+      if (!expired) return i18n.t('currentRound');
+      const at = currentLast?.at;
+      return at && Number.isFinite(parseUtcTimestamp(at)) ? quotaDate(at, i18n.locale) : i18n.t('pastWindow');
+    }
     const at = index === 1 ? last?.at : basis.earlier?.[index - 2]?.through;
     if (!at || !Number.isFinite(parseUtcTimestamp(at))) return i18n.t('pastWindow');
-    if (index === 1 && previous?.adjacent && last && previous.at === last.at &&
+    if (!expired && index === 1 && previous?.adjacent && last && previous.at === last.at &&
       (previous.remainingPercent === undefined || previous.remainingPercent === last.remainingPercent)) {
       return i18n.t('previousWindow');
     }

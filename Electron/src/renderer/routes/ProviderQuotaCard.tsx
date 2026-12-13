@@ -169,7 +169,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now: reportedN
   const percent = remaining !== undefined && <AnimatedMetric className="tm-quota-percent tm-mono" value={remaining}
     format={value => i18n.percent(value / 100)} />;
   const available = <EstimateLine tokens={forecast.tokens} cost={forecast.available} separateSources={forecast.separateSources} />;
-  const { reading } = forecast;
+  const reading = quick && forecast.expired ? undefined : forecast.reading;
   const balances = quick ? displayedBalances(account).filter(balance => balance !== spending) : [];
 
   return <article className={'tm-quota-window ' + (quick ? 'tm-quota-quick' : pool ? 'tm-quota-pool' : 'tm-quota-main')}

@@ -11,7 +11,7 @@ import { Providers } from './routes/Providers.js';
 import type { SettingsSection } from './routes/Settings.js';
 import { useAutoRefresh } from './hooks/useAutoRefresh.js';
 import { useI18n } from './i18n/index.js';
-import { groupQuotas, quotaAlert } from './routes/quotaData.js';
+import { groupQuotas, nextQuotaResetAt, quotaAlert, scheduleQuotaReset } from './routes/quotaData.js';
 import { useDeviceInventory } from './routes/overviewScopes.js';
 import { settingsStore, useSettings } from './stores/settingsStore.js';
 import './design-tokens.css';
@@ -60,11 +60,21 @@ export function AppShell() {
     }
   }, [applyQuotaReport]);
   const reloadQuota = useAutoRefresh(loadQuota, { intervalMs: 60_000 });
+  const [quotaTick, setQuotaTick] = useState(0);
+  const quotaNow = Math.max(Date.now(), quotaTick);
+  const nextResetAt = nextQuotaResetAt(quotaReport, quotaNow);
+  useEffect(() => {
+    if (nextResetAt === undefined) return;
+    return scheduleQuotaReset(nextResetAt, (current) => {
+      setQuotaTick(current);
+      if (document.visibilityState !== 'hidden') void reloadQuota();
+    });
+  }, [nextResetAt, reloadQuota]);
   const providerNames = Object.fromEntries(settings.providerOverrides.flatMap((item) =>
     item.displayName ? [[item.providerId, item.displayName]] : []));
-  const quotas = groupQuotas(quotaReport, providerNames);
+  const quotas = groupQuotas(quotaReport, providerNames, quotaNow);
   const hasQuotaAlert = quotas.some((quota) =>
-    [...quota.primary, ...quota.other].some((account) => account.windows.some(quotaAlert)));
+    [...quota.primary, ...quota.other].some((account) => account.windows.some((window) => quotaAlert(window, quotaNow))));
   const [indexStatusState, setIndexStatusState] = useState<IndexStatusState>({ kind: 'loading' });
   const [isScanning, setIsScanning] = useState(false);
   const [pairInvitation, setPairInvitation] = useState<string | null>(null);
@@ -227,7 +237,7 @@ export function AppShell() {
         <Analytics route={route as AnalyticsView} onRoute={navigate} inventory={inventory} />
       </Suspense>}
       {route === 'devices' && <Devices invitation={pairInvitation} onInvitationHandled={handledInvitation} />}
-      {route === 'providers' && <Providers quotas={quotas}
+      {route === 'providers' && <Providers quotas={quotas} now={quotaNow}
         windowOrder={settings.menubarAppearance.windowOrder}
         loading={!quotaReport && !quotaFailed} failed={quotaFailed}
         onReload={reloadQuota} onManageProviders={openProviderSettings} />}

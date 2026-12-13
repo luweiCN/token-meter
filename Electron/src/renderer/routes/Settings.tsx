@@ -14,6 +14,7 @@ import { DetailDialog } from '../components/DetailDialog.js';
 import { parseUtcTimestamp } from '../format.js';
 import { MenubarAppearance } from '../components/MenubarAppearance.js';
 import { QuotaProviderManager } from '../components/QuotaProviders.js';
+import { reportQuotaAccounts } from './quotaData.js';
 import { settingsStore, useSettings } from '../stores/settingsStore.js';
 import { useSettingsSave } from '../stores/useSettingsSave.js';
 import { applyThemePref, storedThemePref, type ThemePref } from '../theme.js';
@@ -167,10 +168,10 @@ export function Settings({
     }
   }
 
-  const quotaAccounts: WindowAccount[] = useMemo(() => {
-    const source = Array.isArray(quotaReport?.groups) ? quotaReport.groups : quotaReport?.accounts ?? [];
-    return [...source];
-  }, [quotaReport]);
+  const quotaAccounts: WindowAccount[] = useMemo(
+    () => reportQuotaAccounts(quotaReport),
+    [quotaReport]
+  );
 
   return (
     <section className="tm-view">

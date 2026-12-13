@@ -4,6 +4,16 @@ import { planInput, planPoolEntries, quotaPoolId, usesFullBudget, type TokenPlan
 
 const hasUnpricedModel = (sample: MeterSample) => sample.models?.some(model => model.unknownCost);
 
+function validPastTimestamp(at: string | undefined, now: number): string | undefined {
+  if (!at) return undefined;
+  const parsed = parseUtcTimestamp(at);
+  return Number.isFinite(parsed) && parsed <= now ? at : undefined;
+}
+
+function validPercent(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined;
+}
+
 export function quotaEvidence(window: WindowView, now = Date.now()) {
   const context = window.estimateContext;
   const expired = !!window.resetAt && parseUtcTimestamp(window.resetAt) <= now;
@@ -14,14 +24,34 @@ export function quotaEvidence(window: WindowView, now = Date.now()) {
     .some(value => value !== undefined);
   const inputs = valuation?.samples ?? [];
   const historical = estimated && (context?.kind === 'historical' || (!context && inputs.some(sample => sample.historical)));
-  const recordedUsage = expired ? undefined : window.recordedUsage;
-  const samples = expired ? [] : (window.basis?.current.samples ?? (historical ? [] : inputs)).filter(sample => !sample.historical);
+  const hideExpiredEvidence = expired && Boolean(window.conflict);
+  const recordedUsage = hideExpiredEvidence ? undefined : window.recordedUsage;
+  const rawSamples = hideExpiredEvidence
+    ? []
+    : (window.basis?.current.samples ?? (historical ? [] : (expired ? (window.valuation?.samples ?? []) : inputs)));
+  const samples = rawSamples.filter(sample => !sample.historical);
   const previous: EstimateContext['previous'] = context ? context.previous : window.basis?.previous?.readings?.at(-1);
-  const reading = usable && !estimated && previous && parseUtcTimestamp(previous.at) <= now ? previous : undefined;
+  const lastCurrent = window.basis?.current.readings?.at(-1);
+  const ownAt = validPastTimestamp(window.readingAt, now);
+  const basisAt = validPastTimestamp(lastCurrent?.at, now);
+  const rawRemaining = window.remainingPercent ?? (window.officialUsed === undefined ? undefined : 100 - window.officialUsed);
+  const ownRemaining = validPercent(rawRemaining);
+  const basisRemaining = validPercent(lastCurrent?.remainingPercent);
+  const fallbackPrevious = previous && validPastTimestamp(previous.at, now)
+    ? { at: previous.at, remainingPercent: validPercent(previous.remainingPercent) }
+    : undefined;
+  const expiredReading: EstimateContext['previous'] | undefined = ownAt
+    ? { at: ownAt, remainingPercent: ownRemaining ?? (basisAt === ownAt ? basisRemaining : undefined) }
+    : basisAt
+      ? { at: basisAt, remainingPercent: basisRemaining ?? ownRemaining }
+      : fallbackPrevious;
+  const reading = expired
+    ? (window.conflict ? undefined : expiredReading)
+    : (usable && !estimated && previous && validPastTimestamp(previous.at, now) ? previous : undefined);
   const unpricedEstimate = inputs.some(hasUnpricedModel);
-  const missingPrice = unpricedEstimate || samples.some(hasUnpricedModel) || !!recordedUsage?.models?.some(model => model.unknownCost);
-  const missingTokens = [...inputs, ...samples].some(sample => !sample.tokenExcluded && sample.tokens === undefined && (sample.costMicros ?? 0) > 0) ||
-    !!recordedUsage?.models?.some(model => !model.tokens && model.costMicros > 0);
+  const missingPrice = !expired && (unpricedEstimate || samples.some(hasUnpricedModel) || !!recordedUsage?.models?.some(model => model.unknownCost));
+  const missingTokens = !expired && ([...inputs, ...samples].some(sample => !sample.tokenExcluded && sample.tokens === undefined && (sample.costMicros ?? 0) > 0) ||
+    !!recordedUsage?.models?.some(model => !model.tokens && model.costMicros > 0));
   const comparisonBasis = usable && !historical && (!context || context.kind === 'current') ? window.basis : undefined;
   const first = usable && !missingPrice && !missingTokens && !estimated && !previous && !window.basis?.previous &&
     !window.basis?.earlier?.length && context?.kind === 'first';
@@ -58,11 +88,11 @@ export function estimateDates(forecast: ReturnType<typeof quotaEvidence>, locale
   return [...new Set(formatted)].join(' – ');
 }
 
-export function quotaProjection(window: WindowView, provider: string, plan?: TokenPlan) {
+export function quotaProjection(window: WindowView, provider: string, plan?: TokenPlan, now = Date.now()) {
   return {
     entries: plan ? planPoolEntries(plan.entries, quotaPoolId(provider, window.id)).map(planInput) : [],
     scope: {
-      budgetMicros: quotaEvidence(window).valuation?.fullCostMicros,
+      budgetMicros: quotaEvidence(window, now).valuation?.fullCostMicros,
       models: window.plannerModels ?? [],
     },
   };

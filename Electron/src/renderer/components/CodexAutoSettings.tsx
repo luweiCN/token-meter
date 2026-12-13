@@ -166,6 +166,8 @@ export function CodexAutoSettings({ manual }: { manual?: ResetView }) {
   const duration = (count: number) => count === 60 ? t('autoHour') : t('autoMinutes', { count });
   const verified = manual?.scope && manual.scope.source === settings?.scope.source &&
     ['ready', 'empty', 'missingDetails', 'missingReading', 'stale'].includes(manual.status);
+  const sameAccount = Boolean(verified && sameResetScope(manual?.scope, settings?.scope) &&
+    manual?.accountLabel && (manual.accountLabel !== 'Codex' || settings?.accountLabel === 'Codex'));
   const different = verified && manual.scope?.account !== settings?.scope.account && manual.accountLabel === settings?.accountLabel;
   const closeRisk = settings?.closeRiskComputer;
   const confirmed = settings?.enabledConfirmed && settings.leadConfirmed;
@@ -297,7 +299,7 @@ export function CodexAutoSettings({ manual }: { manual?: ResetView }) {
         {compact ? [switchControl, timeControl] : [timeControl, switchControl]}
       </div>
       <div className="auto-identity" id={id + '-identity'}>
-        <div><span>{t('autoLinked')}</span><span>{settings.accountLabel}</span>
+        <div><span>{t('autoLinked')}</span><span>{sameAccount ? t('autoSameAsManual') : settings.accountLabel}</span>
           {different && <strong>{t('autoDifferent')}</strong>}</div>
         <div><span>{t('autoExecutor')}</span><span>{computer}</span></div>
       </div>

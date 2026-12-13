@@ -183,6 +183,7 @@ export const settingsMessages = {
   autoMinutes: ["{count} 分钟","{count} minutes"],
   autoHour: ["1 小时","1 hour"],
   autoLinked: ["绑定账号","Linked account"],
+  autoSameAsManual: ["与本机手动使用相同","Same as local manual use"],
   autoDifferent: ["与本机不同","Different from the local account"],
   autoExecutor: ["执行设备","Runs on"],
   autoShortLead: ["提前 5 分钟，重试时间较短。","Less time to retry with a 5-minute lead."],

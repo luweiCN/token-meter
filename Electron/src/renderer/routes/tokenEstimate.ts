@@ -20,6 +20,7 @@ export type TokenEstimatorScope = TokenPlanPreview['scope'] & {
   poolLabel?: string;
   providerOnly?: boolean;
   budgetSource?: 'window' | 'historicalWindow' | 'credits';
+  resetAt?: string;
 };
 
 export function usesFullBudget(estimate: TokenPlanEstimate | undefined, budget: number | undefined) {

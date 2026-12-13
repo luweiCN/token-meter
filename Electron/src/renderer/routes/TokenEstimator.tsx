@@ -10,7 +10,7 @@ import { usePlanPreview } from '../hooks/usePlanPreview.js';
 import { formatMoneyValue } from '../format.js';
 import { useI18n } from '../i18n/index.js';
 import { quotaWindowLabel } from '../providers.js';
-import type { ProviderQuota } from './quotaData.js';
+import { scopeIsCurrent, type ProviderQuota } from './quotaData.js';
 import {
   parseBudgetShare, parseTokenCount, percentOfBudget, planInput, TOKEN_MILLION, usesFullBudget,
   type TokenEstimatorScope, type TokenPlan, type TokenPlanEntry, type TokenQuotaPool,
@@ -20,15 +20,18 @@ import type { ProviderTokenPlans, TokenPlanChange } from './tokenPlanStore.js';
 export type PlanSelection = { provider: string; id?: string };
 interface Draft extends TokenPlanEntry { key: string; }
 
-export function TokenEstimator({ quotas, saved, selection, onSelect, onChange, saving }: {
+export function TokenEstimator({ quotas, saved, selection, onSelect, onChange, saving, now }: {
   quotas: ProviderQuota[]; saved: ReadonlyMap<string, ProviderTokenPlans>;
   selection: PlanSelection | null; onSelect: (value: PlanSelection | null) => void;
   onChange: (provider: string, change: TokenPlanChange) => Promise<boolean>; saving: boolean;
+  now?: number;
 }) {
   const i18n = useI18n();
   const [search, setSearch] = useState('');
+  const currentNow = Math.max(now ?? 0, Date.now());
+  const currentScopes = (scopes: readonly TokenEstimatorScope[]) => scopes.filter((scope) => scopeIsCurrent(scope, currentNow));
   const query = search.trim().toLocaleLowerCase(i18n.locale);
-  const available = quotas.filter((quota) => quota.scopes.some((scope) => scope.models.length));
+  const available = quotas.filter((quota) => currentScopes(quota.scopes).some((scope) => scope.models.length));
   const visible = quotas.flatMap((quota) => {
     const plans = (saved.get(quota.id)?.plans ?? []).filter((plan) =>
       (plan.name + ' ' + quota.name).toLocaleLowerCase(i18n.locale).includes(query));
@@ -36,6 +39,7 @@ export function TokenEstimator({ quotas, saved, selection, onSelect, onChange, s
   });
   const selected = selection ?? (visible[0] ? { provider: visible[0].quota.id, id: visible[0].plans[0].id } : null);
   const quota = quotas.find(({ id }) => id === selected?.provider);
+  const activeScopes = quota ? currentScopes(quota.scopes) : [];
   const collection = quota ? saved.get(quota.id) : undefined;
   const plan = collection?.plans.find(({ id }) => id === selected?.id);
 
@@ -58,8 +62,8 @@ export function TokenEstimator({ quotas, saved, selection, onSelect, onChange, s
       {selected && !selected.id && <Choice label={i18n.t('chooseProvider')} value={selected.provider || undefined}
         options={available.map(({ id, name }) => ({ value: id, label: name }))}
         onChange={(provider) => onSelect({ provider })} />}
-      {quota && (quota.scopes.length > 0 || plan) ? (
-        <PlanEditor key={quota.id + ':' + (plan?.id ?? '')} scopes={quota.scopes} plan={plan}
+      {quota && (activeScopes.length > 0 || plan) ? (
+        <PlanEditor key={quota.id + ':' + (plan?.id ?? '')} scopes={activeScopes} plan={plan} now={currentNow}
           provider={quota.name} active={Boolean(plan && collection?.activeId === plan.id)} saving={saving}
           onSave={async (next) => {
             const ok = await onChange(quota.id, { type: 'save', plan: next });
@@ -104,13 +108,14 @@ function scopeGroups(scopes: readonly TokenEstimatorScope[]) {
   return groups;
 }
 
-function PlanEditor({ scopes, plan, provider, active, saving, onSave, onDefault, onDelete }: {
-  scopes: TokenEstimatorScope[]; plan?: TokenPlan; provider: string; active: boolean; saving: boolean;
+function PlanEditor({ scopes, plan, now, provider, active, saving, onSave, onDefault, onDelete }: {
+  scopes: TokenEstimatorScope[]; plan?: TokenPlan; now: number; provider: string; active: boolean; saving: boolean;
   onSave: (value: TokenPlan) => Promise<boolean>;
   onDefault: (id: string) => Promise<boolean>; onDelete: (id: string) => Promise<boolean>;
 }) {
   const i18n = useI18n();
-  const groups = scopeGroups(scopes);
+  const currentNow = Math.max(now, Date.now());
+  const groups = scopeGroups(scopes.filter((scope) => scopeIsCurrent(scope, currentNow)));
   const [name, setName] = useState(plan?.name ?? '');
   const [scopeIds, setScopeIds] = useState(plan?.referenceScopes ?? {});
   const [confirm, setConfirm] = useState(false);

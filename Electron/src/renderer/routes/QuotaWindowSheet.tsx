@@ -12,17 +12,24 @@ import { compareQuotaRounds } from './quotaComparison.js';
 import { creditSpending, isShort, orderedQuotaWindows, quotaBalances, remainingPercent, windowName } from './quotaData.js';
 import { estimateDates, quotaDate, quotaEvidence, windowForecast } from './quotaForecast.js';
 
-export function QuotaWindowSheet({ account, title, selected, estimate, windowOrder, open, onSelect, onClose }: {
+export function QuotaWindowSheet({
+  account, title, selected, estimate, windowOrder, open, now: reportedNow, showExpiredHistory = false, onSelect, onClose
+}: {
   account: WindowAccount; title: string; selected: WindowView; estimate?: TokenPlanEstimate;
-  windowOrder: MenubarWindowOrder; open: boolean; onSelect: (id: string) => void; onClose: () => void;
+  windowOrder: MenubarWindowOrder; open: boolean; now?: number; showExpiredHistory?: boolean;
+  onSelect: (id: string) => void; onClose: () => void;
 }) {
   const i18n = useI18n();
-  const now = useQuotaNow(selected.resetAt);
+  const now = useQuotaNow(selected.resetAt, reportedNow);
   const forecast = windowForecast(selected, estimate, now);
-  const { expired, historical, first, reading, recordedUsage, samples, separateSources } = forecast;
+  const { expired, historical, first, recordedUsage, samples, separateSources } = forecast;
+  const showHistory = !expired || showExpiredHistory;
+  const reading = showHistory ? forecast.reading : undefined;
   const compared = compareQuotaRounds(forecast.comparisonBasis);
   const dates = estimateDates(forecast, i18n.locale, isShort(selected));
-  const description = expired ? i18n.t('noReset') : selected.conflict ? i18n.t('conflict') :
+  const description = expired
+    ? (showExpiredHistory && selected.conflict ? i18n.t('conflict') : i18n.t('noReset'))
+    : selected.conflict ? i18n.t('conflict') :
     historical ? dates ? i18n.t('estimateBasis', { date: dates }) : i18n.t('historicalEstimate') :
     compared.deltaPercent !== null ? i18n.t('comparisonWindow', { count: compared.referenceRounds }) :
     first ? i18n.t('pending') : !forecast.estimated ? i18n.t('estimateUnavailable') : undefined;
@@ -90,10 +97,10 @@ export function QuotaWindowSheet({ account, title, selected, estimate, windowOrd
               <strong>{i18n.t('remainingThen', { value: i18n.percent(reading.remainingPercent / 100) })}</strong>}
           </div>
         </section>}
-        {!expired && <>
-          {selected.basis && !selected.conflict && <QuotaTrendChart basis={selected.basis} previous={selected.estimateContext?.previous} />}
-          {(!reading || !!models?.length || recordedUsage?.partial) && <WindowModels usage={recordedUsage} />}
-          {(!reading || samples.length > 0) && <RecentSamples samples={samples} devices={account.devices} />}
+        {showHistory && <>
+          {selected.basis && !selected.conflict && <QuotaTrendChart basis={selected.basis} previous={selected.estimateContext?.previous} expired={expired} />}
+          {(!expired ? (!reading || !!models?.length || recordedUsage?.partial) : (!!models?.length || recordedUsage?.partial)) && <WindowModels usage={recordedUsage} />}
+          {(!expired ? (!reading || samples.length > 0) : samples.length > 0) && <RecentSamples samples={samples} devices={account.devices} />}
         </>}
       </Tabs.Content>
     </Tabs.Root>
