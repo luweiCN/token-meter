@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"math"
 	"slices"
 	"strings"
@@ -31,16 +33,66 @@ type viewerQuotaUsage struct {
 
 type viewerQuota struct {
 	Quota
-	Windows          []viewerQuotaWindow    `json:"windows,omitempty"`
-	AccountLabel     string                 `json:"accountLabel,omitempty"`
-	LegacyAccounts   []string               `json:"legacyAccounts,omitempty"`
-	BalanceEstimate  *windowusage.Valuation `json:"balanceEstimate,omitempty"`
-	BalanceModelPlan *tokenPlanResult       `json:"balanceModelPlan,omitempty"`
-	TodayUsage       *viewerQuotaUsage      `json:"todayUsage,omitempty"`
+	Windows              []viewerQuotaWindow    `json:"windows,omitempty"`
+	AccountLabel         string                 `json:"accountLabel,omitempty"`
+	LegacyAccounts       []string               `json:"legacyAccounts,omitempty"`
+	BalanceEstimate      *windowusage.Valuation `json:"balanceEstimate,omitempty"`
+	BalanceModelPlan     *tokenPlanResult       `json:"balanceModelPlan,omitempty"`
+	TodayUsage           *viewerQuotaUsage      `json:"todayUsage,omitempty"`
+	balancePlannerModels []plannerModel
+	accountPlannerModels []plannerModel
+}
+
+func (r Report) codexQuotas() []Quota {
+	var quotas []Quota
+	for _, quota := range r.Quotas {
+		if quota.Provider == "codex" {
+			quotas = append(quotas, quota)
+		}
+	}
+	return quotas
 }
 
 func (r Report) viewerWindowFilter(day string) windowFilter {
-	return windowFilter{viewerQuotas: true, viewerDay: day, viewerAGY: r.antigravityQuotas}
+	return windowFilter{
+		viewerQuotas: true,
+		viewerDay:    day,
+		viewerAGY:    r.antigravityQuotas,
+		viewerCodex:  r.codexQuotas(),
+	}
+}
+
+func (s *Store) viewerUsageReport(ctx context.Context, from, to string, legacyPlans bool) (Report, error) {
+	return retryReadOnly(ctx, func(ctx context.Context) (Report, error) {
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return Report{}, err
+		}
+		defer tx.Rollback()
+		snaps, err := s.calendarUsage(tx, "", from, to)
+		if err != nil {
+			return Report{}, err
+		}
+		usage, err := s.reportSnapshots(snaps, "", from, to)
+		if err != nil {
+			return Report{}, err
+		}
+		usage.PlanningProviders = planningProviders()
+		if len(usage.Quotas) > 0 {
+			filter := usage.viewerWindowFilter(from)
+			filter.viewerCodex = snapshotProviderQuotas(snaps, "codex")
+			filter.viewerSavedPlans = legacyPlans
+			report, err := s.windowReportTx(ctx, tx, filter)
+			if err != nil {
+				return Report{}, err
+			}
+			usage.QuotaDetails = assembleViewerQuotas(usage.viewerQuotaInputs(), report)
+		}
+		if err := tx.Commit(); err != nil {
+			return Report{}, err
+		}
+		return usage, nil
+	})
 }
 
 func (s *Store) viewerQuotaDetails(usage Report, day string, legacyPlans bool) ([]viewerQuota, error) {
@@ -66,22 +118,65 @@ func (r Report) viewerQuotaInputs() []Quota {
 func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 	details := make([]viewerQuota, 0, len(quotas))
 	positions := map[int]int{}
+	resolved := make([]int, len(quotas))
+	for i, quota := range quotas {
+		resolved[i] = viewerQuotaGroup(quota, report.Groups, report.viewerReadings)
+	}
 	verifiedCodex := -1
-	for index, account := range report.Groups {
-		if account.Provider != "codex" || !identifiedViewerAccount(account) || len(account.Windows) == 0 {
+	verifiedCodexHash := ""
+	for i, quota := range quotas {
+		if quota.Provider != "codex" {
 			continue
 		}
-		if verifiedCodex >= 0 {
+		group := resolved[i]
+		if group < 0 {
+			continue
+		}
+		account := report.Groups[group]
+		if account.Provider != "codex" || !identifiedViewerAccount(account) {
+			continue
+		}
+		if verifiedCodex >= 0 && verifiedCodex != group {
 			verifiedCodex = -1
+			verifiedCodexHash = ""
 			break
 		}
-		verifiedCodex = index
+		verifiedCodex = group
+		if verifiedCodexHash == "" {
+			verifiedCodexHash = currentCodexWindowHash(quota, account, report.viewerReadings)
+		}
+	}
+	if verifiedCodexHash == "" || (verifiedCodex >= 0 && len(report.Groups[verifiedCodex].Windows) == 0) {
+		verifiedCodex = -1
+	}
+	if verifiedCodex >= 0 {
+		for _, quota := range quotas {
+			if quota.Provider != "codex" {
+				continue
+			}
+			if hasOtherCodexLoginEvidence(quota, verifiedCodexHash, report) ||
+				slices.ContainsFunc(report.viewerReadings, func(r windowusage.Reading) bool {
+					return r.Provider == "codex" && r.Device == quota.Account &&
+						r.AccountHash != "" && r.AccountHash != verifiedCodexHash
+				}) {
+				verifiedCodex = -1
+				break
+			}
+		}
+	}
+	var verifiedCodexAccount windowAccount
+	if verifiedCodex >= 0 {
+		verifiedCodexAccount = report.Groups[verifiedCodex]
+		if verifiedCodexAccount.Hash == "" {
+			verifiedCodexAccount.Hash = verifiedCodexHash
+		}
 	}
 	var olderCodexIDs []string
-	for _, quota := range quotas {
-		group := viewerQuotaGroup(quota, report.Groups, report.viewerReadings)
+	for idx, quota := range quotas {
+		group := resolved[idx]
 		if verifiedCodex >= 0 && (group < 0 || !identifiedViewerAccount(report.Groups[group])) &&
-			olderUnassignedCodex(quota, report.Groups[verifiedCodex], report.viewerReadings) {
+			!hasOtherCodexLoginEvidence(quota, verifiedCodexHash, report) &&
+			olderUnassignedCodex(quota, verifiedCodexAccount, report.viewerReadings) {
 			olderCodexIDs = append(olderCodexIDs, quota.Account)
 			continue
 		}
@@ -131,7 +226,9 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 				row.Windows[i].Estimate = estimate.Valuation
 				row.Windows[i].EstimateContext = estimate.EstimateContext
 				row.Windows[i].ModelPlan = estimate.ModelPlan
-				row.Windows[i].plannerModels = estimate.PlannerModels
+				if quota.Provider != "codex" || codexQuotaMatchesWindow(quota, account, window.ID, identified, report.viewerReadings) {
+					row.Windows[i].plannerModels = estimate.PlannerModels
+				}
 				if identified || len(account.Devices) == 1 {
 					row.Windows[i].RecordedUsage = estimate.RecordedUsage
 					row.Windows[i].Basis = estimate.Basis
@@ -151,6 +248,13 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 		if len(credits) == 1 {
 			row.BalanceEstimate = credits[0].Valuation
 			row.BalanceModelPlan = credits[0].ModelPlan
+			if quota.Provider != "codex" || codexQuotaMatchesBalance(quota, account, identified, report.viewerReadings) {
+				row.balancePlannerModels = credits[0].PlannerModels
+			}
+		}
+		if quota.Provider == "codex" && len(account.viewerPlannerModels) > 0 &&
+			codexQuotaMatchesAccount(quota, account, identified, report.viewerReadings) {
+			row.accountPlannerModels = account.viewerPlannerModels
 		}
 		if identified || len(account.Devices) == 1 {
 			row.TodayUsage = account.viewerUsage
@@ -172,6 +276,79 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 	return details
 }
 
+func currentCodexWindowHash(quota Quota, account windowAccount, readings []windowusage.Reading) string {
+	if quota.Provider != "codex" || account.Provider != "codex" || !identifiedViewerAccount(account) {
+		return ""
+	}
+	for _, window := range quota.Windows {
+		for _, estimate := range account.Windows {
+			if !sameWindowReading(estimate, window, quota.Observed) {
+				continue
+			}
+			if account.Hash != "" && quota.Account == account.Hash {
+				return account.Hash
+			}
+			for _, r := range readings {
+				if r.WindowID == window.ID && r.HasPercent && r.AccountHash != "" && matchesHistoricalReading(quota, account, r) &&
+					(account.Hash == "" || r.AccountHash == account.Hash) {
+					return r.AccountHash
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func hasOtherCodexLoginEvidence(quota Quota, currentHash string, report windowReport) bool {
+	if report.viewerCodexConflictDevices[quota.Account] {
+		return true
+	}
+	for hash := range report.viewerCodexIdentityHashes[quota.Account] {
+		if hash != "" && hash != currentHash {
+			return true
+		}
+	}
+	return false
+}
+
+func codexQuotaMatchesWindow(quota Quota, account windowAccount, windowID string, identified bool, readings []windowusage.Reading) bool {
+	if !identified {
+		return len(account.Devices) == 1 && account.Devices[0].ID == quota.Account
+	}
+	if account.Hash != "" && quota.Account == account.Hash {
+		return true
+	}
+	return slices.ContainsFunc(readings, func(r windowusage.Reading) bool {
+		return r.WindowID == windowID && r.HasPercent && matchesHistoricalReading(quota, account, r) &&
+			(account.Hash == "" || r.AccountHash == account.Hash)
+	})
+}
+
+func codexQuotaMatchesBalance(quota Quota, account windowAccount, identified bool, readings []windowusage.Reading) bool {
+	if !identified {
+		return len(account.Devices) == 1 && account.Devices[0].ID == quota.Account
+	}
+	if account.Hash != "" && quota.Account == account.Hash {
+		return true
+	}
+	return slices.ContainsFunc(readings, func(r windowusage.Reading) bool {
+		return r.WindowID == "wallet" && matchesHistoricalReading(quota, account, r) &&
+			(account.Hash == "" || r.AccountHash == account.Hash)
+	})
+}
+
+func codexQuotaMatchesAccount(quota Quota, account windowAccount, identified bool, readings []windowusage.Reading) bool {
+	if !identified {
+		return len(account.Devices) == 1 && account.Devices[0].ID == quota.Account
+	}
+	if account.Hash != "" && quota.Account == account.Hash {
+		return true
+	}
+	return slices.ContainsFunc(readings, func(r windowusage.Reading) bool {
+		return matchesHistoricalReading(quota, account, r) && (account.Hash == "" || r.AccountHash == account.Hash)
+	})
+}
+
 func identifiedViewerAccount(account windowAccount) bool {
 	return account.Hash != "" || (account.Label != "" && account.Label != "未指定")
 }
@@ -188,8 +365,23 @@ func olderUnassignedCodex(quota Quota, current windowAccount, readings []windowu
 		return false
 	}
 	for _, window := range quota.Windows {
+		oldReset := quotaTime(window.ResetAt)
 		if !slices.ContainsFunc(current.Windows, func(reading windowView) bool {
-			return reading.ID == window.ID && quotaTime(reading.ReadingAt).Sub(quotaTime(quota.Observed)) >= 24*time.Hour
+			if reading.ID != window.ID || quotaTime(reading.ReadingAt).Sub(quotaTime(quota.Observed)) < 24*time.Hour {
+				return false
+			}
+			currReset := quotaTime(reading.ResetAt)
+			if !oldReset.IsZero() && !currReset.IsZero() {
+				if oldReset.Sub(currReset) >= time.Minute {
+					return false
+				}
+				if windowusage.MatchingReset(oldReset, currReset) &&
+					window.Remaining != nil && reading.RemainingPercent != nil &&
+					*reading.RemainingPercent > *window.Remaining+1e-6 {
+					return false
+				}
+			}
+			return true
 		}) {
 			return false
 		}
@@ -306,10 +498,15 @@ func (quota *viewerQuota) merge(newer viewerQuota) {
 	}
 	if (newer.Balance != "" && quota.Balance == "") || quotaTime(newer.Observed).After(quotaTime(quota.Observed)) ||
 		(quota.Balance == newer.Balance && ((quota.BalanceEstimate == nil && newer.BalanceEstimate != nil) ||
-			(quota.BalanceModelPlan == nil && newer.BalanceModelPlan != nil))) {
+			(quota.BalanceModelPlan == nil && newer.BalanceModelPlan != nil) ||
+			(len(quota.balancePlannerModels) == 0 && len(newer.balancePlannerModels) > 0))) {
 		quota.Balance, quota.BalanceUnit, quota.BalanceEstimate = newer.Balance, newer.BalanceUnit, newer.BalanceEstimate
 		quota.BalanceModelPlan = newer.BalanceModelPlan
+		quota.balancePlannerModels = newer.balancePlannerModels
 		quota.Observed = newer.Observed
+	}
+	if len(quota.accountPlannerModels) == 0 && len(newer.accountPlannerModels) > 0 {
+		quota.accountPlannerModels = newer.accountPlannerModels
 	}
 	quota.LegacyAccounts = append(quota.LegacyAccounts, newer.LegacyAccounts...)
 }
@@ -325,5 +522,5 @@ func (window viewerQuotaWindow) moreCompleteThan(old viewerQuotaWindow) bool {
 		return hasEvidence(window)
 	}
 	return (old.ModelPlan == nil && window.ModelPlan != nil) || (old.RecordedUsage == nil && window.RecordedUsage != nil) ||
-		(old.Basis == nil && window.Basis != nil)
+		(old.Basis == nil && window.Basis != nil) || (len(old.plannerModels) == 0 && len(window.plannerModels) > 0)
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -60,7 +62,7 @@ func (s *Store) previewViewerPlan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid quota plan", http.StatusBadRequest)
 		return
 	}
-	scope, err := s.viewerPlanScope(query, day(time.Now()))
+	scope, err := s.viewerPlanScopeContext(r.Context(), query, day(time.Now()))
 	if err != nil {
 		if errors.Is(err, errUnknownQuotaAccount) || errors.Is(err, errUnknownQuotaWindow) {
 			http.Error(w, err.Error(), http.StatusNotFound)
@@ -80,20 +82,50 @@ func (s *Store) previewViewerPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Store) viewerPlanScope(query viewerPlanRequest, date string) (tokenPlanScope, error) {
-	var usage Report
-	if query.Account != "" {
-		var err error
-		usage, err = s.report("", date, date)
-		if err != nil {
-			return tokenPlanScope{}, err
-		}
+	return s.viewerPlanScopeContext(context.Background(), query, date)
+}
+
+func (s *Store) viewerPlanScopeContext(ctx context.Context, query viewerPlanRequest, date string) (tokenPlanScope, error) {
+	type planSnapshot struct {
+		usage  Report
+		report windowReport
 	}
-	filter := usage.viewerWindowFilter(date)
-	filter.viewerPlanner, filter.provider, filter.viewerWindow = true, query.Provider, query.Window
-	report, err := s.windowReport(filter)
+	loaded, err := retryReadOnly(ctx, func(ctx context.Context) (planSnapshot, error) {
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return planSnapshot{}, err
+		}
+		defer tx.Rollback()
+		var usage Report
+		var codexQuotas []Quota
+		if query.Account != "" {
+			snaps, err := s.calendarUsage(tx, "", date, date)
+			if err != nil {
+				return planSnapshot{}, err
+			}
+			usage, err = s.reportSnapshots(snaps, "", date, date)
+			if err != nil {
+				return planSnapshot{}, err
+			}
+			codexQuotas = snapshotProviderQuotas(snaps, "codex")
+		}
+		filter := usage.viewerWindowFilter(date)
+		filter.viewerCodex = codexQuotas
+		filter.viewerPlanner, filter.provider, filter.viewerWindow = true, query.Provider, query.Window
+		filter.viewerProviderModels = query.Account == "" || (query.Provider != "antigravity" && query.Provider != "codex")
+		report, err := s.windowReportTx(ctx, tx, filter)
+		if err != nil {
+			return planSnapshot{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return planSnapshot{}, err
+		}
+		return planSnapshot{usage: usage, report: report}, nil
+	})
 	if err != nil {
 		return tokenPlanScope{}, err
 	}
+	usage, report := loaded.usage, loaded.report
 	scope := tokenPlanScope{Models: report.viewerModels}
 	if query.Account == "" {
 		return scope, nil
@@ -114,6 +146,9 @@ func (s *Store) viewerPlanScope(query viewerPlanRequest, date string) (tokenPlan
 	}
 	row := rows[index]
 	if query.Balance && row.Balance != "" {
+		if query.Provider == "codex" {
+			scope.Models = row.balancePlannerModels
+		}
 		if row.BalanceEstimate != nil {
 			scope.BudgetMicros = row.BalanceEstimate.CostMicros
 		}
@@ -123,8 +158,14 @@ func (s *Store) viewerPlanScope(query viewerPlanRequest, date string) (tokenPlan
 		if window.ID != query.Window {
 			continue
 		}
-		if query.Provider == "antigravity" {
+		switch query.Provider {
+		case "antigravity":
 			scope.Models = window.plannerModels
+		case "codex":
+			scope.Models = window.plannerModels
+			if scope.Models == nil && !window.conflict {
+				scope.Models = row.accountPlannerModels
+			}
 		}
 		if window.Estimate != nil {
 			scope.BudgetMicros = window.Estimate.FullCostMicros

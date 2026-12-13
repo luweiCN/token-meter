@@ -448,7 +448,14 @@ func (g *accountGroup) account(now time.Time, peers []*accountGroup) Account {
 					}
 				}
 			}
-			balance.Models = PlannerModelUsage(now, g.provider, usage)
+			asOf := latest.usageThrough(now)
+			var until time.Time
+			if asOf.Before(now) {
+				// A bucket straddling a published reading can contain later usage.
+				until = time.Unix(bucketUnix(asOf), 0)
+			}
+			modelUsage := attributedUsage(usageForWindow(g.provider, "", usage, until), latest.AccountHash)
+			balance.Models = PlannerModelUsage(asOf, g.provider, modelUsage)
 			if creditStreams == 1 && !ambiguousQoder {
 				balance.Valuation = creditValuation(latest, history, g.readings, usage)
 			}
@@ -589,6 +596,17 @@ func cycleUsage(rows []Usage, segments []quotaCycle, i int) []Usage {
 	return rows[lower:upper]
 }
 
+func attributedUsage(usage []Usage, hash string) []Usage {
+	if hash == "" {
+		return usage
+	}
+	unassigned := func(row Usage) bool { return row.AccountHash != hash }
+	if !slices.ContainsFunc(usage, unassigned) {
+		return usage
+	}
+	return slices.DeleteFunc(slices.Clone(usage), unassigned)
+}
+
 func estimateWindows(now time.Time, provider string, segments []quotaCycle, amounts []Reading, usage []Usage, linked map[string]string, peers []*accountGroup) []Estimate {
 	last := len(segments) - 1
 	latest := segments[last].last()
@@ -599,13 +617,7 @@ func estimateWindows(now time.Time, provider string, segments []quotaCycle, amou
 		until = time.Unix(bucketUnix(asOf), 0)
 	}
 	usage = usageForWindow(provider, latest.WindowID, usage, until)
-	meterUsage := usage
-	if latest.AccountHash != "" {
-		unassigned := func(row Usage) bool { return row.AccountHash != latest.AccountHash }
-		if slices.ContainsFunc(usage, unassigned) {
-			meterUsage = slices.DeleteFunc(slices.Clone(usage), unassigned)
-		}
-	}
+	meterUsage := attributedUsage(usage, latest.AccountHash)
 	windows := make([]Estimate, len(segments))
 	open := &windows[last]
 	basis := &WindowBasis{}
@@ -623,7 +635,7 @@ func estimateWindows(now time.Time, provider string, segments []quotaCycle, amou
 		case i == last:
 			basis.Current = windowCycle(segment, measured)
 			open.Basis = basis
-			open.Models = PlannerModelUsage(asOf, provider, usage)
+			open.Models = PlannerModelUsage(asOf, provider, meterUsage)
 		case i == last-1:
 			cycle := windowCycle(segment, measured)
 			basis.Previous = &cycle

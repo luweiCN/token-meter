@@ -119,6 +119,18 @@ func (s *Store) handler() http.Handler {
 				http.Error(w, "invalid date range", 400)
 				return
 			}
+			if q.Get("include") == "quota-estimates" && q.Get("host") == "" && from != "" && from == to {
+				v, err := s.viewerUsageReport(r.Context(), from, to, q.Get("exclude") != "model-plans")
+				if err != nil {
+					if r.Context().Err() == nil {
+						log.Printf("viewer quota estimates: %v", err)
+					}
+					http.Error(w, "usage unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				json.NewEncoder(w).Encode(v)
+				return
+			}
 			v, e := s.report(q.Get("host"), from, to)
 			if e != nil {
 				http.Error(w, "unknown host or unavailable", 404)
@@ -126,15 +138,6 @@ func (s *Store) handler() http.Handler {
 			}
 			if q.Get("host") != "" {
 				s.fillDeviceActivity(r.Context(), &v, from, to)
-			}
-			if q.Get("include") == "quota-estimates" && q.Get("host") == "" && from != "" && from == to {
-				v.PlanningProviders = planningProviders()
-				if len(v.Quotas) > 0 {
-					details, err := s.viewerQuotaDetails(v, from, q.Get("exclude") != "model-plans")
-					if err == nil {
-						v.QuotaDetails = details
-					}
-				}
 			}
 			json.NewEncoder(w).Encode(v)
 			return

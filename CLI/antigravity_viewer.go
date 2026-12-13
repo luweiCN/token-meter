@@ -104,7 +104,7 @@ func antigravitySnapshotAccount(quota Quota, readings []windowusage.Reading) (st
 			if r.Provider != quota.Provider || r.Device != origin || r.WindowID != window.ID || !r.At.Equal(at) || !r.ResetAt.Equal(reset) {
 				continue
 			}
-			if !matchesAntigravityValue(window, r) {
+			if !matchesQuotaWindowValue(window, r) {
 				continue
 			}
 			if (i > 0 || matched) && hash != r.AccountHash {
@@ -119,7 +119,7 @@ func antigravitySnapshotAccount(quota Quota, readings []windowusage.Reading) (st
 	return hash, true
 }
 
-func matchesAntigravityValue(window Window, r windowusage.Reading) bool {
+func matchesQuotaWindowValue(window Window, r windowusage.Reading) bool {
 	if window.Remaining != nil {
 		return r.HasPercent && math.Abs(r.Remaining-*window.Remaining) < 1e-6
 	}

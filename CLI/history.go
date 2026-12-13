@@ -115,21 +115,23 @@ type historyIdentity struct {
 }
 
 type windowFilter struct {
-	from, to         time.Time
-	hasFrom, hasTo   bool
-	fromDay, toDay   string
-	subDay           bool
-	device, model    string
-	provider         string
-	details          bool
-	viewerQuotas     bool
-	viewerDay        string
-	viewerAGY        []Quota
-	viewerPlanner    bool
-	viewerWindow     string
-	viewerSavedPlans bool
-	missingUsage     map[string][]usageGap
-	verifiedHistory  map[string]bool
+	from, to             time.Time
+	hasFrom, hasTo       bool
+	fromDay, toDay       string
+	subDay               bool
+	device, model        string
+	provider             string
+	details              bool
+	viewerQuotas         bool
+	viewerDay            string
+	viewerAGY            []Quota
+	viewerCodex          []Quota
+	viewerPlanner        bool
+	viewerProviderModels bool
+	viewerWindow         string
+	viewerSavedPlans     bool
+	missingUsage         map[string][]usageGap
+	verifiedHistory      map[string]bool
 }
 
 type usageGap struct {
@@ -173,15 +175,17 @@ func (filter windowFilter) incompleteHistory(item windowusage.Account, window wi
 }
 
 type windowReport struct {
-	LocalDevice    string               `json:"localDevice"`
-	Accounts       []windowAccount      `json:"accounts"`
-	Groups         []windowAccount      `json:"groups"`
-	Models         []windowModel        `json:"models"`
-	Prices         []windowPrice        `json:"prices,omitempty"`
-	ProviderPlans  []windowProviderPlan `json:"providerPlans,omitempty"`
-	Note           string               `json:"note,omitempty"`
-	viewerReadings []windowusage.Reading
-	viewerModels   []plannerModel
+	LocalDevice                string               `json:"localDevice"`
+	Accounts                   []windowAccount      `json:"accounts"`
+	Groups                     []windowAccount      `json:"groups"`
+	Models                     []windowModel        `json:"models"`
+	Prices                     []windowPrice        `json:"prices,omitempty"`
+	ProviderPlans              []windowProviderPlan `json:"providerPlans,omitempty"`
+	Note                       string               `json:"note,omitempty"`
+	viewerReadings             []windowusage.Reading
+	viewerCodexConflictDevices map[string]bool
+	viewerCodexIdentityHashes  map[string]map[string]bool
+	viewerModels               []plannerModel
 }
 
 type windowProviderPlan struct {
@@ -191,19 +195,20 @@ type windowProviderPlan struct {
 }
 
 type windowAccount struct {
-	Provider    string         `json:"provider"`
-	Label       string         `json:"label"`
-	Hash        string         `json:"hash,omitempty"`
-	Devices     []windowDevice `json:"devices"`
-	Windows     []windowView   `json:"windows"`
-	Balances    []windowAmount `json:"balances,omitempty"`
-	Tokens      int64          `json:"tokens"`
-	CostMicros  int64          `json:"costMicros"`
-	Input       int64          `json:"inputTokens,omitempty"`
-	Output      int64          `json:"outputTokens,omitempty"`
-	CacheRead   int64          `json:"cacheReadTokens,omitempty"`
-	CacheWrite  int64          `json:"cacheWriteTokens,omitempty"`
-	viewerUsage *viewerQuotaUsage
+	Provider            string         `json:"provider"`
+	Label               string         `json:"label"`
+	Hash                string         `json:"hash,omitempty"`
+	Devices             []windowDevice `json:"devices"`
+	Windows             []windowView   `json:"windows"`
+	Balances            []windowAmount `json:"balances,omitempty"`
+	Tokens              int64          `json:"tokens"`
+	CostMicros          int64          `json:"costMicros"`
+	Input               int64          `json:"inputTokens,omitempty"`
+	Output              int64          `json:"outputTokens,omitempty"`
+	CacheRead           int64          `json:"cacheReadTokens,omitempty"`
+	CacheWrite          int64          `json:"cacheWriteTokens,omitempty"`
+	viewerUsage         *viewerQuotaUsage
+	viewerPlannerModels []plannerModel
 }
 
 type windowDevice struct {
@@ -1231,13 +1236,24 @@ func (f fineObservation) localPricedZero(local string, book catalog, custom map[
 }
 
 func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
-	names := map[string]string{}
 	ctx := context.Background()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return windowReport{}, err
 	}
 	defer tx.Rollback()
+	report, err := s.windowReportTx(ctx, tx, filter)
+	if err != nil {
+		return windowReport{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return windowReport{}, err
+	}
+	return report, nil
+}
+
+func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFilter) (windowReport, error) {
+	names := map[string]string{}
 	sources, err := s.usageSources(ctx, tx, "")
 	if err != nil {
 		return windowReport{}, err
@@ -1284,7 +1300,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			}
 		}
 	}
-	rows, err := tx.Query(`SELECT provider, account_hash, alias, device, window_id, label, observed,
+	rows, err := tx.QueryContext(ctx, `SELECT provider, account_hash, alias, device, window_id, label, observed,
 		used_percent, remaining_percent, reset_at, duration_sec, balance, balance_unit FROM quota_read`)
 	if err != nil {
 		return windowReport{}, err
@@ -1404,7 +1420,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 				}
 			}
 			segment = append(segment, usage)
-			if calendar && filter.viewerPlanner && provider == filter.provider && provider != "antigravity" {
+			if calendar && filter.viewerProviderModels && provider == filter.provider {
 				plannerHistory = append(plannerHistory, usage)
 			}
 			if calendar && filter.details && defaultPlanModels[provider] != nil {
@@ -1441,7 +1457,7 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			if filter.viewerPlanner && provider != filter.provider {
 				continue
 			}
-			if filter.viewerQuotas && !filter.viewerPlanner && provider != "antigravity" {
+			if filter.viewerQuotas && !filter.viewerProviderModels && provider != "antigravity" {
 				continue
 			}
 			start, end := d.start, d.end
@@ -1455,10 +1471,11 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			if provider == "antigravity" {
 				usage.AccountHash = agyHistory.usageHash(device, "", end)
 			}
+			if filter.viewerProviderModels {
+				plannerHistory = append(plannerHistory, usage)
+				continue
+			}
 			if filter.viewerPlanner {
-				if provider != "antigravity" {
-					plannerHistory = append(plannerHistory, usage)
-				}
 				continue
 			}
 			if filter.details && defaultPlanModels[provider] != nil {
@@ -1476,9 +1493,6 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 			totals = append(totals, usage)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return windowReport{}, err
-	}
 	note := ""
 	if partial {
 		note = "部分来源缺少记账日边界或分时数据与日汇总不一致，统计可能不完整。"
@@ -1486,10 +1500,32 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	now := time.Now()
 	labels := readWindowLabels(s.home)
 	if filter.viewerQuotas {
-		report := windowReport{Note: note, viewerReadings: slices.DeleteFunc(slices.Clone(readings), func(r windowusage.Reading) bool {
-			return r.IdentityConflict
-		})}
+		codexConflicts := map[string]bool{}
+		for _, r := range readings {
+			if r.Provider == "codex" && r.IdentityConflict && r.Device != "" {
+				codexConflicts[r.Device] = true
+			}
+		}
+		codexIdentities := map[string]map[string]bool{}
+		for _, point := range timeline["codex"] {
+			if point.device == "" || point.hash == "" {
+				continue
+			}
+			if codexIdentities[point.device] == nil {
+				codexIdentities[point.device] = map[string]bool{}
+			}
+			codexIdentities[point.device][point.hash] = true
+		}
+		report := windowReport{
+			Note: note,
+			viewerReadings: slices.DeleteFunc(slices.Clone(readings), func(r windowusage.Reading) bool {
+				return r.IdentityConflict
+			}),
+			viewerCodexConflictDevices: codexConflicts,
+			viewerCodexIdentityHashes:  codexIdentities,
+		}
 		readings = publishedAntigravityReadings(readings, report.viewerReadings, filter.viewerAGY)
+		readings = publishedCodexReadings(readings, report.viewerReadings, filter.viewerCodex)
 		var planner *quotaPlannerCatalog
 		var plans map[string]tokenPlan
 		if filter.viewerSavedPlans {
@@ -1498,12 +1534,17 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 		if filter.viewerPlanner || len(plans) > 0 {
 			planner = s.plannerCatalog(priceBook, custom, plans)
 		}
-		if filter.viewerPlanner && filter.provider != "antigravity" {
+		if filter.viewerProviderModels {
 			report.viewerModels = planner.viewerModels(now, filter.provider, filter.viewerWindow, plannerHistory)
 			planner = nil
 		}
 		for _, item := range windowusage.Assign(now, readings, segment, totals, labels) {
 			if view, ok := windowAccountView(item, readings, names, labels, true, filter, planner); ok {
+				if filter.viewerPlanner && item.Provider == "codex" && planner != nil && filter.viewerWindow != "" &&
+					!slices.ContainsFunc(view.Windows, func(w windowView) bool { return w.ID == filter.viewerWindow }) {
+					models := codexFallbackPlannerModels(item, readings, segment, filter.viewerWindow, now)
+					view.viewerPlannerModels = planner.poolModels(item, filter.viewerWindow, models)
+				}
 				report.Groups = append(report.Groups, view)
 			}
 		}
@@ -1529,7 +1570,9 @@ func (s *Store) windowReport(filter windowFilter) (windowReport, error) {
 	if planner != nil {
 		for _, provider := range planningProviders() {
 			if (filter.provider != "" && provider != filter.provider) || slices.ContainsFunc(report.Groups, func(group windowAccount) bool {
-				return group.Provider == provider && len(group.Windows) > 0
+				return group.Provider == provider && slices.ContainsFunc(group.Windows, func(window windowView) bool {
+					return windowCurrent(window, now)
+				})
 			}) {
 				continue
 			}
@@ -1683,6 +1726,14 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 		view.Balances = append(view.Balances, row)
 	}
 	return view, true
+}
+
+func windowCurrent(window windowView, now time.Time) bool {
+	if window.ResetAt == "" {
+		return true
+	}
+	resetAt, err := time.Parse(time.RFC3339Nano, window.ResetAt)
+	return err != nil || resetAt.After(now)
 }
 
 func readWindowLabels(home string) map[string]string {
