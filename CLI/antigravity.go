@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/luweiCN/token-meter/internal/protowire"
@@ -32,16 +34,32 @@ func antigravitySources(home string) ([]source, error) {
 		return nil, err
 	}
 	roots = append(roots, t3Roots...)
+	orcaRoots, err := orcaAntigravityConversationDirs(home)
+	if err != nil {
+		return nil, err
+	}
+	roots = append(roots, orcaRoots...)
 
 	var sources []source
+	seenDirs := map[string]bool{}
 	for _, root := range roots {
+		canonical := filepath.Clean(root)
+		if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+			canonical = realRoot
+		} else if !os.IsNotExist(err) && !isNotDirErr(err) {
+			return nil, err
+		}
+		if seenDirs[canonical] {
+			continue
+		}
 		entries, err := os.ReadDir(root)
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || isNotDirErr(err) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
+		seenDirs[canonical] = true
 		for _, entry := range entries {
 			name := entry.Name()
 			if entry.Type().IsRegular() && antigravitySessionDB.MatchString(name) {
@@ -50,6 +68,245 @@ func antigravitySources(home string) ([]source, error) {
 		}
 	}
 	return sources, nil
+}
+
+type orcaAntigravityRoot struct {
+	anchor string
+	base   string
+}
+
+func orcaAntigravityRoots(home string) []orcaAntigravityRoot {
+	return orcaAntigravityRootsForOS(home, runtime.GOOS)
+}
+
+func orcaAntigravityRootsForOS(home, goos string) []orcaAntigravityRoot {
+	if home == "" {
+		return nil
+	}
+	cleanHome := filepath.Clean(home)
+	roots := []orcaAntigravityRoot{
+		{anchor: cleanHome, base: filepath.Join(cleanHome, ".orca", "agy-sessions")},
+	}
+	var local orcaAntigravityRoot
+	switch goos {
+	case "darwin":
+		local = orcaAntigravityRoot{
+			anchor: cleanHome,
+			base:   filepath.Join(cleanHome, "Library", "Application Support", "orca", "agy-sessions"),
+		}
+	case "windows":
+		fallback := filepath.Join(cleanHome, "AppData", "Roaming")
+		cfg, explicit := scopedEnvDir(cleanHome, "APPDATA", fallback)
+		anchor := cleanHome
+		if explicit {
+			anchor = cfg
+		}
+		local = orcaAntigravityRoot{
+			anchor: anchor,
+			base:   filepath.Join(cfg, "orca", "agy-sessions"),
+		}
+	default:
+		fallback := filepath.Join(cleanHome, ".config")
+		cfg, explicit := scopedEnvDir(cleanHome, "XDG_CONFIG_HOME", fallback)
+		anchor := cleanHome
+		if explicit {
+			anchor = cfg
+		}
+		local = orcaAntigravityRoot{
+			anchor: anchor,
+			base:   filepath.Join(cfg, "orca", "agy-sessions"),
+		}
+	}
+	if !samePath(local.base, roots[0].base) {
+		roots = append(roots, local)
+	}
+	return roots
+}
+
+func scopedEnvDir(home, envName, fallback string) (string, bool) {
+	dir := os.Getenv(envName)
+	if !filepath.IsAbs(dir) {
+		return fallback, false
+	}
+	dir = filepath.Clean(dir)
+	cleanHome := filepath.Clean(home)
+	if currentHome, err := os.UserHomeDir(); err == nil && sameDirOnDisk(cleanHome, currentHome) {
+		return dir, true
+	}
+	absHome := cleanHome
+	if !filepath.IsAbs(absHome) {
+		if abs, err := filepath.Abs(absHome); err == nil {
+			absHome = abs
+		}
+	}
+	if rel, err := filepath.Rel(absHome, dir); err == nil && filepath.IsLocal(rel) {
+		return dir, true
+	}
+	if realHome, err := filepath.EvalSymlinks(absHome); err == nil {
+		if realDir, err := filepath.EvalSymlinks(dir); err == nil {
+			if rel, err := filepath.Rel(realHome, realDir); err == nil && filepath.IsLocal(rel) {
+				return dir, true
+			}
+		}
+	}
+	return fallback, false
+}
+
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func sameDirOnDisk(a, b string) bool {
+	if samePath(a, b) {
+		return true
+	}
+	sa, errA := os.Stat(a)
+	sb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
+}
+
+func isNotDirErr(err error) bool {
+	return errors.Is(err, syscall.ENOTDIR)
+}
+
+// resolveLocalDir verifies that dir exists as a non-symlink directory whose
+// canonical path stays within anchor, blocking symlink escapes at intermediate
+// path components.
+func resolveLocalDir(anchor, dir string) (string, os.FileInfo, bool, error) {
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) || isNotDirErr(err) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", nil, false, nil
+	}
+	realAnchor, err := filepath.EvalSymlinks(anchor)
+	if os.IsNotExist(err) || isNotDirErr(err) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if os.IsNotExist(err) || isNotDirErr(err) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	rel, err := filepath.Rel(realAnchor, realDir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", nil, false, nil
+	}
+	return realDir, info, true, nil
+}
+
+// orcaAntigravityConversationDirs probes only the fixed-depth Orca standalone
+// Antigravity layout: <root>/<instance>/conversations/.
+func orcaAntigravityConversationDirs(home string) ([]string, error) {
+	var dirs []string
+	seenBases := map[string]bool{}
+	seenConvs := map[string]bool{}
+	for _, root := range orcaAntigravityRoots(home) {
+		realBase, _, ok, err := resolveLocalDir(root.anchor, root.base)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || seenBases[realBase] {
+			continue
+		}
+		seenBases[realBase] = true
+		instances, err := os.ReadDir(root.base)
+		if os.IsNotExist(err) || isNotDirErr(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, instance := range instances {
+			if !instance.Type().IsDir() {
+				continue
+			}
+			convDir := filepath.Join(root.base, instance.Name(), "conversations")
+			realConv, _, ok, err := resolveLocalDir(realBase, convDir)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || seenConvs[realConv] {
+				continue
+			}
+			seenConvs[realConv] = true
+			dirs = append(dirs, convDir)
+		}
+	}
+	return dirs, nil
+}
+
+// orcaAntigravityInstanceDir reports whether path is a fixed-depth Orca
+// standalone Antigravity session DB (<root>/<instance>/conversations/<uuid>.db)
+// and returns the owning <root>/<instance> directory.
+func orcaAntigravityInstanceDir(home, path string) (string, bool) {
+	if home == "" || path == "" {
+		return "", false
+	}
+	cleanPath := filepath.Clean(path)
+	if !antigravitySessionDB.MatchString(filepath.Base(cleanPath)) {
+		return "", false
+	}
+	convDir := filepath.Dir(cleanPath)
+	if filepath.Base(convDir) != "conversations" {
+		return "", false
+	}
+	instanceDir := filepath.Dir(convDir)
+	instanceName := filepath.Base(instanceDir)
+	if instanceName == "" || instanceName == "." || instanceName == ".." || instanceName == string(filepath.Separator) {
+		return "", false
+	}
+	baseDir := filepath.Dir(instanceDir)
+	for _, root := range orcaAntigravityRoots(home) {
+		realBase, rootInfo, ok, err := resolveLocalDir(root.anchor, root.base)
+		if err != nil {
+			continue
+		}
+		if ok {
+			if !samePath(root.base, baseDir) && !samePath(realBase, baseDir) {
+				continue
+			}
+			baseInfo, err := os.Lstat(baseDir)
+			if err != nil || baseInfo.Mode()&os.ModeSymlink != 0 || !baseInfo.IsDir() || !os.SameFile(rootInfo, baseInfo) {
+				continue
+			}
+			if instInfo, err := os.Lstat(instanceDir); err == nil && (instInfo.Mode()&os.ModeSymlink != 0 || !instInfo.IsDir()) {
+				return "", false
+			}
+			if convInfo, err := os.Lstat(convDir); err == nil {
+				if convInfo.Mode()&os.ModeSymlink != 0 || !convInfo.IsDir() {
+					return "", false
+				}
+				if _, _, convOK, err := resolveLocalDir(realBase, convDir); err != nil || !convOK {
+					return "", false
+				}
+			}
+			if fileInfo, err := os.Lstat(cleanPath); err == nil && !fileInfo.Mode().IsRegular() {
+				return "", false
+			}
+			return instanceDir, true
+		}
+		if _, err := os.Lstat(baseDir); err == nil {
+			continue
+		}
+		if samePath(root.base, baseDir) {
+			return instanceDir, true
+		}
+	}
+	return "", false
 }
 
 // T3 Code launches `agy acp --gemini-dir ~/.t3/userdata/providers/antigravity/<profile> --app-data-dir antigravity-acp`,
