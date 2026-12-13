@@ -1279,6 +1279,18 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 	if err != nil {
 		return windowReport{}, err
 	}
+	codexMigrated, err := loadConfirmedCodexMigrations(ctx, tx)
+	if err != nil {
+		return windowReport{}, err
+	}
+	effectiveTimeline := timeline
+	if len(codexMigrated) > 0 && len(timeline["codex"]) > 0 {
+		effectiveTimeline = make(map[string][]identityPoint, len(timeline))
+		for k, v := range timeline {
+			effectiveTimeline[k] = v
+		}
+		effectiveTimeline["codex"] = filterSupersededCodexTimeline(timeline["codex"], codexMigrated)
+	}
 	var agyHistory antigravityHistory
 	if filter.provider == "" || filter.provider == "antigravity" {
 		agyHistory, err = s.readAntigravityHistory(timeline["antigravity"])
@@ -1355,7 +1367,7 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 		return windowReport{}, err
 	}
 	rows.Close()
-	markIdentityConflicts(readings, timeline)
+	markIdentityConflicts(readings, effectiveTimeline)
 	var segment, totals, plannerHistory []windowusage.Usage
 	providerHistory := map[string][]windowusage.Usage{}
 	priceBook, priceErr := prices(s.home)
@@ -1507,7 +1519,7 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 			}
 		}
 		codexIdentities := map[string]map[string]bool{}
-		for _, point := range timeline["codex"] {
+		for _, point := range effectiveTimeline["codex"] {
 			if point.device == "" || point.hash == "" {
 				continue
 			}

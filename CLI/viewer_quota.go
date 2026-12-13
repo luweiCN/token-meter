@@ -150,11 +150,16 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 		verifiedCodex = -1
 	}
 	if verifiedCodex >= 0 {
-		for _, quota := range quotas {
+		for i, quota := range quotas {
 			if quota.Provider != "codex" {
 				continue
 			}
-			if hasOtherCodexLoginEvidence(quota, verifiedCodexHash, report) ||
+			// Purely historical identity rows on the verified device itself
+			// must not globally block unrelated unassigned devices from
+			// deduplicating, while real conflicts, other accounts, and
+			// candidate-device login evidence still disable or block it.
+			if report.viewerCodexConflictDevices[quota.Account] ||
+				(resolved[i] != verifiedCodex && hasOtherCodexLoginEvidence(quota, verifiedCodexHash, report)) ||
 				slices.ContainsFunc(report.viewerReadings, func(r windowusage.Reading) bool {
 					return r.Provider == "codex" && r.Device == quota.Account &&
 						r.AccountHash != "" && r.AccountHash != verifiedCodexHash

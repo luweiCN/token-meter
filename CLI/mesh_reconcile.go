@@ -169,10 +169,19 @@ func (m *historyMutation) compare(tx *sql.Tx, origin string, cutoff int64, op hi
 // the cursor. Rebuild in sequence from retained signatures, one bounded page
 // per transaction. The actual ledger and all confirmed pages stay in place.
 func startRepair(tx *sql.Tx, origin string, cutoff int64) error {
-	if _, err := tx.Exec("DELETE FROM history_projection WHERE origin=?", origin); err != nil {
-		return err
+	for _, q := range []string{
+		"DELETE FROM history_projection WHERE origin=?",
+		"DELETE FROM history_codex_ident WHERE origin=?",
+		"DELETE FROM history_codex_quota WHERE origin=?",
+	} {
+		if _, err := tx.Exec(q, origin); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec("UPDATE history_before SET matched=coalesce(length(prior),0)=0 WHERE origin=?", origin); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT OR REPLACE INTO history_codex_progress(origin,cutoff,checked) VALUES(?,?,0)", origin, cutoff); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT OR REPLACE INTO history_repair(origin,cutoff,checked,expected)
@@ -203,8 +212,12 @@ func auditPage(tx *sql.Tx, origin string, cutoff int64) error {
 	if err := tx.QueryRow("SELECT checked,expected FROM history_repair WHERE origin=?", origin).Scan(&checked, &expected); err != nil {
 		return err
 	}
+	trackCodex, err := hasCodexProgress(tx, origin, cutoff, checked)
+	if err != nil {
+		return err
+	}
 	var raw []byte
-	err := tx.QueryRow(`SELECT envelope FROM history_pages WHERE origin=? AND public>=0
+	err = tx.QueryRow(`SELECT envelope FROM history_pages WHERE origin=? AND public>=0
 		AND last_seq BETWEEN ? AND ? AND first_seq<=? ORDER BY last_seq DESC LIMIT 1`, origin, checked+1, pageEnd(checked), checked+1).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -240,7 +253,17 @@ func auditPage(tx *sql.Tx, origin string, cutoff int64) error {
 		if err = m.compare(tx, origin, cutoff, op, true); err != nil {
 			return err
 		}
+		if trackCodex {
+			if err = recordCodexAuditOp(tx, origin, op, m); err != nil {
+				return err
+			}
+		}
 		checked = op.Seq
+	}
+	if trackCodex {
+		if _, err = tx.Exec("UPDATE history_codex_progress SET checked=? WHERE origin=? AND cutoff=?", checked, origin, cutoff); err != nil {
+			return err
+		}
 	}
 	if checked < cutoff {
 		_, err = tx.Exec("UPDATE history_repair SET checked=? WHERE origin=?", checked, origin)
@@ -254,7 +277,30 @@ func auditPage(tx *sql.Tx, origin string, cutoff int64) error {
 		return err
 	}
 	if !matches {
-		return errCandidateConflict
+		if !trackCodex {
+			// An older binary audited earlier pages without recording Codex
+			// migration evidence. Restart the per-page audit over retained pages.
+			var hasCodex bool
+			if hasCodex, err = hasCodexLedgerRows(tx, origin); err != nil {
+				return err
+			}
+			if hasCodex {
+				return startRepair(tx, origin, cutoff)
+			}
+			return errCandidateConflict
+		}
+		var healed bool
+		healed, err = reconcileLegacyCodexMigration(tx, origin, cutoff, expected)
+		if err != nil {
+			return err
+		}
+		if !healed {
+			return errCandidateConflict
+		}
+	} else if trackCodex {
+		if err = recordConfirmedCodexMigrations(tx, origin, cutoff); err != nil {
+			return err
+		}
 	}
 	// Promote only pages included in the verified contiguous projection.
 	for _, q := range []string{
@@ -265,6 +311,9 @@ func auditPage(tx *sql.Tx, origin string, cutoff int64) error {
 		"DELETE FROM history_projection WHERE origin=?",
 		"DELETE FROM history_before WHERE origin=?",
 		"DELETE FROM history_repair WHERE origin=?",
+		"DELETE FROM history_codex_ident WHERE origin=?",
+		"DELETE FROM history_codex_quota WHERE origin=?",
+		"DELETE FROM history_codex_progress WHERE origin=?",
 	} {
 		if _, err = tx.Exec(q, origin); err != nil {
 			return err

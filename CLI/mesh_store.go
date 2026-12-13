@@ -30,7 +30,25 @@ CREATE TABLE IF NOT EXISTS history_projection(
   PRIMARY KEY(origin,ref)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS history_before(
   origin TEXT NOT NULL, ref BLOB NOT NULL, cutoff INTEGER NOT NULL, prior BLOB, matched INTEGER NOT NULL,
-  PRIMARY KEY(origin,ref,cutoff)) WITHOUT ROWID;`
+  PRIMARY KEY(origin,ref,cutoff)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history_codex_progress(
+  origin TEXT PRIMARY KEY, cutoff INTEGER NOT NULL, checked INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history_codex_ident(
+  origin TEXT NOT NULL, observed INTEGER NOT NULL, seq INTEGER NOT NULL,
+  account_hash TEXT NOT NULL, email TEXT NOT NULL, ref BLOB NOT NULL,
+  PRIMARY KEY(origin,observed,seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history_codex_quota(
+  origin TEXT NOT NULL, ref BLOB NOT NULL,
+  old_hash TEXT NOT NULL, old_seq INTEGER NOT NULL, old_digest BLOB NOT NULL,
+  new_hash TEXT NOT NULL, first_new_seq INTEGER NOT NULL, new_seq INTEGER NOT NULL,
+  payload_digest BLOB NOT NULL, window_id TEXT NOT NULL, observed INTEGER NOT NULL,
+  final_digest BLOB NOT NULL, ambiguous INTEGER NOT NULL,
+  PRIMARY KEY(origin,ref)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history_codex_migrated(
+  origin TEXT NOT NULL, observed INTEGER NOT NULL, old_hash TEXT NOT NULL, new_hash TEXT NOT NULL,
+  PRIMARY KEY(origin,observed,old_hash)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history_codex_scan(
+  origin TEXT PRIMARY KEY, checked INTEGER NOT NULL);`
 
 const (
 	maxHistoryRanges   = 8

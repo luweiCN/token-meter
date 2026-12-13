@@ -142,13 +142,35 @@ func applySignedHistory(ctx context.Context, tx *sql.Tx, batch historyBatch, cha
 		// The last effect in this suffix can no longer be corrected within
 		// the old ledger. Check it before applying a live update to the same key.
 		seen := map[[32]byte]bool{}
+		var mismatched []int
 		for i := int(cutoff - first); i >= 0; i-- {
 			m := changes[i]
 			if !seen[m.ref] {
 				if err = m.compare(tx, origin, cutoff, batch.Ops[i], false); err != nil {
-					return err
+					if !errors.Is(err, errCandidateConflict) {
+						return err
+					}
+					mismatched = append(mismatched, i)
 				}
 				seen[m.ref] = true
+			}
+		}
+		if len(mismatched) > 0 {
+			ok, restart, err := canHealLegacyCodexSuffix(tx, origin, cutoff, batch, changes, mismatched)
+			if err != nil {
+				return err
+			}
+			if restart {
+				if err = startRepair(tx, origin, cutoff); err != nil {
+					return err
+				}
+				if err = tx.Commit(); err != nil {
+					return err
+				}
+				return errCandidateConflict
+			}
+			if !ok {
+				return errCandidateConflict
 			}
 		}
 	}
@@ -274,6 +296,7 @@ func (s *Store) resumeRepairs(ctx context.Context) error {
 			log.Printf("history repair %.12s: %v", origin, err)
 		}
 	}
+	s.resumeCodexMigrationScans(ctx)
 	return nil
 }
 

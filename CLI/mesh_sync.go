@@ -270,6 +270,7 @@ func (s *Store) syncPeer(ctx context.Context, peer peerRoute) error {
 			work = append(work, step)
 		}
 	}
+	s.resumeCodexMigrationScans(ctx)
 	if !legacy && len(errs) == 0 {
 		_, err = s.pushReplica(ctx, client, peer.ID, base+meshCompletePath, nil)
 		return err
