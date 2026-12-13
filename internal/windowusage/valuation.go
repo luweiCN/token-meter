@@ -297,15 +297,64 @@ func completePercentageSamples(samples []MeterSample) []MeterSample {
 	return samples
 }
 
+func sampleHasMeasurement(sample MeterSample) bool {
+	return sample.CostMicros != nil || sample.Tokens != nil
+}
+
+func countMeasuredObservations(samples []MeterSample) int {
+	obs := 0
+	for i := 0; i < len(samples); {
+		j := i + 1
+		if samples[i].ToAt != "" {
+			for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
+				j++
+			}
+		}
+		for k := i; k < j; k++ {
+			if sampleHasMeasurement(samples[k]) {
+				obs++
+				break
+			}
+		}
+		i = j
+	}
+	return obs
+}
+
+// hasReliableCompleteCoverage guards against extrapolating a full window from
+// isolated valid slices when other complete 5-point slices have no attributed
+// usage at all. Unbroken coverage (including a single complete opening slice or
+// unpriced token-only slices) stays eligible; once any complete slice is empty,
+// require a strict majority of complete slices and at least two independent
+// measured observations.
+func hasReliableCompleteCoverage(complete []MeterSample) bool {
+	valid := 0
+	for _, sample := range complete {
+		if sampleHasMeasurement(sample) {
+			valid++
+		}
+	}
+	if valid == 0 {
+		return false
+	}
+	if valid == len(complete) {
+		return true
+	}
+	return valid*2 > len(complete) && countMeasuredObservations(complete) >= 2
+}
+
 func currentWindowValuation(remaining float64, samples []MeterSample) *Valuation {
 	complete := completePercentageSamples(samples)
-	if value := estimateValue(percentStep, remaining, complete, true); value != nil {
-		return value
+	if len(complete) > 0 {
+		if !hasReliableCompleteCoverage(complete) {
+			return nil
+		}
+		return estimateValue(percentStep, remaining, complete, true)
 	}
-	if len(complete) < len(samples) {
-		tail := samples[len(complete)]
+	if len(samples) == 1 {
+		tail := samples[0]
 		if span := tail.To - tail.From; span >= minSpan-1e-6 {
-			return estimateValue(span, remaining, samples[len(complete):], true)
+			return estimateValue(span, remaining, samples, true)
 		}
 	}
 	return nil
@@ -378,95 +427,438 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 		return nil
 	}
 	points := movementReadings(readings, percent)
+	runs := splitMovementRuns(points)
+	acc := sampleAccumulator{step: step, epsilon: step * 1e-9}
 	var samples []MeterSample
-	cursor := points[0]
-	sampleStart := cursor.Used
-	sampleStartAt := cursor.At
-	epsilon := step * 1e-9
-	var progress, cost, tokens float64
-	var unpriced, pricedZero, missingTokens bool
-	var sampleCacheRead, samplePrompt float64
-	sampleModels := make(map[string]weightedModelUsage)
-	resetSample := func() {
-		progress, cost, tokens = 0, 0, 0
-		unpriced, pricedZero, missingTokens = false, false, false
-		sampleCacheRead, samplePrompt = 0, 0
-		clear(sampleModels)
-	}
-	appendSample := func(end float64) {
-		sample := MeterSample{
-			From: sampleStart, To: end, Tokens: pricedValue(tokens),
-			FromAt: sampleStartAt.UTC().Format(time.RFC3339), ToAt: cursor.At.UTC().Format(time.RFC3339),
-		}
-		if percent && missingTokens {
-			sample.Tokens = nil
-		}
-		if !unpriced {
-			sample.CostMicros = pricedValue(cost)
-			if percent && pricedZero && cost == 0 {
-				sample.CostMicros = roundedCount(0)
-			}
-		}
-		if percent || sample.CostMicros != nil || sample.Tokens != nil {
-			sample.CacheHitRate = sampleCacheRate(sampleCacheRead, samplePrompt)
-			sample.Models = sampleModelRows(sampleModels)
-			samples = append(samples, sample)
-		}
-		resetSample()
-	}
-
-	for _, next := range points[1:] {
-		if next.Used < cursor.Used {
-			cursor, sampleStart, sampleStartAt = next, next.Used, next.At
-			resetSample()
+	var prevRunEnd time.Time
+	hasPrevRun := false
+	for rIdx, run := range runs {
+		if len(run) < 2 {
+			prevRunEnd = run[len(run)-1].At
+			hasPrevRun = true
 			continue
 		}
-		from := cursor.At
-		if percent && cursor.Used == 0 {
+		acc.startRun(run[0])
+		if !percent {
+			for _, next := range run[1:] {
+				charges := measuredToInterval(usageBetween(acc.cursor.At, next.At, usage, false, readings[0].Provider))
+				acc.advance(next, charges, func(p pendingSample) {
+					if sample, ok := creditSampleFromPending(p); ok {
+						samples = append(samples, sample)
+					}
+				})
+			}
+			prevRunEnd = run[len(run)-1].At
+			hasPrevRun = true
+			continue
+		}
+		runStart := run[0].At
+		if run[0].Used == 0 {
 			// With a full first reading, cycleUsage has already checked
 			// whether the entire opening bucket is within this cycle.
-			from = from.Truncate(usageBucket)
+			runStart = runStart.Truncate(usageBucket)
 		}
-		charges := usageBetween(from, next.At, usage, percent, readings[0].Provider)
-		delta := next.Used - cursor.Used
-		cursor = next
-		for left := delta; left > epsilon; {
-			take := math.Min(left, step-progress)
-			share := take / delta
-			cost += float64(charges.cost) * share
-			tokens += float64(charges.tokens) * share
-			sampleCacheRead += float64(charges.cacheRead) * share
-			samplePrompt += float64(charges.prompt) * share
-			for model, measured := range charges.models {
-				weighted := sampleModels[model]
-				weighted.tokens += float64(measured.tokens) * share
-				weighted.cost += float64(measured.cost) * share
-				weighted.unknownCost += float64(measured.unknownCost) * share
-				weighted.cacheRead += float64(measured.cacheRead) * share
-				weighted.prompt += float64(measured.prompt) * share
-				sampleModels[model] = weighted
-			}
-			unpriced = unpriced || charges.unpriced
-			pricedZero = pricedZero || charges.pricedZero
-			missingTokens = missingTokens || charges.missingTokens
-			progress += take
-			left -= take
-			if progress < step-epsilon {
-				continue
-			}
-			appendSample(sampleStart + step)
-			sampleStart += step
-			sampleStartAt = next.At
+		if hasPrevRun && runStart.Before(prevRunEnd) {
+			runStart = prevRunEnd
 		}
-	}
-	if percent && progress > epsilon {
-		appendSample(sampleStart + progress)
+		intervals, runTotals := allocateRunUsage(run, runStart, usage, readings[0].Provider)
+		var pending []pendingSample
+		allIntervalsEmitted := true
+		for i, next := range run[1:] {
+			if !acc.advance(next, intervals[i], func(p pendingSample) {
+				pending = append(pending, p)
+			}) {
+				allIntervalsEmitted = false
+			}
+		}
+		prevRunEnd = run[len(run)-1].At
+		hasPrevRun = true
+		if acc.progress > acc.epsilon {
+			if rIdx == len(runs)-1 {
+				pending = append(pending, acc.takeSnapshot(acc.sampleStart+acc.progress))
+			} else {
+				allIntervalsEmitted = false
+			}
+		}
+		samples = append(samples, finalizePercentSamples(pending, runTotals, allIntervalsEmitted)...)
 	}
 	return samples
 }
 
+type sampleAccumulator struct {
+	step          float64
+	epsilon       float64
+	cursor        Reading
+	sampleStart   float64
+	sampleStartAt time.Time
+	progress      float64
+	cost          float64
+	tokens        float64
+	unpriced      bool
+	pricedZero    bool
+	missingTokens bool
+	cacheRead     float64
+	prompt        float64
+	models        map[string]weightedModelUsage
+}
+
+type pendingSample struct {
+	from, to          float64
+	fromAt, toAt      time.Time
+	cost, tokens      float64
+	cacheRead, prompt float64
+	unpriced          bool
+	pricedZero        bool
+	missingTokens     bool
+	models            map[string]weightedModelUsage
+}
+
+func (acc *sampleAccumulator) startRun(first Reading) {
+	acc.cursor = first
+	acc.sampleStart = first.Used
+	acc.sampleStartAt = first.At
+	acc.reset()
+}
+
+func (acc *sampleAccumulator) reset() {
+	acc.progress, acc.cost, acc.tokens = 0, 0, 0
+	acc.unpriced, acc.pricedZero, acc.missingTokens = false, false, false
+	acc.cacheRead, acc.prompt = 0, 0
+	acc.models = nil
+}
+
+func (acc *sampleAccumulator) takeSnapshot(end float64) pendingSample {
+	snapshot := pendingSample{
+		from:          acc.sampleStart,
+		to:            end,
+		fromAt:        acc.sampleStartAt,
+		toAt:          acc.cursor.At,
+		cost:          acc.cost,
+		tokens:        acc.tokens,
+		cacheRead:     acc.cacheRead,
+		prompt:        acc.prompt,
+		unpriced:      acc.unpriced,
+		pricedZero:    acc.pricedZero,
+		missingTokens: acc.missingTokens,
+		models:        acc.models,
+	}
+	acc.reset()
+	return snapshot
+}
+
+func (acc *sampleAccumulator) advance(next Reading, charges intervalUsage, emit func(pendingSample)) bool {
+	delta := next.Used - acc.cursor.Used
+	acc.cursor = next
+	if delta <= acc.epsilon {
+		return false
+	}
+	for left := delta; left > acc.epsilon; {
+		take := math.Min(left, acc.step-acc.progress)
+		share := take / delta
+		acc.cost += charges.cost * share
+		acc.tokens += charges.tokens * share
+		acc.cacheRead += charges.cacheRead * share
+		acc.prompt += charges.prompt * share
+		if len(charges.models) > 0 {
+			if acc.models == nil {
+				acc.models = make(map[string]weightedModelUsage, len(charges.models))
+			}
+			for model, measured := range charges.models {
+				weighted := acc.models[model]
+				weighted.tokens += measured.tokens * share
+				weighted.cost += measured.cost * share
+				weighted.unknownCost += measured.unknownCost * share
+				weighted.cacheRead += measured.cacheRead * share
+				weighted.prompt += measured.prompt * share
+				acc.models[model] = weighted
+			}
+		}
+		acc.unpriced = acc.unpriced || charges.unpriced
+		acc.pricedZero = acc.pricedZero || charges.pricedZero
+		acc.missingTokens = acc.missingTokens || charges.missingTokens
+		acc.progress += take
+		left -= take
+		if acc.progress < acc.step-acc.epsilon {
+			continue
+		}
+		emit(acc.takeSnapshot(acc.sampleStart + acc.step))
+		acc.sampleStart += acc.step
+		acc.sampleStartAt = next.At
+	}
+	return true
+}
+
+func creditSampleFromPending(p pendingSample) (MeterSample, bool) {
+	sample := MeterSample{
+		From:   p.from,
+		To:     p.to,
+		Tokens: pricedValue(p.tokens),
+		FromAt: p.fromAt.UTC().Format(time.RFC3339),
+		ToAt:   p.toAt.UTC().Format(time.RFC3339),
+	}
+	if !p.unpriced {
+		sample.CostMicros = pricedValue(p.cost)
+	}
+	if sample.CostMicros == nil && sample.Tokens == nil {
+		return MeterSample{}, false
+	}
+	sample.CacheHitRate = sampleCacheRate(p.cacheRead, p.prompt)
+	sample.Models = sampleModelRows(p.models)
+	return sample, true
+}
+
+type modelTotals struct {
+	tokens, cost int64
+}
+
+type modelRounding struct {
+	tokensExact float64
+	tokensAlloc int64
+	costExact   float64
+	costAlloc   int64
+}
+
+// finalizePercentSamples turns fractional per-model shares into integer counts
+// using per-model cumulative rounding so complete and trailing segments sum to
+// the exact integer totals of the run and each segment's total matches its
+// model breakdown.
+func finalizePercentSamples(pending []pendingSample, runTotals map[string]modelTotals, completeRun bool) []MeterSample {
+	if len(pending) == 0 {
+		return nil
+	}
+	var lastTokIdx, lastCostIdx map[string]int
+	if completeRun {
+		lastTokIdx = make(map[string]int, len(runTotals))
+		lastCostIdx = make(map[string]int, len(runTotals))
+		for i, p := range pending {
+			for model, totals := range p.models {
+				if totals.tokens > 0 {
+					lastTokIdx[model] = i
+				}
+				if totals.cost > 0 {
+					lastCostIdx[model] = i
+				}
+			}
+		}
+	}
+	rounding := make(map[string]modelRounding, len(runTotals))
+	samples := make([]MeterSample, 0, len(pending))
+	for i, p := range pending {
+		var sampleTokens, sampleCost int64
+		var rows []WindowModelUsage
+		for model, totals := range p.models {
+			state := rounding[model]
+			tokInt := allocateModelMetric(totals.tokens, &state.tokensExact, &state.tokensAlloc,
+				runTotals[model].tokens, completeRun, lastTokIdx, model, i)
+			costInt := allocateModelMetric(totals.cost, &state.costExact, &state.costAlloc,
+				runTotals[model].cost, completeRun, lastCostIdx, model, i)
+			rounding[model] = state
+			sampleTokens += tokInt
+			sampleCost += costInt
+			if tokInt <= 0 && costInt <= 0 && totals.unknownCost == 0 {
+				continue
+			}
+			row := WindowModelUsage{Model: model, Tokens: tokInt, CostMicros: costInt}
+			if totals.unknownCost > 0 {
+				row.UnknownCost = max(1, int64(math.Round(totals.unknownCost)))
+			}
+			row.CacheHitRate = sampleCacheRate(totals.cacheRead, totals.prompt)
+			rows = append(rows, row)
+		}
+		sortModelRows(rows)
+		sample := MeterSample{
+			From:   p.from,
+			To:     p.to,
+			FromAt: p.fromAt.UTC().Format(time.RFC3339),
+			ToAt:   p.toAt.UTC().Format(time.RFC3339),
+			Models: rows,
+		}
+		if !p.missingTokens && sampleTokens > 0 {
+			t := sampleTokens
+			sample.Tokens = &t
+		}
+		if !p.unpriced {
+			if sampleCost > 0 {
+				c := sampleCost
+				sample.CostMicros = &c
+			} else if p.pricedZero && (sampleTokens > 0 || p.missingTokens) {
+				sample.CostMicros = roundedCount(0)
+			}
+		}
+		if sample.Tokens != nil || sample.CostMicros != nil || len(sample.Models) > 0 {
+			sample.CacheHitRate = sampleCacheRate(p.cacheRead, p.prompt)
+		}
+		samples = append(samples, sample)
+	}
+	return samples
+}
+
+func allocateModelMetric(
+	share float64,
+	exact *float64,
+	allocated *int64,
+	total int64,
+	completeRun bool,
+	lastIdx map[string]int,
+	model string,
+	index int,
+) int64 {
+	if share <= 0 {
+		return 0
+	}
+	*exact += share
+	var target int64
+	if completeRun && lastIdx[model] == index {
+		target = total
+	} else {
+		target = int64(math.Round(*exact))
+		if completeRun && target > total {
+			target = total
+		}
+	}
+	if target <= *allocated {
+		return 0
+	}
+	delta := target - *allocated
+	*allocated = target
+	return delta
+}
+
+func measuredToInterval(measured measuredUsage) intervalUsage {
+	out := intervalUsage{
+		cost:          float64(measured.cost),
+		tokens:        float64(measured.tokens),
+		cacheRead:     float64(measured.cacheRead),
+		prompt:        float64(measured.prompt),
+		unpriced:      measured.unpriced,
+		pricedZero:    measured.pricedZero,
+		missingTokens: measured.missingTokens,
+	}
+	if len(measured.models) > 0 {
+		out.models = make(map[string]weightedModelUsage, len(measured.models))
+		for model, m := range measured.models {
+			out.models[model] = weightedModelUsage{
+				tokens:      float64(m.tokens),
+				cost:        float64(m.cost),
+				unknownCost: float64(m.unknownCost),
+				cacheRead:   float64(m.cacheRead),
+				prompt:      float64(m.prompt),
+			}
+		}
+	}
+	return out
+}
+
+func splitMovementRuns(points []Reading) [][]Reading {
+	var runs [][]Reading
+	start := 0
+	for i := 1; i < len(points); i++ {
+		if points[i].Used < points[i-1].Used {
+			runs = append(runs, points[start:i])
+			start = i
+		}
+	}
+	runs = append(runs, points[start:])
+	return runs
+}
+
+type intervalUsage struct {
+	cost, tokens, cacheRead, prompt     float64
+	unpriced, pricedZero, missingTokens bool
+	models                              map[string]weightedModelUsage
+}
+
+// allocateRunUsage distributes each five-minute bucket that lies completely
+// inside [runStart, run[last].At] across the contiguous reading intervals of
+// the run in proportion to time overlap. Outer boundaries stay strict, while
+// buckets crossing internal reading timestamps are conserved and allocated once.
+func allocateRunUsage(run []Reading, runStart time.Time, usage []Usage, sampleProvider string) ([]intervalUsage, map[string]modelTotals) {
+	k := len(run) - 1
+	intervals := make([]intervalUsage, k)
+	bounds := make([]time.Time, len(run))
+	bounds[0] = runStart
+	for i := 1; i < len(run); i++ {
+		bounds[i] = run[i].At
+	}
+	if bounds[k].Sub(bounds[0]) < usageBucket {
+		return intervals, nil
+	}
+	var runTotals map[string]modelTotals
+	for _, row := range usage {
+		if row.Daily {
+			continue
+		}
+		bStart := row.Start
+		bEnd := bStart.Add(usageBucket)
+		if bStart.Before(bounds[0]) || bEnd.After(bounds[k]) {
+			continue
+		}
+		provider := sampleProvider
+		if provider == "" {
+			provider = row.Provider
+		}
+		model := usageModelName(provider, row.Model)
+		if model == "" {
+			model = "unknown"
+		}
+		if runTotals == nil {
+			runTotals = make(map[string]modelTotals)
+		}
+		modelTotal := runTotals[model]
+		modelTotal.tokens += row.Tokens
+		modelTotal.cost += row.CostMicros
+		runTotals[model] = modelTotal
+		prompt := row.tokenMix().PromptTotal()
+		unpriced := row.UnknownCost > 0 || (row.Tokens > 0 && row.CostMicros <= 0 && !row.PricedZero)
+		missingTokens := row.Tokens == 0 && row.CostMicros > 0
+		j := sort.Search(k, func(idx int) bool { return bounds[idx+1].After(bStart) })
+		for ; j < k && bounds[j].Before(bEnd); j++ {
+			ovStart := bStart
+			if bounds[j].After(ovStart) {
+				ovStart = bounds[j]
+			}
+			ovEnd := bEnd
+			if bounds[j+1].Before(ovEnd) {
+				ovEnd = bounds[j+1]
+			}
+			if !ovEnd.After(ovStart) {
+				continue
+			}
+			weight := float64(ovEnd.Sub(ovStart)) / float64(usageBucket)
+			slot := &intervals[j]
+			slot.cost += float64(row.CostMicros) * weight
+			slot.tokens += float64(row.Tokens) * weight
+			slot.unpriced = slot.unpriced || unpriced
+			slot.pricedZero = slot.pricedZero || row.PricedZero
+			slot.missingTokens = slot.missingTokens || missingTokens
+			if slot.models == nil {
+				slot.models = make(map[string]weightedModelUsage)
+			}
+			slot.cacheRead += float64(row.CacheRead) * weight
+			slot.prompt += float64(prompt) * weight
+			totals := slot.models[model]
+			totals.tokens += float64(row.Tokens) * weight
+			totals.cost += float64(row.CostMicros) * weight
+			totals.unknownCost += float64(row.UnknownCost) * weight
+			totals.cacheRead += float64(row.CacheRead) * weight
+			totals.prompt += float64(prompt) * weight
+			slot.models[model] = totals
+		}
+	}
+	return intervals, runTotals
+}
+
 type weightedModelUsage struct {
 	tokens, cost, unknownCost, cacheRead, prompt float64
+}
+
+func sortModelRows(rows []WindowModelUsage) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Tokens != rows[j].Tokens {
+			return rows[i].Tokens > rows[j].Tokens
+		}
+		return rows[i].Model < rows[j].Model
+	})
 }
 
 func sampleModelRows(models map[string]weightedModelUsage) []WindowModelUsage {
@@ -484,12 +876,7 @@ func sampleModelRows(models map[string]weightedModelUsage) []WindowModelUsage {
 		row.CacheHitRate = sampleCacheRate(totals.cacheRead, totals.prompt)
 		rows = append(rows, row)
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Tokens != rows[j].Tokens {
-			return rows[i].Tokens > rows[j].Tokens
-		}
-		return rows[i].Model < rows[j].Model
-	})
+	sortModelRows(rows)
 	return rows
 }
 
