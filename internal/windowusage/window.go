@@ -705,11 +705,9 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool
 		ID: last.WindowID, Label: last.Label, Closed: closed,
 		TimeProgress: timeProgress(now, last, closed), OfficialUsed: &used, ObservedSpan: &observed,
 		PartialStart: first.Used >= minSpan, Tokens: tokens, CostMicros: cost,
-		RemainingPercent: &remaining, ReadingAt: last.At, ResetAt: last.ResetAt,
+		RemainingPercent: &remaining, Conflict: cycle.conflict, ReadingAt: last.At, ResetAt: last.ResetAt,
 	}
 	if !closed {
-		// Retain conflicts for history selection, but only flag live readings.
-		estimate.Conflict = cycle.conflict && (last.ResetAt.IsZero() || now.Before(last.ResetAt))
 		estimate.RecordedUsage = recordedWindowUsage(now, readings[0], last, priorReadingAt, usage)
 	}
 	if closed && !cycle.conflict && verifiedCycle(last, readings) {

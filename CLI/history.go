@@ -130,6 +130,7 @@ type windowFilter struct {
 	viewerProviderModels bool
 	viewerWindow         string
 	viewerSavedPlans     bool
+	knownSources         map[string]bool
 	missingUsage         map[string][]usageGap
 	verifiedHistory      map[string]bool
 }
@@ -141,10 +142,14 @@ type usageGap struct {
 
 func (filter windowFilter) incompleteUsage(item windowusage.Account, window windowusage.Estimate) bool {
 	recorded := window.RecordedUsage
-	if recorded == nil {
-		return false
-	}
 	for _, link := range item.Links {
+		// Quota history can arrive before the first snapshot or usage bucket.
+		if link.ID != "" && !filter.knownSources[link.ID] {
+			return true
+		}
+		if recorded == nil {
+			continue
+		}
 		for _, gap := range filter.missingUsage[link.ID] {
 			if gap.provider == "" || gap.provider == item.Provider && gap.start.Before(recorded.Through) &&
 				gap.end.After(recorded.From) && windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.model) {
@@ -1390,6 +1395,7 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 	custom := customRates(s.home)
 	desktopCustom := desktopRates(custom)
 	partial := false
+	filter.knownSources = make(map[string]bool, len(sources))
 	filter.missingUsage = make(map[string][]usageGap)
 	filter.verifiedHistory = map[string]bool{s.id: true}
 	deviceID := filter.device
@@ -1402,6 +1408,7 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 			return windowReport{}, err
 		}
 		device := source.Origin
+		filter.knownSources[device] = true
 		if source.UsageProjection != nil && !c.behind {
 			filter.verifiedHistory[device] = true
 		}
@@ -1711,7 +1718,7 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 		if grouped && (filter.details || filter.viewerQuotas) {
 			row.Basis = window.Basis
 			row.RecordedUsage = window.RecordedUsage
-			if missing {
+			if missing && window.RecordedUsage != nil {
 				usage := *window.RecordedUsage
 				usage.Partial = true
 				row.RecordedUsage = &usage
