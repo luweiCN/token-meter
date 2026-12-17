@@ -165,19 +165,9 @@ export function overviewQuotaWindow(account: WindowAccount, now: number): Window
   }) ?? primary;
 }
 
-function hasNewerCodexReading(window: WindowView, confirmedWindows: readonly WindowView[]): boolean {
-  const remaining = remainingPercent(window);
-  if (remaining === undefined || !window.resetAt || !window.readingAt) return false;
-  const readAt = parseUtcTimestamp(window.readingAt);
-  const resetAt = parseUtcTimestamp(window.resetAt);
-  return confirmedWindows.some((confirmed) => {
-    const confirmedRemaining = remainingPercent(confirmed);
-    // The same Codex reset can be reported one second apart on successive reads.
-    return confirmed.id === window.id && Boolean(confirmed.resetAt &&
-      Math.abs(parseUtcTimestamp(confirmed.resetAt) - resetAt) <= 1_000) &&
-      Boolean(confirmed.readingAt && parseUtcTimestamp(confirmed.readingAt) > readAt) &&
-      confirmedRemaining !== undefined && confirmedRemaining <= remaining;
-  });
+function sameReset(a: WindowView, b: WindowView): boolean {
+  if (!a.resetAt || !b.resetAt) return !a.resetAt && !b.resetAt;
+  return Math.abs(parseUtcTimestamp(a.resetAt) - parseUtcTimestamp(b.resetAt)) <= 60_000;
 }
 
 export function quotaPools(provider: string, windows: WindowView[]): QuotaPool[] {
@@ -286,16 +276,29 @@ export function selectProviderQuotaAccounts(
         ? preCurrentAnonymous
         : fallbackAccounts(identified);
     const primarySet = new Set(primary);
-    const activeCodexWithWindows = provider === 'codex'
-      ? primary.filter((account) => Boolean(account.hash) && (hasCurrentWindow(account, now) || primary.length === 1))
-      : [];
-    const confirmedWindows = activeCodexWithWindows.length === 1 ? activeCodexWithWindows[0].windows : [];
+    const confirmed = primary.filter((account) => account.provider === provider && isIdentified(account));
+    const confirmedDevices = new Set(confirmed.flatMap((account) => account.devices.map(({ id }) => id).filter(Boolean)));
+    // Keep every reset for each id: another account may already be on its next cycle.
+    const confirmedWindows = new Map<string, WindowView[]>();
+    for (const account of confirmed) {
+      for (const window of account.windows) {
+        const readings = confirmedWindows.get(window.id) ?? [];
+        readings.push(window);
+        confirmedWindows.set(window.id, readings);
+      }
+    }
     const cleanedAnonymous = anonymous
       .filter((account) => !primarySet.has(account))
-      .map((account) => ({
-        ...account,
-        windows: account.windows.filter((window) => !hasNewerCodexReading(window, confirmedWindows)),
-      }))
+      .map((account) => {
+        const devicesCovered = account.devices.length > 0 && account.devices.every(({ id }) => confirmedDevices.has(id));
+        const windows = account.windows.filter((window) => {
+          if (!window.readingAt) return true;
+          const readAt = parseUtcTimestamp(window.readingAt);
+          return !confirmedWindows.get(window.id)?.some((other) => other.readingAt &&
+            parseUtcTimestamp(other.readingAt) > readAt && (devicesCovered || sameReset(window, other)));
+        });
+        return { ...account, windows };
+      })
       .filter(hasReportableQuota);
     const currentAnonymous = cleanedAnonymous.filter((account) =>
       isCurrentQuotaAccount(account, providerHasCurrentWindow, now));
@@ -366,7 +369,10 @@ export function groupQuotas(report: WindowReport | null, overrides: Record<strin
 }
 
 export function quotaSelection(account: WindowAccount, id: string) {
-  return JSON.stringify([account.provider, account.hash || account.label, id]);
+  const identity = isIdentified(account) || !account.devices.length
+    ? account.hash || account.label
+    : account.devices.map(device => device.id || device.name).sort();
+  return JSON.stringify([account.provider, identity, id]);
 }
 
 export function scopeIsCurrent(scope: Pick<TokenEstimatorScope, 'resetAt'>, now = Date.now()): boolean {
@@ -442,7 +448,12 @@ export function quotaAlert(window: WindowView, now = Date.now()) {
 }
 
 export function quotaTitle(quota: ProviderQuota, account: WindowAccount) {
-  return isIdentified(account) && account.label !== quota.name ? `${quota.name} · ${account.label}` : quota.name;
+  if (!isIdentified(account)) {
+    const device = account.devices.length === 1 ? account.devices[0].name.trim() : '';
+    return device ? `${quota.name} · ${device}` : quota.name;
+  }
+  const label = account.label.trim();
+  return label && label !== quota.name ? `${quota.name} · ${label}` : quota.name;
 }
 
 export function windowName(account: WindowAccount, window: WindowView, locale?: string) {

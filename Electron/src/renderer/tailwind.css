@@ -55,10 +55,11 @@
 .tm-quota-model-table { min-width: 0; }
 .tm-table-frame.tm-quota-model-table table { table-layout: fixed; }
 .tm-table-frame.tm-quota-model-table :is(th, td) { padding-inline: 6px; }
-.tm-table-frame.tm-quota-model-table :is(th, td:not(:first-child)) {
+.tm-table-frame.tm-quota-model-table th {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.tm-table-frame.tm-quota-model-table td:not(:first-child) { white-space: nowrap; }
 
 .tm-quota-samples { display: grid; gap: 6px; min-width: 0; }
 .tm-quota-sample {

@@ -112,9 +112,11 @@ export function windowForecast(window: WindowView, plan?: TokenPlanEstimate, now
       separateSources: false, allocations: [] };
   }
   const factor = available / cost;
+  const fullFactor = full / cost;
   const allocations = plan.allocations.flatMap((row) => row.tokens === undefined ? [] : [{
     ...row,
     remaining: row.tokens * factor,
+    full: row.tokens * fullFactor,
     share: row.costMicros !== undefined ? row.costMicros / cost : undefined,
   }]).sort((a, b) => (b.share ?? 0) - (a.share ?? 0));
   return { ...evidence, available, full, tokens: plan.totalTokens * factor,

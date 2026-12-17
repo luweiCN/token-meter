@@ -102,8 +102,7 @@ export function PlanBreakdown({ forecast, view }: { forecast: Forecast; view: 'q
     const family = label.match(/^claude[ -]([a-z]+)\b/i)?.[1];
     return family ? family[0].toUpperCase() + family.slice(1) : label;
   });
-  return <div className={'tm-plan-breakdown tm-plan-' + view}>
-    {view === 'detail' && <strong>{i18n.t('planRemainder')}</strong>}
+  const items = (amount: 'remaining' | 'full') => (
     <div className="tm-split-items">
       {view === 'inline' && (i18n.locale === 'zh-CN' ? '（' : '(')}
       {allocations.slice(0, limit).map((row, index) => (
@@ -112,16 +111,26 @@ export function PlanBreakdown({ forecast, view }: { forecast: Forecast; view: 'q
           <span className="truncate" title={row.label}>
             {shortLabels && shortLabels[0] !== shortLabels[1] ? shortLabels[index] : row.label}
           </span>
-          <AnimatedMetric value={row.remaining} format={i18n.tokens} />
+          <AnimatedMetric value={row[amount]} format={i18n.tokens} />
           {view === 'monitor' && row.share !== undefined && <small>({i18n.percent(row.share)})</small>}
         </span>
       ))}
       {view === 'inline' && (i18n.locale === 'zh-CN' ? '）' : ')')}
       {allocations.length > limit && <span className="whitespace-nowrap"
-        title={allocations.slice(limit).map((row) => row.label + ' ' + i18n.tokens(row.remaining)).join(' · ')}>
+        title={allocations.slice(limit).map((row) => row.label + ' ' + i18n.tokens(row[amount])).join(' · ')}>
         {i18n.t('moreModels', { count: allocations.length - limit })}
       </span>}
     </div>
+  );
+  if (view === 'detail') return <div className="tm-plan-breakdown tm-plan-detail">
+    <div className="tm-plan-row"><strong>{i18n.t('planRemainder')}</strong>{items('remaining')}</div>
+    {forecast.full !== undefined && forecast.full > 0 && <>
+      <div className="tm-plan-divider" />
+      <div className="tm-plan-row"><strong>{i18n.t('planFullWindow')}</strong>{items('full')}</div>
+    </>}
+  </div>;
+  return <div className={'tm-plan-breakdown tm-plan-' + view}>
+    {items('remaining')}
     {view === 'monitor' && allocations.length === 2 && <small>{i18n.t('estimatedFromCache')}</small>}
   </div>;
 }
@@ -206,7 +215,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now: reportedN
           </>}</span>
         <time dateTime={reading.at}>{quotaDate(reading.at, i18n.locale)}</time>
       </span>}
-      {window.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
+      {!forecast.expired && window.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
       {window.incomplete && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
       {!spending && !quick && pool && <PlanBreakdown forecast={forecast} view="pool" />}
       {!quick && !pool && <Button type="button" className="tm-card-hit" size="xs" variant="ghost" aria-label={i18n.t('windowDetail') + ' · ' + name}>

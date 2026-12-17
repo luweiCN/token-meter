@@ -27,8 +27,7 @@ export function QuotaWindowSheet({
   const reading = showHistory ? forecast.reading : undefined;
   const compared = compareQuotaRounds(forecast.comparisonBasis);
   const dates = estimateDates(forecast, i18n.locale, isShort(selected));
-  const description = expired
-    ? (showExpiredHistory && selected.conflict ? i18n.t('conflict') : i18n.t('noReset'))
+  const description = expired ? i18n.t('noReset')
     : selected.conflict ? i18n.t('conflict') :
     historical ? dates ? i18n.t('estimateBasis', { date: dates }) : i18n.t('historicalEstimate') :
     compared.deltaPercent !== null ? i18n.t('comparisonWindow', { count: compared.referenceRounds }) :
@@ -120,7 +119,7 @@ function WindowModels({ usage }: { usage: WindowView['recordedUsage'] }) {
 function ModelUsageTable({ models }: { models: WindowModelUsage[] }) {
   const { t, tokens, money, percent } = useI18n();
   return <div className="tm-table-frame tm-quota-model-table"><table>
-    <colgroup><col /><col className="w-[72px]" /><col className="w-[68px]" /><col className="w-[62px]" /></colgroup>
+    <colgroup><col /><col className="w-[64px]" /><col className="w-[96px]" /><col className="w-[58px]" /></colgroup>
     <thead><tr><th scope="col">{t('model')}</th><th scope="col">{t('tokens')}</th>
       <th scope="col">{t('apiEquivalent')}</th><th scope="col">{t('cacheHit')}</th></tr></thead>
     <tbody>{models.map(({ model, tokens: count, costMicros, unknownCost = 0, cacheHitRate }) => <tr key={model}>

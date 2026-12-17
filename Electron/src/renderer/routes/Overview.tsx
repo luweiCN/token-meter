@@ -78,7 +78,6 @@ export function Overview({ inventory, inventoryPending = false, quotas, windowOr
 
   const ready = data?.dataState === 'ready' ? data : undefined;
   const summary = showRemote ? remote.summary : ready && localUsage(ready);
-  const shownDevices = showRemote ? devices.filter((device) => scopeValue === 'all' || device.id === scopeValue) : [];
   const now = Date.now();
   const quotaAccounts = quotas.flatMap((quota) => quota.primary.map((account) => ({ quota, account })));
   const selection = quotaAccounts.find(({ account }) => account.windows.some((window) => quotaSelection(account, window.id) === selectedWindow));
@@ -105,14 +104,6 @@ export function Overview({ inventory, inventoryPending = false, quotas, windowOr
     </header>
     <div className="tm-content tm-overview-body">
       {(failed || remote.failed) && <p className="tm-warn" role="status">{i18n.t('loadFailed')}</p>}
-      {shownDevices.some(({ partialSources, observed }) => partialSources || now - observed * 1_000 > 600_000) && <div className="tm-device-notes">
-        {shownDevices.flatMap(({ id, name, observed, partialSources }) => [
-          now - observed * 1_000 > 600_000 ? <span key={id} className="tm-badge" data-tone="warn">
-            {i18n.t('deviceDelayed', { name, time: observed > 0 ? i18n.time(observed * 1_000) : i18n.t('dash') })}
-          </span> : null,
-          partialSources ? <span key={id + '-partial'} className="tm-badge" data-tone="warn">{i18n.t('devicePartial', { name })}</span> : null,
-        ])}
-      </div>}
       {summary ? <div className="tm-kpi-grid">
         <div className="tm-panel tm-hero">
           <div className="tm-inline tm-hero-top">

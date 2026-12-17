@@ -187,7 +187,6 @@
 .tm-summary-number { font-size: 24px; font-weight: 700; letter-spacing: -.04em; line-height: 1.18; }
 .tm-spend { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .tm-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.tm-device-notes { display: flex; flex-wrap: wrap; gap: 5px; }
 .tm-quiet { gap: 8px; padding-block: 9px; }
 .tm-session { display: grid; gap: 5px; padding: 12px 14px; }
 .tm-session-metrics { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--accent); }
@@ -338,15 +337,21 @@
 .tm-plan-monitor { border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; background: var(--bg); flex-wrap: wrap; font-size: 10px; }
 .tm-plan-monitor > small, .tm-plan-pool { margin-left: auto; }
 .tm-plan-quick { color: inherit; }
-.tm-plan-detail { padding: 7px 10px; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; flex-wrap: wrap; }
-.tm-plan-detail > strong { color: var(--accent); font-weight: 600; }
+.tm-plan-detail {
+  display: grid; gap: 7px; padding: 8px 11px; border: 1px solid var(--border);
+  background: var(--surface); border-radius: 8px;
+}
+.tm-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.tm-plan-row strong { font-weight: 600; }
+.tm-plan-row:first-child strong { color: var(--accent); }
+.tm-plan-divider { height: 1px; background: var(--border); }
 .tm-split-items { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; }
 .tm-plan-inline .tm-split-items { flex-wrap: nowrap; }
 .tm-plan-monitor .tm-split-items { gap: 12px; }
 .tm-plan-monitor .tm-split-item { gap: 5px; }
 .tm-plan-monitor .tm-split-item > span:not(.truncate) { font-size: 11px; font-weight: 700; color: var(--fg); }
 .tm-plan-monitor small { font-size: 10px; color: var(--fg-muted); }
-.tm-plan-detail .tm-split-items { margin-left: auto; font-weight: 600; color: var(--fg); }
+.tm-plan-detail .tm-split-items { margin-left: auto; justify-content: flex-end; font-weight: 600; color: var(--fg); }
 .tm-plan-breakdown:not(.tm-plan-quick) .tm-split-items { font-family: var(--mono); }
 .tm-split-item { display: inline-flex; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
 .tm-split-item > span:last-child { flex-shrink: 0; }
@@ -354,6 +359,7 @@
 .tm-split-item:nth-child(2) i { background: var(--s2); }
 .tm-split-item:nth-child(3) i { background: var(--s3); }
 .tm-wallet { color: var(--fg-secondary); padding: 5px 2px; flex-wrap: wrap; }
+.tm-wallet .tm-cost, .tm-reference .tm-budget { overflow-wrap: normal; }
 
 .tm-scrim {
   position: fixed; inset: 0; z-index: 120; background: var(--scrim);
@@ -407,6 +413,8 @@
 @media (max-width: 380px) { .tm-detail-metrics { grid-template-columns: 1fr; } }
 .tm-detail-metrics .tm-panel { display: grid; gap: 3px; padding: 8px 10px; border-radius: 9px; overflow-wrap: anywhere; align-content: start; }
 .tm-detail-metrics strong { font-size: 16px; font-weight: 700; }
+.tm-quota-sheet .tm-detail-metrics .tm-panel { gap: 4px; padding: 9px; overflow-wrap: normal; }
+.tm-quota-sheet .tm-detail-metrics strong { font-size: 14px; white-space: nowrap; }
 .tm-detail-metrics span { font-size: 10px; }
 .tm-detail-section { display: grid; gap: 6px; min-width: 0; }
 .tm-quota-sheet .tm-detail-section h3 { font-size: 12px; font-weight: 600; }
@@ -414,8 +422,7 @@
 .tm-quota-sheet .tm-quota-model-table { border-radius: 9px; background: var(--surface); }
 .tm-quota-sheet .tm-table-frame.tm-quota-model-table :is(th, td) { padding: 2px 0; }
 .tm-quota-sheet .tm-table-frame.tm-quota-model-table :is(th, td):first-child { padding-left: 9px; }
-.tm-quota-sheet .tm-table-frame.tm-quota-model-table :is(th, td):last-child { padding-right: 9px; }
-.tm-quota-sheet .tm-quota-model-table col:last-child { width: 71px; }
+.tm-quota-sheet .tm-table-frame.tm-quota-model-table :is(th, td):not(:first-child) { padding-right: 9px; }
 .tm-quota-sheet .tm-quota-model-table th { height: 26px; color: var(--fg-muted); font-weight: 600; }
 .tm-quota-sheet .tm-quota-model-table td { height: 30px; font: 400 11px/1.4 var(--mono); }
 .tm-detail-section h3 small { color: var(--fg-muted); float: right; font-size: 10px; }
