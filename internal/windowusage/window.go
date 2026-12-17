@@ -12,9 +12,7 @@ import (
 )
 
 const (
-	// ConflictPoints is the used-percent gap between devices of one login that
-	// marks the readings as disagreeing. The newer device's own drop is then
-	// the divisor.
+	// ConflictPoints is the minimum cross-device discrepancy in percentage points.
 	ConflictPoints            = 5
 	minSpan                   = 1
 	agyRebaseDropPoints       = 10
@@ -283,6 +281,7 @@ type accountGroup struct {
 	segment  []Usage
 	total    []Usage
 	pinned   bool
+	unlinked bool // Shared display group without a login or manual label.
 }
 
 func (g *accountGroup) addReading(reading Reading) {
@@ -405,7 +404,7 @@ func (g *accountGroup) account(now time.Time, peers []*accountGroup) Account {
 		slices.SortFunc(g.segment, func(a, b Usage) int { return a.Start.Compare(b.Start) })
 	}
 	for _, id := range order {
-		windows := estimateWindows(now, g.provider, splitSegments(byWindow[id]), amounts[id], g.segment, g.devices, peers)
+		windows := g.estimateWindows(now, splitSegments(byWindow[id]), amounts[id], peers)
 		if ambiguousQoder {
 			for i := range windows {
 				windows[i].Valuation = nil
@@ -607,7 +606,7 @@ func attributedUsage(usage []Usage, hash string) []Usage {
 	return slices.DeleteFunc(slices.Clone(usage), unassigned)
 }
 
-func estimateWindows(now time.Time, provider string, segments []quotaCycle, amounts []Reading, usage []Usage, linked map[string]string, peers []*accountGroup) []Estimate {
+func (g *accountGroup) estimateWindows(now time.Time, segments []quotaCycle, amounts []Reading, peers []*accountGroup) []Estimate {
 	last := len(segments) - 1
 	latest := segments[last].last()
 	asOf := latest.usageThrough(now)
@@ -616,12 +615,12 @@ func estimateWindows(now time.Time, provider string, segments []quotaCycle, amou
 		// A bucket straddling a published reading can contain later usage.
 		until = time.Unix(bucketUnix(asOf), 0)
 	}
-	usage = usageForWindow(provider, latest.WindowID, usage, until)
+	usage := usageForWindow(g.provider, latest.WindowID, g.segment, until)
 	meterUsage := attributedUsage(usage, latest.AccountHash)
 	windows := make([]Estimate, len(segments))
 	open := &windows[last]
 	basis := &WindowBasis{}
-	measureCycles(segments, meterUsage)
+	measureCycles(segments, meterUsage, g.unlinked)
 	for i := last; i >= 0; i-- {
 		segment := segments[i].readings
 		measured := segments[i].samples
@@ -629,13 +628,13 @@ func estimateWindows(now time.Time, provider string, segments []quotaCycle, amou
 		if i > 0 {
 			priorReadingAt = segments[i-1].last().At
 		}
-		window := estimateSegment(now, segments[i], usage, linked, i < last, priorReadingAt)
+		window := estimateSegment(now, segments[i], usage, i < last, priorReadingAt)
 		windows[i] = window
 		switch {
 		case i == last:
 			basis.Current = windowCycle(segment, measured)
 			open.Basis = basis
-			open.Models = PlannerModelUsage(asOf, provider, meterUsage)
+			open.Models = PlannerModelUsage(asOf, g.provider, meterUsage)
 		case i == last-1:
 			cycle := windowCycle(segment, measured)
 			basis.Previous = &cycle
@@ -671,7 +670,7 @@ func windowCycle(segment []Reading, samples []MeterSample) WindowCycle {
 	return cycle
 }
 
-func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, linked map[string]string, closed bool, priorReadingAt time.Time) Estimate {
+func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool, priorReadingAt time.Time) Estimate {
 	readings := cycle.readings
 	official := readings[0].Device
 	officialAt := readings[0].At
@@ -693,7 +692,6 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, linked map[
 	}
 	start, end := bucketUnix(first.At), bucketUnix(last.At)
 	var tokens, cost int64
-	seen := map[string]bool{}
 	for _, row := range usage {
 		sec := row.Start.UTC().Unix()
 		if sec < start || sec > end {
@@ -701,23 +699,18 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, linked map[
 		}
 		tokens += row.Tokens
 		cost += row.CostMicros
-		seen[row.Device] = true
 	}
 	used, remaining, observed := last.Used, last.Remaining, span
 	estimate := Estimate{
 		ID: last.WindowID, Label: last.Label, Closed: closed,
 		TimeProgress: timeProgress(now, last, closed), OfficialUsed: &used, ObservedSpan: &observed,
 		PartialStart: first.Used >= minSpan, Tokens: tokens, CostMicros: cost,
-		RemainingPercent: &remaining, Conflict: cycle.conflict, ReadingAt: last.At, ResetAt: last.ResetAt,
+		RemainingPercent: &remaining, ReadingAt: last.At, ResetAt: last.ResetAt,
 	}
 	if !closed {
+		// Retain conflicts for history selection, but only flag live readings.
+		estimate.Conflict = cycle.conflict && (last.ResetAt.IsZero() || now.Before(last.ResetAt))
 		estimate.RecordedUsage = recordedWindowUsage(now, readings[0], last, priorReadingAt, usage)
-	}
-	for device := range linked {
-		if !seen[device] {
-			estimate.Incomplete = true
-			break
-		}
 	}
 	if closed && !cycle.conflict && verifiedCycle(last, readings) {
 		if value := currentWindowValuation(remaining, cycle.samples); value != nil {
@@ -1055,6 +1048,7 @@ func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage,
 			effHash = latest[provider+"\x00"+device].hash
 		}
 		var key, groupHash, alias, email string
+		var unlinked bool
 		switch {
 		case effHash != "":
 			if provider != "antigravity" && label != "" && len(labelHashes[provider+"\x00"+label]) == 1 {
@@ -1069,10 +1063,11 @@ func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage,
 			key, alias = provider+"\x00u:"+label, label
 		default:
 			key, alias = provider+"\x00shared", "未指定"
+			unlinked = true
 		}
 		group := groups[key]
 		if group == nil {
-			group = &accountGroup{pinned: true, provider: provider, hash: groupHash, alias: alias, email: email}
+			group = &accountGroup{pinned: true, provider: provider, hash: groupHash, alias: alias, email: email, unlinked: unlinked}
 			groups[key] = group
 		}
 		if hash != "" && group.login == "" {

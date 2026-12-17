@@ -82,14 +82,23 @@ func loginHistory(latest Reading, groups []*accountGroup) ([]quotaCycle, []Readi
 	}
 	slices.SortFunc(usage, func(a, b Usage) int { return a.Start.Compare(b.Start) })
 	cycles := splitSegments(readings)
-	measureCycles(cycles, usage)
+	measureCycles(cycles, usage, false)
 	return cycles, amounts
 }
 
-func measureCycles(cycles []quotaCycle, usage []Usage) {
+func measureCycles(cycles []quotaCycle, usage []Usage, unlinked bool) {
 	for i := range cycles {
 		c := &cycles[i]
-		c.conflict = cycleConflict(*c) || i > 0 && !cycles[i-1].last().At.Before(c.readings[0].At)
+		c.conflict = cycleConflict(*c)
+		if i > 0 && !cycles[i-1].last().At.Before(c.readings[0].At) {
+			// The unassigned group may contain independent subscriptions.
+			// Overlapping observations with distinct resets don't link them.
+			prior := cycles[i-1]
+			if !unlinked || prior.latestReset.IsZero() || c.earliestReset.IsZero() ||
+				MatchingReset(prior.latestReset, c.earliestReset) {
+				c.conflict = true
+			}
+		}
 		if len(c.readings) > 1 && c.anchored() {
 			c.samples = percentageSamples(c.readings, cycleUsage(usage, cycles, i))
 		}
@@ -170,13 +179,14 @@ func cycleConflict(c quotaCycle) bool {
 	if len(c.readings) == 0 {
 		return false
 	}
-	if c.readings[0].Provider == "codex" {
-		if !codexMonotonicSeries(c.readings) {
-			return true
-		}
-		if monotonicVerifiedCodexCycle(c) {
-			return false
-		}
+	if !isCodexCycle(c) {
+		return crossDeviceConflict(c.readings)
+	}
+	if !codexMonotonicSeries(c.readings) {
+		return true
+	}
+	if monotonicVerifiedCodexCycle(c) {
+		return false
 	}
 	latest := map[string]float64{}
 	for _, r := range c.readings {
@@ -187,6 +197,28 @@ func cycleConflict(c quotaCycle) bool {
 		low, high = min(low, used), max(high, used)
 	}
 	return high-low >= ConflictPoints
+}
+
+// splitSegments keeps readings in observation order. An idle device can lag
+// behind, but a later device cannot undo earlier use. Nearly simultaneous
+// observations must agree in either direction.
+func crossDeviceConflict(readings []Reading) bool {
+	const observationTolerance = time.Minute
+	latest := make(map[string]*Reading)
+	for i := range readings {
+		r := &readings[i]
+		for device, previous := range latest {
+			if device == r.Device {
+				continue
+			}
+			delta := r.Used - previous.Used
+			if delta <= -ConflictPoints || delta >= ConflictPoints && r.At.Sub(previous.At) < observationTolerance {
+				return true
+			}
+		}
+		latest[r.Device] = r
+	}
+	return false
 }
 
 func codexMonotonicSeries(readings []Reading) bool {

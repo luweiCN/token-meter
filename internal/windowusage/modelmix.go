@@ -100,6 +100,10 @@ func recordedWindowUsage(now time.Time, first, latest Reading, priorReadingAt ti
 		item.row.UnknownCost += row.UnknownCost
 		item.mix.Add(row.tokenMix())
 	}
+	// An unused allowance may have no scheduled reset until its first use.
+	if latest.ResetAt.IsZero() && latest.Used == 0 && len(byModel) == 0 {
+		partial = false
+	}
 	result := &WindowUsage{From: from, Through: through, Partial: partial, Models: make([]WindowModelUsage, 0, len(byModel))}
 	for _, item := range byModel {
 		if prompt := item.mix.PromptTotal(); prompt > 0 {

@@ -345,21 +345,13 @@ func (s *Store) calendarUsage(tx *sql.Tx, host, from, to string) ([]Snapshot, er
 	}
 	snapshots := make([]Snapshot, 0, len(sources))
 	for _, source := range sources {
+		// PartialSources counts scan failures at the origin. Missing time
+		// detail affects interval queries, not the origin's scan result.
 		// Most menu reads are at the exact signed position. There cannot be
 		// newer usage then, and the origin attests that no rows sit outside
 		// the daily buckets. Avoid replaying the full ledger on every sync.
 		if p := source.UsageProjection; p != nil && !p.Unmapped && source.applied <= p.Through {
-			snap := source.Snapshot
-			if source.applied < p.Through {
-				snap.PartialSources = max(1, snap.PartialSources)
-			}
-			for _, split := range p.Splits {
-				if split.Fine == nil {
-					snap.PartialSources = max(1, snap.PartialSources)
-					break
-				}
-			}
-			snapshots = append(snapshots, snap)
+			snapshots = append(snapshots, source.Snapshot)
 			continue
 		}
 		c, err := source.coverage(ctx, tx, nil)
@@ -386,9 +378,6 @@ func (s *Store) calendarUsage(tx *sql.Tx, host, from, to string) ([]Snapshot, er
 			if unassigned && !c.superseded(f) && datesWithin(f.first, f.last, from, to) {
 				snap.Buckets = append(snap.Buckets, Bucket{Day: f.date(), Agent: f.Agent, Model: f.Model, Counts: f.counts()})
 			}
-		}
-		if c.partial {
-			snap.PartialSources = max(1, snap.PartialSources)
 		}
 		snapshots = append(snapshots, snap)
 	}
