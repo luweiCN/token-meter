@@ -1,15 +1,64 @@
 package account
 
 import (
+	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const (
 	agyAccountInterval = 30 * time.Minute
 	agyAccountRetry    = 5 * time.Minute
+	agyCredentialLimit = 256 << 10
 )
+
+func agyEmailIdentity(email string) (string, string) {
+	if !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\r\n") || strings.ContainsFunc(email, unicode.IsControl) {
+		return "", ""
+	}
+	return accountHash([]byte("antigravity\x00email\x00" + strings.ToLower(email))), email
+}
+
+// Only the top-level login email may leave the credential reader.
+func agyCredentialEmail(data []byte, err error) (hash, email string) {
+	defer clear(data)
+	var identity struct {
+		IDTokenEmail string `json:"id_token_email"`
+		Email        string `json:"email"`
+	}
+	if err != nil || len(data) > agyCredentialLimit || json.Unmarshal(data, &identity) != nil {
+		return "", ""
+	}
+	if identity.IDTokenEmail != "" {
+		return agyEmailIdentity(identity.IDTokenEmail)
+	}
+	return agyEmailIdentity(identity.Email)
+}
+
+func agyCredentialIdentity(ctx context.Context, e Environment) (hash, email string) {
+	actualHome, err := os.UserHomeDir()
+	if runtime.GOOS == "darwin" && err == nil && filepath.Clean(e.Home) == filepath.Clean(actualHome) {
+		run, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cmd := exec.CommandContext(run, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w")
+		hash, email = agyCredentialEmail(cmd.Output())
+		cancel()
+		if hash != "" {
+			return hash, email
+		}
+	}
+	f, err := os.Open(filepath.Join(e.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	return agyCredentialEmail(readLimited(f, agyCredentialLimit))
+}
 
 // The login history owns hashes and email addresses. This cache tracks when
 // the live CLI last confirmed the login and which quota windows it confirmed.
@@ -102,7 +151,8 @@ func (a agyAccountCheck) windowChanged(obs *agyObservation) bool {
 	return false
 }
 
-func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) error {
+// Old terminals can keep sending callbacks after the integration is disabled.
+func agyWithConnection(home string, use func(time.Time) error) error {
 	return agyWithLock(home, func() error {
 		connection, err := os.Stat(agyConnectionPath(home))
 		if err != nil {
@@ -111,68 +161,78 @@ func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) err
 			}
 			return err
 		}
-		account := readAGYAccount(home)
-		changed := attempted.After(account.AttemptedAt)
-		if changed {
-			account.AttemptedAt = attempted
+		return use(connection.ModTime())
+	})
+}
+
+func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) error {
+	return agyWithConnection(home, func(connected time.Time) error {
+		return recordAGYAccountLocked(home, obs, attempted, connected)
+	})
+}
+
+func recordAGYAccountLocked(home string, obs *agyObservation, attempted, connected time.Time) error {
+	account := readAGYAccount(home)
+	changed := attempted.After(account.AttemptedAt)
+	if changed {
+		account.AttemptedAt = attempted
+	}
+	if obs != nil && obs.Authenticating && obs.ObservedAt.After(account.Interrupted) {
+		if obs.conversation == "" {
+			account.Interrupted = obs.ObservedAt
 		}
-		if obs != nil && obs.Authenticating && obs.ObservedAt.After(account.Interrupted) {
-			if obs.conversation == "" {
-				account.Interrupted = obs.ObservedAt
+		if !obs.ObservedAt.Before(account.CheckedAt) {
+			account.CheckedAt, account.LoginHash, account.PlanTier, account.Resets = time.Time{}, "", "", nil
+		}
+		changed = true
+	}
+	if obs != nil && obs.LoginHash != "" {
+		if obs.email != "" || obs.LoginHash != agyLogin(home) {
+			if err := RememberIdentity(home, "antigravity", obs.LoginHash, obs.email, obs.ObservedAt); err != nil {
+				return err
 			}
-			if !obs.ObservedAt.Before(account.CheckedAt) {
-				account.CheckedAt, account.LoginHash, account.PlanTier, account.Resets = time.Time{}, "", "", nil
+		}
+	}
+	if obs != nil && obs.LoginHash != "" && !obs.ObservedAt.Before(account.CheckedAt) && obs.ObservedAt.After(account.Interrupted) {
+		switched := account.LoginHash != obs.LoginHash
+		tierChanged := obs.planTier != "" && obs.planTier != account.PlanTier
+		if !attempted.IsZero() || switched || tierChanged || account.windowChanged(obs) || obs.ObservedAt.Sub(account.CheckedAt) >= agyAccountRetry {
+			account.CheckedAt = obs.ObservedAt
+			if switched {
+				account.LoginHash, account.PlanTier, account.Resets = obs.LoginHash, "", nil
+			}
+			if obs.planTier != "" {
+				account.PlanTier = obs.planTier
+			}
+			if len(obs.Buckets) > 0 {
+				account.Resets = make(map[string]string, len(obs.Buckets))
+				for id, bucket := range obs.Buckets {
+					account.Resets[id] = bucket.ResetAt
+				}
 			}
 			changed = true
 		}
-		if obs != nil && obs.LoginHash != "" {
-			if obs.email != "" || obs.LoginHash != agyLogin(home) {
-				if err := RememberIdentity(home, "antigravity", obs.LoginHash, obs.email, obs.ObservedAt); err != nil {
+	}
+	if obs != nil {
+		interrupted := account.Interrupted
+		if connected.After(interrupted) {
+			interrupted = connected
+		}
+		if err := rememberAGYSession(home, obs, interrupted); err != nil {
+			return err
+		}
+		if obs.IdentityObserved && obs.LoginHash != "" && len(obs.Buckets) == 0 {
+			if old := agyRead(home); old != nil && old.LoginHash != obs.LoginHash && old.ObservedAt.Before(obs.ObservedAt) {
+				cleared := *obs
+				cleared.Buckets = map[string]agyBucket{}
+				if err := agyWritePrivate(agyReadingPath(home), &cleared); err != nil {
 					return err
 				}
 			}
 		}
-		if obs != nil && obs.LoginHash != "" && !obs.ObservedAt.Before(account.CheckedAt) && obs.ObservedAt.After(account.Interrupted) {
-			switched := account.LoginHash != obs.LoginHash
-			tierChanged := obs.planTier != "" && obs.planTier != account.PlanTier
-			if switched || tierChanged || account.windowChanged(obs) || obs.ObservedAt.Sub(account.CheckedAt) >= agyAccountRetry {
-				account.CheckedAt = obs.ObservedAt
-				if switched {
-					account.LoginHash, account.PlanTier, account.Resets = obs.LoginHash, "", nil
-				}
-				if obs.planTier != "" {
-					account.PlanTier = obs.planTier
-				}
-				if len(obs.Buckets) > 0 {
-					account.Resets = make(map[string]string, len(obs.Buckets))
-					for id, bucket := range obs.Buckets {
-						account.Resets[id] = bucket.ResetAt
-					}
-				}
-				changed = true
-			}
-		}
-		if obs != nil {
-			interrupted := account.Interrupted
-			if connection.ModTime().After(interrupted) {
-				interrupted = connection.ModTime()
-			}
-			if err := rememberAGYSession(home, obs, interrupted); err != nil {
-				return err
-			}
-			if obs.IdentityObserved && len(obs.Buckets) == 0 {
-				if old := agyRead(home); old != nil && old.LoginHash != obs.LoginHash && old.ObservedAt.Before(obs.ObservedAt) {
-					cleared := *obs
-					cleared.Buckets = map[string]agyBucket{}
-					if err := agyWritePrivate(agyReadingPath(home), &cleared); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if changed {
-			return agyWritePrivate(agyAccountPath(home), account)
-		}
-		return nil
-	})
+	}
+	if changed {
+		return agyWritePrivate(agyAccountPath(home), account)
+	}
+	return nil
 }

@@ -95,10 +95,8 @@ func agyIdentity(data []byte) (hash, email string) {
 	if id == "" {
 		id = payload.UserID
 	}
-	if strings.Contains(payload.Email, "@") && !strings.ContainsAny(payload.Email, " \t\r\n") {
-		email = payload.Email
-		hash = accountHash([]byte("antigravity\x00email\x00" + strings.ToLower(email)))
-	} else if id != "" {
+	hash, email = agyEmailIdentity(payload.Email)
+	if hash == "" && id != "" {
 		hash = accountHash([]byte("antigravity\x00" + id))
 	}
 	return hash, email
@@ -186,9 +184,17 @@ func agyBuckets(quota map[string]json.RawMessage, now time.Time) map[string]agyB
 	return result
 }
 
+// A legacy reading may have inherited a hash without observing the login.
+func (obs *agyObservation) cacheable() bool {
+	if obs.Authenticating {
+		return len(obs.Buckets) == 0
+	}
+	return obs.IdentityObserved && obs.LoginHash != ""
+}
+
 func agyRead(home string) *agyObservation {
 	var obs agyObservation
-	if err := agyReadJSON(agyReadingPath(home), &obs, agyStoredLimit); err != nil || obs.ObservedAt.IsZero() || obs.Buckets == nil {
+	if err := agyReadJSON(agyReadingPath(home), &obs, agyStoredLimit); err != nil || obs.ObservedAt.IsZero() || obs.Buckets == nil || !obs.cacheable() {
 		return nil
 	}
 	return &obs
@@ -213,8 +219,8 @@ func agyQuotaDigest(snapshot Snapshot) string {
 	return accountHash(data)
 }
 
-// AntigravityQuotaHash returns the identity of the callback that produced
-// this snapshot. The live status-line cache can advance independently.
+// AntigravityQuotaHash returns the verified login for this exact snapshot.
+// The live quota cache can advance independently.
 func AntigravityQuotaHash(snapshot Snapshot) string {
 	proof := snapshot.agyQuota
 	if snapshot.ProviderID != "antigravity" || proof == nil || proof.ObservedAt.IsZero() || proof.LoginHash == "" ||
@@ -227,27 +233,32 @@ func AntigravityQuotaHash(snapshot Snapshot) string {
 
 // Session callbacks can arrive while a background query is still running or after opt-out.
 func agySave(home string, obs *agyObservation, started time.Time, coalesce bool) error {
-	return agyWithLock(home, func() error {
-		if _, err := os.Stat(agyConnectionPath(home)); err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if old := agyRead(home); old != nil {
-			// Keep the original quota observation when the same verified login reports no windows.
-			if len(obs.Buckets) == 0 && len(old.Buckets) > 0 && obs.LoginHash != "" && obs.LoginHash == old.LoginHash &&
-				obs.IdentityObserved && old.IdentityObserved && !obs.Authenticating && !old.Authenticating {
-				return nil
-			}
-			if old.ObservedAt.After(started) || (coalesce && obs.LoginHash == old.LoginHash &&
-				obs.IdentityObserved == old.IdentityObserved && obs.Authenticating == old.Authenticating &&
-				obs.ObservedAt.Sub(old.ObservedAt) < 5*time.Minute && reflect.DeepEqual(old.Buckets, obs.Buckets)) {
-				return nil
-			}
+	return agyWithConnection(home, func(time.Time) error {
+		if !obs.shouldSave(home, started, coalesce) {
+			return nil
 		}
 		return agyWritePrivate(agyReadingPath(home), obs)
 	})
+}
+
+// Called under the capture lock for both callbacks and active queries.
+func (obs *agyObservation) shouldSave(home string, started time.Time, coalesce bool) bool {
+	if !obs.cacheable() {
+		return false
+	}
+	if old := agyRead(home); old != nil {
+		// Keep the original quota observation when the same verified login reports no windows.
+		if len(obs.Buckets) == 0 && len(old.Buckets) > 0 && obs.LoginHash != "" && obs.LoginHash == old.LoginHash &&
+			obs.IdentityObserved && old.IdentityObserved && !obs.Authenticating && !old.Authenticating {
+			return false
+		}
+		if old.ObservedAt.After(started) || (coalesce && obs.LoginHash == old.LoginHash &&
+			obs.IdentityObserved == old.IdentityObserved && obs.Authenticating == old.Authenticating &&
+			obs.ObservedAt.Sub(old.ObservedAt) < 5*time.Minute && reflect.DeepEqual(old.Buckets, obs.Buckets)) {
+			return false
+		}
+	}
+	return true
 }
 
 func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) Snapshot {
@@ -374,83 +385,87 @@ func agyQueryError(log string, timedOut bool) error {
 
 func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapshot, error) {
 	started := time.Now()
+	executable, lookupErr := e.LookPath("agy")
+	beforeHash, _ := agyCredentialIdentity(ctx, e)
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	previous := agyRead(e.Home)
-	account := readAGYAccount(e.Home)
-	snapshot := agySnapshot(p, previous, started, nil)
-	snapshot.Summary = account.planFor(previous)
-	fresh := previous != nil && !previous.ObservedAt.After(started) && started.Sub(previous.ObservedAt) < 5*time.Minute
-	if !e.Force && fresh && len(snapshot.Groups) > 0 && !account.needsCheck(previous, started) {
-		if executable, err := e.LookPath("agy"); err == nil && previous.IdentityObserved {
-			refreshAGYModels(ctx, e, executable)
-		}
-		return snapshot, nil
-	}
-	if _, err := os.Stat(agyConnectionPath(e.Home)); err != nil {
-		return agySnapshot(p, previous, started, errors.New("AGY 额度接入尚未就绪，请检查 Antigravity 设置。")), nil
-	}
-	var onboarding struct {
-		OnboardingComplete bool `json:"onboardingComplete"`
-	}
-	_ = agyReadJSON(filepath.Join(e.Home, ".gemini", "antigravity-cli", "cache", "onboarding.json"), &onboarding, 64<<10)
-	if (previous == nil || len(previous.Buckets) == 0) && !onboarding.OnboardingComplete {
-		if !e.Force && fresh {
+	now := time.Now()
+	fresh := previous != nil && !previous.ObservedAt.After(now) && now.Sub(previous.ObservedAt) < 5*time.Minute
+	if !e.Force && fresh && previous.IdentityObserved && beforeHash == previous.LoginHash {
+		snapshot := agySnapshot(p, previous, now, nil)
+		if len(snapshot.Groups) > 0 {
+			snapshot.Summary = readAGYAccount(e.Home).planFor(previous)
+			if lookupErr == nil {
+				refreshAGYModels(ctx, e, executable)
+			}
 			return snapshot, nil
 		}
-		return agySnapshot(p, previous, started, agySignIn), nil
 	}
-	executable, err := e.LookPath("agy")
-	if err != nil {
-		return agySnapshot(p, previous, started, agyMissing), nil
+	if lookupErr != nil {
+		return agySnapshot(p, previous, now, agyMissing), nil
 	}
-	observation, err := agyUsage(ctx, e, executable)
-	if ctx.Err() == nil && (err != nil || e.Force || time.Since(account.AttemptedAt) >= agyAccountRetry) {
-		attempted := time.Now()
-		var status *agyObservation
-		helper, probeErr := os.Executable()
-		if probeErr == nil {
-			status, probeErr = agyBackground(ctx, e, executable, helper, 18*time.Second)
-		}
-		if ctx.Err() != nil {
-			return Snapshot{}, ctx.Err()
-		}
-		if errors.Is(probeErr, agySignIn) || (errors.Is(err, agySignIn) && status == nil) {
-			status = &agyObservation{ObservedAt: attempted.UTC(), Buckets: map[string]agyBucket{}, Authenticating: true}
-			probeErr = agySignIn
-		}
-		if checkErr := recordAGYAccount(e.Home, status, attempted); checkErr != nil {
-			return agySnapshot(p, agyRead(e.Home), time.Now(), agyUnavailable), nil
-		}
-		if status != nil && status.IdentityObserved && len(status.Buckets) > 0 {
-			observation, err = status, nil
-		} else if status != nil && status.IdentityObserved && previous != nil && status.LoginHash != previous.LoginHash {
-			observation, err = nil, agyUnavailable
-		} else if err != nil || (status != nil && status.Authenticating) {
-			observation, err = status, probeErr
-		}
-	}
+
+	obs, err := agyVerifiedUsage(ctx, e, executable, beforeHash)
 	if ctx.Err() != nil {
 		return Snapshot{}, ctx.Err()
 	}
-	if err == nil && observation != nil && !observation.IdentityObserved && previous != nil && previous.IdentityObserved &&
-		len(snapshot.Groups) > 0 && readAGYAccount(e.Home).LoginHash == previous.LoginHash {
-		// Keep the last verified reading when a newer query cannot prove the login.
-		observation, err = nil, agyUnavailable
+	if errors.Is(err, agySignIn) {
+		obs = &agyObservation{ObservedAt: time.Now().UTC(), Buckets: map[string]agyBucket{}, Authenticating: true}
 	}
-	if observation != nil && observation.Buckets != nil && (err == nil || observation.Authenticating) {
-		if saveErr := agySave(e.Home, observation, started, false); saveErr != nil {
+	if obs != nil {
+		// Active queries are authorized by the provider preference, independently
+		// of status-line capture. Publish both caches under the same capture lock.
+		saveErr := agyWithLock(e.Home, func() error {
+			// A newer callback may have arrived during the second credential read.
+			if !obs.shouldSave(e.Home, obs.ObservedAt, false) {
+				return nil
+			}
+			if err := recordAGYAccountLocked(e.Home, obs, started, time.Time{}); err != nil {
+				return err
+			}
+			return agyWritePrivate(agyReadingPath(e.Home), obs)
+		})
+		if saveErr != nil {
+			if obs.Authenticating {
+				return agySnapshot(p, obs, time.Now(), agySignIn), nil
+			}
 			err = agyUnavailable
 		}
 	}
 	latest := agyRead(e.Home)
-	if latest != nil && latest.ObservedAt.After(started) && !latest.Authenticating {
-		err = nil
-	}
 	if err == nil && latest != nil && latest.IdentityObserved && len(latest.Buckets) > 0 {
 		refreshAGYModels(ctx, e, executable)
 	}
-	snapshot = agySnapshot(p, latest, time.Now(), err)
+	snapshot := agySnapshot(p, latest, time.Now(), err)
 	snapshot.Summary = readAGYAccount(e.Home).planFor(latest)
 	return snapshot, nil
+}
+
+// The first credential read also checks whether the five-minute cache is reusable.
+func agyVerifiedUsage(ctx context.Context, e Environment, executable, beforeHash string) (*agyObservation, error) {
+	for attempt := range 2 {
+		if attempt > 0 {
+			beforeHash, _ = agyCredentialIdentity(ctx, e)
+		}
+		obs, err := agyUsage(ctx, e, executable)
+		if errors.Is(err, agySignIn) {
+			return nil, agySignIn
+		}
+		if beforeHash == "" {
+			return nil, errors.New("无法确认 Antigravity 登录账号，请检查 agy 登录状态和本机凭据。")
+		}
+		if err != nil {
+			return nil, err
+		}
+		afterHash, afterEmail := agyCredentialIdentity(ctx, e)
+		if beforeHash == afterHash {
+			obs.LoginHash, obs.email, obs.IdentityObserved = afterHash, afterEmail, true
+			return obs, nil
+		}
+	}
+	return nil, errors.New("Antigravity 登录账号在刷新期间变化或无法确认，请稍后重试。")
 }
 
 func agyDiagnostic(logPath string, timedOut bool) error {

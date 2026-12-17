@@ -205,7 +205,8 @@ func agyQueryCommand(ctx context.Context, e Environment, executable string, args
 	path, args := agyNonInteractive(executable, args...)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = e.Home
-	cmd.Env = agyEnvironment(e, nil)
+	// Keep one-shot queries on the same profile as the local credential read.
+	cmd.Env = agyEnvironment(e, map[string]string{"GEMINI_CLI_HOME": e.Home})
 	return cmd
 }
 

@@ -149,8 +149,7 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 		return err
 	}
 	if err := reconcileAntigravity(home, only, config.providers); err != nil {
-		// Other accounts, and previously observed AGY quota, remain usable if the
-		// upstream terminal settings file is unavailable. Retry on the next tick.
+		// Terminal capture is optional and independent of active quota queries.
 		log.Printf("Antigravity 终端状态栏接入失败: %v", err)
 	}
 	requestedProvider := only
@@ -260,6 +259,13 @@ func reconcileAntigravity(home, only string, providers []Provider) error {
 	}
 	if !selected {
 		return nil
+	}
+	// A refresh can maintain or remove an existing integration, but must
+	// never take over a user's status line or guess a missing backup.
+	if _, err := os.Stat(agyConnectionPath(home)); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 	executable := ""
 	if enabled {
