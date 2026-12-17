@@ -198,6 +198,8 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 			} else if s.ProviderID == requestedProvider {
 				requestedErr = errors.New(s.Message)
 			}
+		} else if pending[i].Type == "antigravity" && s.ProviderID == requestedProvider && s.Status != "ok" && s.Message != "" {
+			requestedErr = errors.New(s.Message)
 		}
 		byID[s.ProviderID] = s
 	}
@@ -263,7 +265,19 @@ func reconcileAntigravity(home, only string, providers []Provider) error {
 	// A refresh can maintain or remove an existing integration, but must
 	// never take over a user's status line or guess a missing backup.
 	if _, err := os.Stat(agyConnectionPath(home)); os.IsNotExist(err) {
-		return nil
+		if enabled {
+			return nil
+		}
+		// Active queries also create caches on machines without a hook.
+		return agyWithLock(home, func() error {
+			var cleanupErr error
+			for _, path := range []string{agyReadingPath(home), agyAccountPath(home)} {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					cleanupErr = errors.Join(cleanupErr, err)
+				}
+			}
+			return cleanupErr
+		})
 	} else if err != nil {
 		return err
 	}

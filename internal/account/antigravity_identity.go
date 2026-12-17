@@ -25,20 +25,16 @@ func agyEmailIdentity(email string) (string, string) {
 	return accountHash([]byte("antigravity\x00email\x00" + strings.ToLower(email))), email
 }
 
-// Only the top-level login email may leave the credential reader.
+// Only the official ID token email identifies the login.
 func agyCredentialEmail(data []byte, err error) (hash, email string) {
 	defer clear(data)
 	var identity struct {
 		IDTokenEmail string `json:"id_token_email"`
-		Email        string `json:"email"`
 	}
 	if err != nil || len(data) > agyCredentialLimit || json.Unmarshal(data, &identity) != nil {
 		return "", ""
 	}
-	if identity.IDTokenEmail != "" {
-		return agyEmailIdentity(identity.IDTokenEmail)
-	}
-	return agyEmailIdentity(identity.Email)
+	return agyEmailIdentity(identity.IDTokenEmail)
 }
 
 func agyCredentialIdentity(ctx context.Context, e Environment) (hash, email string) {
@@ -58,6 +54,18 @@ func agyCredentialIdentity(ctx context.Context, e Environment) (hash, email stri
 	}
 	defer f.Close()
 	return agyCredentialEmail(readLimited(f, agyCredentialLimit))
+}
+
+// A switch stops Orca's single-account attribution even when the quota
+// query fails or has to be discarded. Record each login at observation time.
+func observeAGYCredential(ctx context.Context, e Environment) (hash, email string, err error) {
+	hash, email = agyCredentialIdentity(ctx, e)
+	if hash != "" {
+		if err := RememberIdentity(e.Home, "antigravity", hash, email, time.Now()); err != nil {
+			return "", "", agyUnavailable
+		}
+	}
+	return hash, email, nil
 }
 
 // The login history owns hashes and email addresses. This cache tracks when
@@ -167,6 +175,12 @@ func agyWithConnection(home string, use func(time.Time) error) error {
 
 func recordAGYAccount(home string, obs *agyObservation, attempted time.Time) error {
 	return agyWithConnection(home, func(connected time.Time) error {
+		// Active queries record credentials separately on each side of the query.
+		if obs != nil && obs.LoginHash != "" && (obs.email != "" || obs.LoginHash != agyLogin(home)) {
+			if err := RememberIdentity(home, "antigravity", obs.LoginHash, obs.email, obs.ObservedAt); err != nil {
+				return err
+			}
+		}
 		return recordAGYAccountLocked(home, obs, attempted, connected)
 	})
 }
@@ -185,13 +199,6 @@ func recordAGYAccountLocked(home string, obs *agyObservation, attempted, connect
 			account.CheckedAt, account.LoginHash, account.PlanTier, account.Resets = time.Time{}, "", "", nil
 		}
 		changed = true
-	}
-	if obs != nil && obs.LoginHash != "" {
-		if obs.email != "" || obs.LoginHash != agyLogin(home) {
-			if err := RememberIdentity(home, "antigravity", obs.LoginHash, obs.email, obs.ObservedAt); err != nil {
-				return err
-			}
-		}
 	}
 	if obs != nil && obs.LoginHash != "" && !obs.ObservedAt.Before(account.CheckedAt) && obs.ObservedAt.After(account.Interrupted) {
 		switched := account.LoginHash != obs.LoginHash

@@ -386,12 +386,15 @@ func agyQueryError(log string, timedOut bool) error {
 func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapshot, error) {
 	started := time.Now()
 	executable, lookupErr := e.LookPath("agy")
-	beforeHash, _ := agyCredentialIdentity(ctx, e)
+	beforeHash, _, identityErr := observeAGYCredential(ctx, e)
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
 	previous := agyRead(e.Home)
 	now := time.Now()
+	if identityErr != nil {
+		return agySnapshot(p, previous, now, identityErr), nil
+	}
 	fresh := previous != nil && !previous.ObservedAt.After(now) && now.Sub(previous.ObservedAt) < 5*time.Minute
 	if !e.Force && fresh && previous.IdentityObserved && beforeHash == previous.LoginHash {
 		snapshot := agySnapshot(p, previous, now, nil)
@@ -447,19 +450,33 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 func agyVerifiedUsage(ctx context.Context, e Environment, executable, beforeHash string) (*agyObservation, error) {
 	for attempt := range 2 {
 		if attempt > 0 {
-			beforeHash, _ = agyCredentialIdentity(ctx, e)
+			var err error
+			beforeHash, _, err = observeAGYCredential(ctx, e)
+			if err != nil {
+				return nil, err
+			}
 		}
-		obs, err := agyUsage(ctx, e, executable)
-		if errors.Is(err, agySignIn) {
+		obs, usageErr := agyUsage(ctx, e, executable)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		afterHash, afterEmail, err := observeAGYCredential(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		if errors.Is(usageErr, agySignIn) {
+			// A switch can briefly look like a logout to the CLI.
+			if attempt == 0 && afterHash != "" && afterHash != beforeHash {
+				continue
+			}
 			return nil, agySignIn
 		}
 		if beforeHash == "" {
 			return nil, errors.New("无法确认 Antigravity 登录账号，请检查 agy 登录状态和本机凭据。")
 		}
-		if err != nil {
-			return nil, err
+		if usageErr != nil {
+			return nil, usageErr
 		}
-		afterHash, afterEmail := agyCredentialIdentity(ctx, e)
 		if beforeHash == afterHash {
 			obs.LoginHash, obs.email, obs.IdentityObserved = afterHash, afterEmail, true
 			return obs, nil
