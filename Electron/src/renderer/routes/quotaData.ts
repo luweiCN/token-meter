@@ -170,6 +170,16 @@ function sameReset(a: WindowView, b: WindowView): boolean {
   return Math.abs(parseUtcTimestamp(a.resetAt) - parseUtcTimestamp(b.resetAt)) <= 60_000;
 }
 
+function latestReadingAt(readings: readonly { readingAt?: string }[]): number {
+  let latest = -Infinity;
+  for (const { readingAt } of readings) {
+    if (!readingAt) continue;
+    const time = parseUtcTimestamp(readingAt);
+    if (time > latest) latest = time;
+  }
+  return latest;
+}
+
 export function quotaPools(provider: string, windows: WindowView[]): QuotaPool[] {
   if (windows.length === 0) return [];
   if (provider !== 'antigravity') {
@@ -277,10 +287,14 @@ export function selectProviderQuotaAccounts(
         : fallbackAccounts(identified);
     const primarySet = new Set(primary);
     const confirmed = primary.filter((account) => account.provider === provider && isIdentified(account));
-    const confirmedDevices = new Set(confirmed.flatMap((account) => account.devices.map(({ id }) => id).filter(Boolean)));
+    const confirmedReadingByDevice = new Map<string, number>();
     // Keep every reset for each id: another account may already be on its next cycle.
     const confirmedWindows = new Map<string, WindowView[]>();
     for (const account of confirmed) {
+      const latest = latestReadingAt([...account.windows, ...(account.balances ?? [])]);
+      for (const { id } of account.devices) {
+        if (id) confirmedReadingByDevice.set(id, Math.max(confirmedReadingByDevice.get(id) ?? -Infinity, latest));
+      }
       for (const window of account.windows) {
         const readings = confirmedWindows.get(window.id) ?? [];
         readings.push(window);
@@ -290,14 +304,29 @@ export function selectProviderQuotaAccounts(
     const cleanedAnonymous = anonymous
       .filter((account) => !primarySet.has(account))
       .map((account) => {
-        const devicesCovered = account.devices.length > 0 && account.devices.every(({ id }) => confirmedDevices.has(id));
+        // Removing the last expired window also removes its reset boundary.
+        const currentBalances = account.balances?.filter((balance) =>
+          isCurrentBalanceForAccount(account, balance, providerHasCurrentWindow, now));
+        const devicesCovered = account.devices.length > 0 && account.devices.every(({ id }) => confirmedReadingByDevice.has(id));
         const windows = account.windows.filter((window) => {
           if (!window.readingAt) return true;
           const readAt = parseUtcTimestamp(window.readingAt);
           return !confirmedWindows.get(window.id)?.some((other) => other.readingAt &&
             parseUtcTimestamp(other.readingAt) > readAt && (devicesCovered || sameReset(window, other)));
         });
-        return { ...account, windows };
+        if (!account.windows.length || windows.length || !currentBalances?.length) {
+          return { ...account, windows, balances: currentBalances };
+        }
+        const lastWindowReading = latestReadingAt(account.windows);
+        const lastDeviceReading = devicesCovered
+          ? Math.max(...account.devices.map(({ id }) => confirmedReadingByDevice.get(id)!))
+          : -Infinity;
+        const balances = currentBalances.filter((balance) => {
+          if (!balance.readingAt) return true;
+          const readAt = parseUtcTimestamp(balance.readingAt);
+          return !Number.isFinite(readAt) || (readAt > lastWindowReading && readAt >= lastDeviceReading);
+        });
+        return { ...account, windows, balances };
       })
       .filter(hasReportableQuota);
     const currentAnonymous = cleanedAnonymous.filter((account) =>
