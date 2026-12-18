@@ -73,11 +73,25 @@ func measureSamples(samples []MeterSample, value func(MeterSample) *int64) sampl
 }
 
 func costsInSamples(samples []MeterSample) sampleStats {
-	return measureSamples(samples, costValue)
+	return independentSampleStats(samples, percentageCost)
 }
 
 func costValue(sample MeterSample) *int64  { return sample.CostMicros }
 func tokenValue(sample MeterSample) *int64 { return sample.Tokens }
+
+func percentageCost(sample MeterSample) *int64 {
+	if sample.CostExcluded {
+		return nil
+	}
+	return sample.CostMicros
+}
+
+func percentageTokens(sample MeterSample) *int64 {
+	if sample.TokenExcluded {
+		return nil
+	}
+	return sample.Tokens
+}
 
 type observation struct {
 	start int
@@ -91,12 +105,7 @@ type observation struct {
 func extractObservations(samples []MeterSample, value func(MeterSample) *int64) []observation {
 	var out []observation
 	for i := 0; i < len(samples); {
-		j := i + 1
-		if samples[i].ToAt != "" {
-			for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
-				j++
-			}
-		}
+		j := observationEnd(samples, i)
 		stats := measureSamples(samples[i:j], value)
 		if stats.count > 0 {
 			out = append(out, observation{start: i, end: j, value: stats.median})
@@ -104,6 +113,78 @@ func extractObservations(samples []MeterSample, value func(MeterSample) *int64) 
 		i = j
 	}
 	return out
+}
+
+func observationEnd(samples []MeterSample, i int) int {
+	j := i + 1
+	if samples[i].ToAt != "" {
+		for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
+			j++
+		}
+	}
+	return j
+}
+
+func independentSampleStats(samples []MeterSample, value func(MeterSample) *int64) sampleStats {
+	observations := extractObservations(samples, value)
+	if len(observations) == 0 {
+		return sampleStats{}
+	}
+	var sum float64
+	for _, item := range observations {
+		sum += item.value
+	}
+	return sampleStats{
+		median: medianObservations(observations),
+		mean:   sum / float64(len(observations)),
+		count:  len(observations),
+	}
+}
+
+// Retain every segment in the chart. A jump that supplies multiple complete
+// segments needs another priced or token-reported observation in the same range
+// before it can contribute that metric to whole-window extrapolation.
+func markUnconfirmedPercentageSamples(samples []MeterSample) bool {
+	complete := completePercentageSamples(samples)
+	cost := excludeUnsupportedJumps(complete, costValue, func(s *MeterSample) { s.CostExcluded = true })
+	tokens := excludeUnsupportedJumps(complete, tokenValue, func(s *MeterSample) { s.TokenExcluded = true })
+	if cost || tokens {
+		return true
+	}
+	for i := 0; i < len(complete); {
+		j := observationEnd(complete, i)
+		if j-i > 1 && countMeasuredObservations(complete[i:j]) == 0 {
+			return true
+		}
+		i = j
+	}
+	return false
+}
+
+func excludeUnsupportedJumps(samples []MeterSample, value func(MeterSample) *int64, exclude func(*MeterSample)) bool {
+	observations := extractObservations(samples, value)
+	unconfirmed := false
+	for i, item := range observations {
+		if item.end-item.start == 1 {
+			continue
+		}
+		confirmed := false
+		for j, other := range observations {
+			if i != j && (item.value == other.value || withinRegime(item.value, other.value)) {
+				confirmed = true
+				break
+			}
+		}
+		if !confirmed {
+			for j := item.start; j < item.end; j++ {
+				if value(samples[j]) != nil {
+					exclude(&samples[j])
+				}
+			}
+			unconfirmed = true
+		}
+	}
+	return unconfirmed
 }
 
 func medianObservations(obs []observation) float64 {
@@ -260,8 +341,10 @@ func estimateValue(step, remaining float64, samples []MeterSample, percent bool)
 	if len(samples) == 0 {
 		return nil
 	}
-	costs, tokens := costsInSamples(samples), measureSamples(samples, tokenValue)
-	if !percent {
+	var costs, tokens sampleStats
+	if percent {
+		costs, tokens = costsInSamples(samples), independentSampleStats(samples, percentageTokens)
+	} else {
 		costs = typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
 			return sample.CostMicros, &sample.CostExcluded
 		})
@@ -304,12 +387,7 @@ func sampleHasMeasurement(sample MeterSample) bool {
 func countMeasuredObservations(samples []MeterSample) int {
 	obs := 0
 	for i := 0; i < len(samples); {
-		j := i + 1
-		if samples[i].ToAt != "" {
-			for j < len(samples) && samples[j].ToAt == samples[i].ToAt && samples[j].Historical == samples[i].Historical {
-				j++
-			}
-		}
+		j := observationEnd(samples, i)
 		for k := i; k < j; k++ {
 			if sampleHasMeasurement(samples[k]) {
 				obs++
@@ -325,8 +403,8 @@ func countMeasuredObservations(samples []MeterSample) int {
 // isolated valid slices when other complete 5-point slices have no attributed
 // usage at all. Unbroken coverage (including a single complete opening slice or
 // unpriced token-only slices) stays eligible; once any complete slice is empty,
-// require a strict majority of complete slices and at least two independent
-// measured observations.
+// require a strict majority of observations to have measured usage and at
+// least two independent measured observations.
 func hasReliableCompleteCoverage(complete []MeterSample) bool {
 	valid := 0
 	for _, sample := range complete {
@@ -340,7 +418,12 @@ func hasReliableCompleteCoverage(complete []MeterSample) bool {
 	if valid == len(complete) {
 		return true
 	}
-	return valid*2 > len(complete) && countMeasuredObservations(complete) >= 2
+	measured := countMeasuredObservations(complete)
+	total := 0
+	for i := 0; i < len(complete); i = observationEnd(complete, i) {
+		total++
+	}
+	return measured*2 > total && measured >= 2
 }
 
 func currentWindowValuation(remaining float64, samples []MeterSample) *Valuation {

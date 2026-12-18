@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 )
@@ -27,7 +28,12 @@ func snapshotPath(home string) string {
 
 // Read returns the latest local observations without contacting a vendor.
 func Read(home string) ([]Snapshot, error) {
-	return loadSnapshots(snapshotPath(home))
+	snapshots, err := loadSnapshots(snapshotPath(home))
+	if err != nil {
+		return nil, err
+	}
+	state := readAGYAccount(home)
+	return slices.DeleteFunc(snapshots, state.invalidatedSnapshot), nil
 }
 
 func loadSnapshots(path string) ([]Snapshot, error) {

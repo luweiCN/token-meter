@@ -217,7 +217,7 @@ func AntigravityHook(home, executable string, enabled bool) error {
 			}
 		}
 		if !enabled {
-			for _, p := range []string{connection, agyReadingPath(home), agyModelsPath(home), agyAccountPath(home)} {
+			for _, p := range []string{connection, agyReadingPath(home), agyOfficialReadingPath(home), agyModelsPath(home), agyAccountPath(home)} {
 				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 					return err
 				}
@@ -259,11 +259,8 @@ func AntigravityCapture(home string, args []string, in io.Reader, out io.Writer)
 				return nil
 			}
 			if obs.LoginHash != "" || obs.Authenticating || obs.conversation != "" {
-				err = recordAGYAccount(home, obs, time.Time{})
-			}
-			// A malformed or unavailable cache should not interrupt the original prompt.
-			if err == nil && obs.Buckets != nil {
-				_ = agySave(home, obs, started, true)
+				// A failed identity update should not interrupt the original prompt.
+				_ = recordAGYAccount(home, obs, time.Time{})
 			}
 		}
 	}

@@ -539,6 +539,7 @@ final class MobileModel {
             cacheKey: liveKey,
             snapshotReceivedAt: snapshot.receivedAt,
             readingObservedAt: readingObservedAt,
+            reviewCutoff: liveKey.provider == "antigravity" ? window?.reviewCutoff : nil,
             budgetMicros: budgetMicros
         )
         return (requestKey, confirmedKey, readingObservedAt, budgetMicros)
@@ -571,6 +572,7 @@ final class MobileModel {
                   !liveWindow.hasReset(at: now),
                   liveWindow.resetAt == key.resetAt,
                   liveQuota.observed(liveWindow) == requestKey.readingObservedAt,
+                  (key.provider != "antigravity" || liveWindow.reviewCutoff == requestKey.reviewCutoff),
                   liveWindow.projection?.fullCostMicros == requestKey.budgetMicros else { return nil }
             return (liveSnapshot, liveQuota, liveWindow, isConfirmed)
         }
@@ -710,12 +712,10 @@ final class MobileModel {
         livePlanResults = livePlanResults.filter { key, _ in
             key.cacheKey.sourceID == snapshot.sourceID && key.snapshotReceivedAt == snapshot.receivedAt
         }
-        if snapshot.report.hasLiveQuotaDetails {
-            let before = quotaPlanEstimates.count
-            quotaPlanEstimates = quotaPlanEstimates.filter { !$0.value.isWithdrawn(in: snapshot) }
-            if quotaPlanEstimates.count != before {
-                persistQuotaPlanEstimates()
-            }
+        let before = quotaPlanEstimates.count
+        quotaPlanEstimates = quotaPlanEstimates.filter { !$0.value.isWithdrawn(in: snapshot) }
+        if quotaPlanEstimates.count != before {
+            persistQuotaPlanEstimates()
         }
     }
 

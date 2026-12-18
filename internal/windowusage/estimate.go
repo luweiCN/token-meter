@@ -104,6 +104,17 @@ func measureCycles(cycles []quotaCycle, usage []Usage, unlinked bool) {
 		}
 	}
 	markCodexSameResetRegressions(cycles)
+	for i := range cycles {
+		c := &cycles[i]
+		if c.conflict || !verifiedCycle(c.last(), c.readings) {
+			for j := range c.samples {
+				c.samples[j].CostExcluded = c.samples[j].CostMicros != nil
+				c.samples[j].TokenExcluded = c.samples[j].Tokens != nil
+			}
+		} else {
+			c.unconfirmedJump = markUnconfirmedPercentageSamples(c.samples)
+		}
+	}
 }
 
 func isCodexCycle(c quotaCycle) bool {
@@ -180,6 +191,11 @@ func cycleConflict(c quotaCycle) bool {
 		return false
 	}
 	if !isCodexCycle(c) {
+		for _, r := range c.readings {
+			if !r.agyReviewedThrough.IsZero() {
+				return true
+			}
+		}
 		return crossDeviceConflict(c.readings)
 	}
 	if !codexMonotonicSeries(c.readings) {
@@ -367,7 +383,8 @@ func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Re
 		context.Kind = EstimateFirst
 	}
 	// The history search is independent of the number of charted cycles.
-	canBorrow := open.Valuation == nil && latest.Duration > 0 && head.anchored()
+	canBorrow := open.Valuation == nil && !current.unconfirmedJump && !head.unconfirmedJump &&
+		latest.Duration > 0 && head.anchored()
 	for i := last - 1; i >= 0; i-- {
 		if !history[i].readings[0].At.After(periodChange) || !open.considerHistory(latest, history[i+1], history[i], canBorrow) {
 			break

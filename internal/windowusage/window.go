@@ -15,8 +15,6 @@ const (
 	// ConflictPoints is the minimum cross-device discrepancy in percentage points.
 	ConflictPoints            = 5
 	minSpan                   = 1
-	agyRebaseDropPoints       = 10
-	agyRebaseRatio            = 0.5
 	earlyResetMinShift        = 10 * time.Minute
 	zeroResetMinShift         = time.Minute
 	crossDeviceResetTolerance = time.Minute
@@ -68,6 +66,8 @@ type Reading struct {
 	IdentityConflict bool `json:"-"`
 	// A historical projection must exclude usage after the visible observation.
 	LimitUsageToReading bool `json:"-"`
+	agyRebase           bool
+	agyReviewedThrough  time.Time
 }
 
 func (r Reading) usageThrough(now time.Time) time.Time {
@@ -130,6 +130,7 @@ type Estimate struct {
 	RemainCostMicros  *int64
 	RemainingPercent  *float64
 	Conflict          bool
+	ReviewedThrough   time.Time `json:"-"`
 	Incomplete        bool
 	ReadingAt         time.Time
 	ResetAt           time.Time
@@ -705,7 +706,8 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool
 		ID: last.WindowID, Label: last.Label, Closed: closed,
 		TimeProgress: timeProgress(now, last, closed), OfficialUsed: &used, ObservedSpan: &observed,
 		PartialStart: first.Used >= minSpan, Tokens: tokens, CostMicros: cost,
-		RemainingPercent: &remaining, Conflict: cycle.conflict, ReadingAt: last.At, ResetAt: last.ResetAt,
+		RemainingPercent: &remaining, Conflict: cycle.conflict, ReviewedThrough: cycle.last().agyReviewedThrough,
+		ReadingAt: last.At, ResetAt: last.ResetAt,
 	}
 	if !closed {
 		estimate.RecordedUsage = recordedWindowUsage(now, readings[0], last, priorReadingAt, usage)
@@ -721,7 +723,7 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool
 		estimate.WorthMeanMicros = roundedCount(costs.mean * 100 / percentStep)
 		estimate.WorthSlices = costs.count
 	}
-	if spent, ok := spentWorth(readings, usage); ok {
+	if spent, ok := spentWorth(readings, usage); ok && !cycle.conflict && verifiedCycle(last, readings) {
 		estimate.WorthMedianMicros = &spent
 		estimate.WorthMeanMicros = nil
 		estimate.WorthSlices = 0
@@ -743,6 +745,7 @@ type quotaCycle struct {
 	earliestReset, latestReset time.Time
 	samples                    []MeterSample
 	conflict                   bool
+	unconfirmedJump            bool
 }
 
 func (c quotaCycle) last() Reading { return c.readings[len(c.readings)-1] }
@@ -822,6 +825,7 @@ func insertSegment(segments []quotaCycle, seen map[string]seenReading, reading R
 func splitSegments(readings []Reading) []quotaCycle {
 	sorted := append([]Reading(nil), readings...)
 	sortReadings(sorted)
+	sorted = reviewAntigravityReadings(sorted)
 	seen := map[string]seenReading{}
 	var segments []quotaCycle
 	var period time.Duration
@@ -834,7 +838,7 @@ func splitSegments(readings []Reading) []quotaCycle {
 		// A returning device must not reconnect two equal periods across an
 		// intervening change observed on another device.
 		if reading.Duration > 0 {
-			if period > 0 && period != reading.Duration {
+			if reading.agyRebase || period > 0 && period != reading.Duration {
 				periodStart = len(segments)
 				clear(seen)
 			}
@@ -842,7 +846,8 @@ func splitSegments(readings []Reading) []quotaCycle {
 		}
 		previous, ok := seen[reading.Device]
 		index := -1
-		if ok && segments[previous.segment].fits(reading) && !startsNewWindow(previous.reading, reading) {
+		if ok && segments[previous.segment].fits(reading) &&
+			(sameAntigravityWindow(previous.reading, reading) || !startsNewWindow(previous.reading, reading)) {
 			index = previous.segment
 		} else {
 			first := periodStart
@@ -899,8 +904,7 @@ func startsNewWindow(previous, next Reading) bool {
 	// the same. Small corrections stay within the existing window, while a
 	// large expansion drop (e.g. a mid-window plan upgrade) opens a new window.
 	if next.Provider == "antigravity" && !previous.ResetAt.IsZero() && !next.ResetAt.IsZero() {
-		const eps = 1e-6
-		return previous.Used-next.Used >= agyRebaseDropPoints-eps && next.Used <= previous.Used*agyRebaseRatio+eps
+		return account.AntigravityAllowanceDrop(previous.Used, next.Used)
 	}
 	return next.Used < previous.Used-0.5
 }
