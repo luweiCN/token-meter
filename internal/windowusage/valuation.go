@@ -31,19 +31,40 @@ type MeterSample struct {
 	CostExcluded  bool               `json:"costExcluded,omitempty"`
 	TokenExcluded bool               `json:"tokenExcluded,omitempty"`
 	Historical    bool               `json:"historical,omitempty"`
+	Issues        []Issue            `json:"issues,omitempty"`
 }
 
 // Valuation holds the typical segment and its projections at the reported
 // remainder and, for a subscription window, at 100 percent.
 type Valuation struct {
-	Step           float64       `json:"step"`
-	StepCostMicros *int64        `json:"stepCostMicros,omitempty"`
-	StepTokens     *int64        `json:"stepTokens,omitempty"`
-	CostMicros     *int64        `json:"costMicros,omitempty"`
-	Tokens         *int64        `json:"tokens,omitempty"`
-	FullCostMicros *int64        `json:"fullCostMicros,omitempty"`
-	FullTokens     *int64        `json:"fullTokens,omitempty"`
-	Samples        []MeterSample `json:"samples"`
+	Step              float64            `json:"step"`
+	StepCostMicros    *int64             `json:"stepCostMicros,omitempty"`
+	StepTokens        *int64             `json:"stepTokens,omitempty"`
+	CostMicros        *int64             `json:"costMicros,omitempty"`
+	Tokens            *int64             `json:"tokens,omitempty"`
+	FullCostMicros    *int64             `json:"fullCostMicros,omitempty"`
+	FullTokens        *int64             `json:"fullTokens,omitempty"`
+	Samples           []MeterSample      `json:"samples"`
+	SegmentComparison *SegmentComparison `json:"segmentComparison,omitempty"`
+	costSample        *MeterSample
+	tokenSample       *MeterSample
+}
+
+type SegmentComparison struct {
+	PreviousFullCostMicros int64   `json:"previousFullCostMicros"`
+	DeltaPercent           float64 `json:"deltaPercent"`
+}
+
+func (v Valuation) sampleRange() (from, through string) {
+	for _, s := range []*MeterSample{v.costSample, v.tokenSample} {
+		if s != nil {
+			if from == "" || s.FromAt < from {
+				from = s.FromAt
+			}
+			through = max(through, s.ToAt)
+		}
+	}
+	return from, through
 }
 
 type sampleStats struct {
@@ -139,52 +160,6 @@ func independentSampleStats(samples []MeterSample, value func(MeterSample) *int6
 		mean:   sum / float64(len(observations)),
 		count:  len(observations),
 	}
-}
-
-// Retain every segment in the chart. A jump that supplies multiple complete
-// segments needs another priced or token-reported observation in the same range
-// before it can contribute that metric to whole-window extrapolation.
-func markUnconfirmedPercentageSamples(samples []MeterSample) bool {
-	complete := completePercentageSamples(samples)
-	cost := excludeUnsupportedJumps(complete, costValue, func(s *MeterSample) { s.CostExcluded = true })
-	tokens := excludeUnsupportedJumps(complete, tokenValue, func(s *MeterSample) { s.TokenExcluded = true })
-	if cost || tokens {
-		return true
-	}
-	for i := 0; i < len(complete); {
-		j := observationEnd(complete, i)
-		if j-i > 1 && countMeasuredObservations(complete[i:j]) == 0 {
-			return true
-		}
-		i = j
-	}
-	return false
-}
-
-func excludeUnsupportedJumps(samples []MeterSample, value func(MeterSample) *int64, exclude func(*MeterSample)) bool {
-	observations := extractObservations(samples, value)
-	unconfirmed := false
-	for i, item := range observations {
-		if item.end-item.start == 1 {
-			continue
-		}
-		confirmed := false
-		for j, other := range observations {
-			if i != j && (item.value == other.value || withinRegime(item.value, other.value)) {
-				confirmed = true
-				break
-			}
-		}
-		if !confirmed {
-			for j := item.start; j < item.end; j++ {
-				if value(samples[j]) != nil {
-					exclude(&samples[j])
-				}
-			}
-			unconfirmed = true
-		}
-	}
-	return unconfirmed
 }
 
 func medianObservations(obs []observation) float64 {
@@ -338,20 +313,18 @@ func typicalSegment(samples []MeterSample, metric func(*MeterSample) (*int64, *b
 }
 
 func estimateValue(step, remaining float64, samples []MeterSample, percent bool) *Valuation {
+	if percent {
+		return currentWindowValuation(remaining, samples)
+	}
 	if len(samples) == 0 {
 		return nil
 	}
-	var costs, tokens sampleStats
-	if percent {
-		costs, tokens = costsInSamples(samples), independentSampleStats(samples, percentageTokens)
-	} else {
-		costs = typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
-			return sample.CostMicros, &sample.CostExcluded
-		})
-		tokens = typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
-			return sample.Tokens, &sample.TokenExcluded
-		})
-	}
+	costs := typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
+		return sample.CostMicros, &sample.CostExcluded
+	})
+	tokens := typicalSegment(samples, func(sample *MeterSample) (*int64, *bool) {
+		return sample.Tokens, &sample.TokenExcluded
+	})
 	if costs.count == 0 && tokens.count == 0 {
 		return nil
 	}
@@ -359,16 +332,10 @@ func estimateValue(step, remaining float64, samples []MeterSample, percent bool)
 	if costs.count > 0 {
 		result.StepCostMicros = roundedCount(costs.median)
 		result.CostMicros = roundedCount(costs.median * remaining / step)
-		if percent {
-			result.FullCostMicros = roundedCount(costs.median * 100 / step)
-		}
 	}
 	if tokens.count > 0 {
 		result.StepTokens = roundedCount(tokens.median)
 		result.Tokens = roundedCount(tokens.median * remaining / step)
-		if percent {
-			result.FullTokens = roundedCount(tokens.median * 100 / step)
-		}
 	}
 	return result
 }
@@ -380,67 +347,45 @@ func completePercentageSamples(samples []MeterSample) []MeterSample {
 	return samples
 }
 
-func sampleHasMeasurement(sample MeterSample) bool {
-	return sample.CostMicros != nil || sample.Tokens != nil
-}
-
-func countMeasuredObservations(samples []MeterSample) int {
-	obs := 0
-	for i := 0; i < len(samples); {
-		j := observationEnd(samples, i)
-		for k := i; k < j; k++ {
-			if sampleHasMeasurement(samples[k]) {
-				obs++
-				break
-			}
-		}
-		i = j
-	}
-	return obs
-}
-
-// hasReliableCompleteCoverage guards against extrapolating a full window from
-// isolated valid slices when other complete 5-point slices have no attributed
-// usage at all. Unbroken coverage (including a single complete opening slice or
-// unpriced token-only slices) stays eligible; once any complete slice is empty,
-// require a strict majority of observations to have measured usage and at
-// least two independent measured observations.
-func hasReliableCompleteCoverage(complete []MeterSample) bool {
-	valid := 0
-	for _, sample := range complete {
-		if sampleHasMeasurement(sample) {
-			valid++
-		}
-	}
-	if valid == 0 {
-		return false
-	}
-	if valid == len(complete) {
-		return true
-	}
-	measured := countMeasuredObservations(complete)
-	total := 0
-	for i := 0; i < len(complete); i = observationEnd(complete, i) {
-		total++
-	}
-	return measured*2 > total && measured >= 2
-}
-
 func currentWindowValuation(remaining float64, samples []MeterSample) *Valuation {
 	complete := completePercentageSamples(samples)
-	if len(complete) > 0 {
-		if !hasReliableCompleteCoverage(complete) {
-			return nil
-		}
-		return estimateValue(percentStep, remaining, complete, true)
-	}
-	if len(samples) == 1 {
-		tail := samples[0]
-		if span := tail.To - tail.From; span >= minSpan-1e-6 {
-			return estimateValue(span, remaining, samples, true)
+	step := float64(percentStep)
+	eligible := complete
+	if len(complete) == 0 && len(samples) == 1 {
+		step = samples[0].To - samples[0].From
+		if step >= minSpan-1e-6 {
+			eligible = samples
 		}
 	}
-	return nil
+	value := &Valuation{Step: step, Samples: samples}
+	compared := false
+	for i := len(eligible) - 1; i >= 0; i-- {
+		sample := &eligible[i]
+		if tokens := percentageTokens(*sample); tokens != nil && value.tokenSample == nil {
+			value.tokenSample, value.StepTokens = sample, tokens
+			value.Tokens = roundedCount(float64(*tokens) * remaining / step)
+			value.FullTokens = roundedCount(float64(*tokens) * 100 / step)
+		}
+		if cost := percentageCost(*sample); cost != nil {
+			if value.costSample == nil {
+				value.costSample, value.StepCostMicros = sample, cost
+				value.CostMicros = roundedCount(float64(*cost) * remaining / step)
+				value.FullCostMicros = roundedCount(float64(*cost) * 100 / step)
+			} else if !compared && sample.ToAt != value.costSample.ToAt && len(complete) > 0 {
+				compared = true
+				if previous := roundedCount(float64(*cost) * 100 / step); value.FullCostMicros != nil && previous != nil && *previous > 0 {
+					value.SegmentComparison = &SegmentComparison{
+						PreviousFullCostMicros: *previous,
+						DeltaPercent:           100 * (float64(*value.StepCostMicros)/float64(*cost) - 1),
+					}
+				}
+			}
+		}
+	}
+	if value.costSample == nil && value.tokenSample == nil {
+		return nil
+	}
+	return value
 }
 
 func roundedCount(value float64) *int64 {
@@ -467,7 +412,7 @@ func sortReadings(readings []Reading) {
 	})
 }
 
-func percentageSamples(readings []Reading, usage []Usage) []MeterSample {
+func percentageSamples(readings []Reading, usage []Usage, issues ...UsageIssue) []MeterSample {
 	series := make([]Reading, 0, len(readings))
 	for _, reading := range readings {
 		if reading.HasPercent {
@@ -475,7 +420,7 @@ func percentageSamples(readings []Reading, usage []Usage) []MeterSample {
 		}
 	}
 	sortReadings(series)
-	return meterSamples(series, usage, percentStep, true)
+	return meterSamples(series, usage, percentStep, true, issues...)
 }
 
 func movementReadings(readings []Reading, percent bool) []Reading {
@@ -499,13 +444,20 @@ func movementReadings(readings []Reading, percent bool) []Reading {
 			points = append(points, next)
 		}
 	}
+	last := readings[len(readings)-1]
+	prev := points[len(points)-1]
+	if percent && len(points) > 1 && last.Used == prev.Used && last.At.After(prev.At) {
+		// A later unchanged reading can close the last usage bucket. The
+		// portion after the last advance is outside any measured segment.
+		points = append(points, last)
+	}
 	return points
 }
 
 // meterSamples assigns an interval's usage proportionally within that
 // observation interval. An earlier partial segment keeps its own usage when
 // the next reading completes it. Buckets are assigned once.
-func meterSamples(readings []Reading, usage []Usage, step float64, percent bool) []MeterSample {
+func meterSamples(readings []Reading, usage []Usage, step float64, percent bool, issues ...UsageIssue) []MeterSample {
 	if len(readings) < 2 || step <= 0 {
 		return nil
 	}
@@ -544,11 +496,17 @@ func meterSamples(readings []Reading, usage []Usage, step float64, percent bool)
 		if hasPrevRun && runStart.Before(prevRunEnd) {
 			runStart = prevRunEnd
 		}
-		intervals, runTotals := allocateRunUsage(run, runStart, usage, readings[0].Provider)
+		intervals, runTotals := allocateRunUsage(run, runStart, usage, readings[0].Provider, issues)
 		var pending []pendingSample
 		allIntervalsEmitted := true
 		for i, next := range run[1:] {
-			if !acc.advance(next, intervals[i], func(p pendingSample) {
+			charges := intervals[i]
+			if acc.progress+next.Used-acc.cursor.Used >= 2*step-acc.epsilon {
+				// Mark every contribution of this jump, including a partial
+				// segment which a later independent reading may finish.
+				charges.issues = addIssues(charges.issues, IssueMultiStep)
+			}
+			if !acc.advance(next, charges, func(p pendingSample) {
 				pending = append(pending, p)
 			}) {
 				allIntervalsEmitted = false
@@ -583,6 +541,7 @@ type sampleAccumulator struct {
 	cacheRead     float64
 	prompt        float64
 	models        map[string]weightedModelUsage
+	issues        []Issue
 }
 
 type pendingSample struct {
@@ -594,6 +553,7 @@ type pendingSample struct {
 	pricedZero        bool
 	missingTokens     bool
 	models            map[string]weightedModelUsage
+	issues            []Issue
 }
 
 func (acc *sampleAccumulator) startRun(first Reading) {
@@ -608,6 +568,7 @@ func (acc *sampleAccumulator) reset() {
 	acc.unpriced, acc.pricedZero, acc.missingTokens = false, false, false
 	acc.cacheRead, acc.prompt = 0, 0
 	acc.models = nil
+	acc.issues = nil
 }
 
 func (acc *sampleAccumulator) takeSnapshot(end float64) pendingSample {
@@ -624,6 +585,7 @@ func (acc *sampleAccumulator) takeSnapshot(end float64) pendingSample {
 		pricedZero:    acc.pricedZero,
 		missingTokens: acc.missingTokens,
 		models:        acc.models,
+		issues:        acc.issues,
 	}
 	acc.reset()
 	return snapshot
@@ -659,6 +621,7 @@ func (acc *sampleAccumulator) advance(next Reading, charges intervalUsage, emit 
 		acc.unpriced = acc.unpriced || charges.unpriced
 		acc.pricedZero = acc.pricedZero || charges.pricedZero
 		acc.missingTokens = acc.missingTokens || charges.missingTokens
+		acc.issues = addIssues(acc.issues, charges.issues...)
 		acc.progress += take
 		left -= take
 		if acc.progress < acc.step-acc.epsilon {
@@ -756,17 +719,25 @@ func finalizePercentSamples(pending []pendingSample, runTotals map[string]modelT
 			ToAt:   p.toAt.UTC().Format(time.RFC3339),
 			Models: rows,
 		}
-		if !p.missingTokens && sampleTokens > 0 {
+		if sampleTokens > 0 {
 			t := sampleTokens
 			sample.Tokens = &t
 		}
-		if !p.unpriced {
-			if sampleCost > 0 {
-				c := sampleCost
-				sample.CostMicros = &c
-			} else if p.pricedZero && (sampleTokens > 0 || p.missingTokens) {
-				sample.CostMicros = roundedCount(0)
-			}
+		if sampleCost > 0 || p.pricedZero {
+			sample.CostMicros = &sampleCost
+		}
+		for _, issue := range p.issues {
+			sample.addIssue(issue)
+		}
+		if p.unpriced {
+			sample.addIssue(IssueMissingPrice)
+		}
+		if p.missingTokens {
+			sample.Issues = addIssues(sample.Issues, IssueMissingUsage)
+			sample.TokenExcluded = true
+		}
+		if sample.Tokens == nil && sample.CostMicros == nil && len(sample.Issues) == 0 {
+			sample.addIssue(IssueMissingUsage)
 		}
 		if sample.Tokens != nil || sample.CostMicros != nil || len(sample.Models) > 0 {
 			sample.CacheHitRate = sampleCacheRate(p.cacheRead, p.prompt)
@@ -849,13 +820,14 @@ type intervalUsage struct {
 	cost, tokens, cacheRead, prompt     float64
 	unpriced, pricedZero, missingTokens bool
 	models                              map[string]weightedModelUsage
+	issues                              []Issue
 }
 
 // allocateRunUsage distributes each five-minute bucket that lies completely
 // inside [runStart, run[last].At] across the contiguous reading intervals of
 // the run in proportion to time overlap. Outer boundaries stay strict, while
 // buckets crossing internal reading timestamps are conserved and allocated once.
-func allocateRunUsage(run []Reading, runStart time.Time, usage []Usage, sampleProvider string) ([]intervalUsage, map[string]modelTotals) {
+func allocateRunUsage(run []Reading, runStart time.Time, usage []Usage, sampleProvider string, issues []UsageIssue) ([]intervalUsage, map[string]modelTotals) {
 	k := len(run) - 1
 	intervals := make([]intervalUsage, k)
 	bounds := make([]time.Time, len(run))
@@ -863,8 +835,18 @@ func allocateRunUsage(run []Reading, runStart time.Time, usage []Usage, samplePr
 	for i := 1; i < len(run); i++ {
 		bounds[i] = run[i].At
 	}
-	if bounds[k].Sub(bounds[0]) < usageBucket {
-		return intervals, nil
+	mark := func(issue UsageIssue) {
+		first := sort.Search(k, func(i int) bool { return issue.From.IsZero() || bounds[i+1].After(issue.From) })
+		for i := first; i < k && issue.overlaps(bounds[i], bounds[i+1]); i++ {
+			if issue.TokenOnly {
+				intervals[i].missingTokens = true
+			} else {
+				intervals[i].issues = addIssues(intervals[i].issues, issue.Kind)
+			}
+		}
+	}
+	for _, issue := range issues {
+		mark(issue)
 	}
 	var runTotals map[string]modelTotals
 	for _, row := range usage {
@@ -874,6 +856,9 @@ func allocateRunUsage(run []Reading, runStart time.Time, usage []Usage, samplePr
 		bStart := row.Start
 		bEnd := bStart.Add(usageBucket)
 		if bStart.Before(bounds[0]) || bEnd.After(bounds[k]) {
+			if row.hasMeterUsage() && bStart.Before(bounds[k]) && bEnd.After(bounds[0]) {
+				mark(UsageIssue{Kind: IssueBucketBoundary, From: bStart, Through: bEnd})
+			}
 			continue
 		}
 		provider := sampleProvider
@@ -893,7 +878,7 @@ func allocateRunUsage(run []Reading, runStart time.Time, usage []Usage, samplePr
 		runTotals[model] = modelTotal
 		prompt := row.tokenMix().PromptTotal()
 		unpriced := row.UnknownCost > 0 || (row.Tokens > 0 && row.CostMicros <= 0 && !row.PricedZero)
-		missingTokens := row.Tokens == 0 && row.CostMicros > 0
+		missingTokens := row.Tokens == 0 && (row.CostMicros > 0 || row.UnknownCost > 0)
 		j := sort.Search(k, func(idx int) bool { return bounds[idx+1].After(bStart) })
 		for ; j < k && bounds[j].Before(bEnd); j++ {
 			ovStart := bStart

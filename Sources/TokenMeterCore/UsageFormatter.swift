@@ -1,5 +1,149 @@
 import Foundation
 
+public struct QuotaSegmentComparison: Codable, Equatable, Sendable {
+    public let previousFullCostMicros: Int64
+    public let deltaPercent: Double
+
+    public var isValid: Bool { previousFullCostMicros > 0 && deltaPercent.isFinite }
+    public var isDecrease: Bool { deltaPercent < 0 }
+
+    public func formattedDelta(locale: Locale) -> String {
+        (deltaPercent / 100).formatted(
+            .percent.precision(.fractionLength(0...2)).sign(strategy: .always(includingZero: false)).locale(locale)
+        )
+    }
+}
+
+public struct QuotaEstimateBasis {
+    public struct Sample: Equatable {
+        let from: Double
+        let to: Double
+        let start: Date?
+        let end: Date?
+        let costMicros: Int64?
+        let tokens: Int64?
+
+        public init(from: Double, to: Double, fromAt: String?, toAt: String?, costMicros: Int64?, tokens: Int64?) {
+            self.from = from
+            self.to = to
+            self.start = QuotaEstimateBasis.timestamp(fromAt)
+            self.end = QuotaEstimateBasis.timestamp(toAt)
+            self.costMicros = costMicros
+            self.tokens = tokens
+        }
+
+        var span: Double { to - from }
+    }
+
+    private static let fullStep = 5.0
+    private static let tolerance = 0.000001
+    private let step: Double
+    private let latestComplete: Sample?
+    private let costSample: Sample?
+    private let tokenSample: Sample?
+
+    public init?(step: Double?, from: String?, through: String?, costMicros: Int64?, tokens: Int64?, samples: [Sample]) {
+        guard let step, step > 0, step <= Self.fullStep + Self.tolerance,
+              let start = Self.timestamp(from), let end = Self.timestamp(through), start <= end else { return nil }
+        self.step = step
+
+        let complete = samples.filter { abs($0.span - Self.fullStep) < Self.tolerance }
+        latestComplete = complete.last
+        let eligible: [Sample]
+        if abs(step - Self.fullStep) < Self.tolerance {
+            eligible = complete
+        } else {
+            guard samples.count == 1 else { return nil }
+            eligible = samples.filter { abs($0.span - step) < Self.tolerance }
+        }
+        let candidates = eligible.filter { sample in
+            guard let first = sample.start, let last = sample.end else { return false }
+            return sample.from >= 0 && sample.to <= 100 + Self.tolerance &&
+                start <= first && first <= last && last <= end
+        }
+        let cost = costMicros == nil ? nil : candidates.last { $0.costMicros != nil }
+        let token = tokens == nil ? nil : candidates.last { $0.tokens != nil }
+        let used = [cost, token].compactMap { $0 }
+        // Confirm the amounts and the combined range reported by the source before naming any sample.
+        guard cost?.costMicros == costMicros, token?.tokens == tokens,
+              used.compactMap(\.start).min() == start, used.compactMap(\.end).max() == end else { return nil }
+        costSample = cost
+        tokenSample = token
+    }
+
+    public func labels(chinese: Bool, locale: Locale, money: (Int64) -> String, tokens: (Int64) -> String) -> [String] {
+        let percent = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0...2)).locale(locale)
+        func formatPercent(_ value: Double) -> String { (value / 100).formatted(percent) }
+        func range(_ sample: Sample) -> String { formatPercent(sample.from) + "–" + formatPercent(sample.to) }
+
+        if let costSample, let amount = costSample.costMicros {
+            if let tokenSample, tokenSample != costSample, let count = tokenSample.tokens {
+                return [
+                    (chinese ? "费用依据 " : "Cost basis ") + range(costSample) + " · " + money(amount),
+                    (chinese ? "Token 依据 " : "Token basis ") + range(tokenSample) + " · " + tokens(count)
+                ]
+            }
+            let label: String
+            if step < Self.fullStep - Self.tolerance {
+                label = (chinese ? "初估依据 " : "Initial estimate basis ") + formatPercent(step)
+            } else if costSample == latestComplete {
+                label = chinese ? "最近 5%" : "Latest 5%"
+            } else {
+                label = (chinese ? "费用依据 " : "Cost basis ") + range(costSample)
+            }
+            return [label + " · " + money(amount)]
+        }
+        if let tokenSample, let count = tokenSample.tokens {
+            let label = step < Self.fullStep - Self.tolerance
+                ? (chinese ? "Token 初估依据 " : "Initial token estimate basis ") + formatPercent(step)
+                : (chinese ? "Token 依据 " : "Token basis ") + range(tokenSample)
+            return [label + " · " + tokens(count)]
+        }
+        return []
+    }
+
+    private static func timestamp(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return (try? Date.ISO8601FormatStyle().parse(value))
+            ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+    }
+}
+
+public enum QuotaEstimateIssue: String {
+    case syncGap, scanFailed, dayBoundary, bucketBoundary, unassigned, missingPrice, missingUsage, multiStep, readingConflict
+
+    public static func labels(for codes: [String], chinese: Bool) -> [String] {
+        var seen = Set<String>()
+        return codes.compactMap { code in
+            let label = caption(for: Self(rawValue: code), chinese: chinese)
+            return seen.insert(label).inserted ? label : nil
+        }
+    }
+
+    public static func costMayBePartial(_ codes: [String], costExcluded: Bool) -> Bool {
+        codes.contains(Self.missingPrice.rawValue) || (costExcluded && codes.contains {
+            let issue = Self(rawValue: $0)
+            return issue != .multiStep && issue != .dayBoundary
+        })
+    }
+
+    private static func caption(for issue: Self?, chinese: Bool) -> String {
+        let labels: (zh: String, en: String) = switch issue {
+        case .syncGap: ("同步不全", "Sync incomplete")
+        case .scanFailed: ("来源扫描失败", "Source scan failed")
+        case .dayBoundary: ("旧记录日期边界不明", "Older record date boundary uncertain")
+        case .bucketBoundary: ("边界五分钟用量归属待确认", "Five-minute boundary usage attribution uncertain")
+        case .unassigned: ("账号归属不明", "Account attribution uncertain")
+        case .missingPrice: ("缺少价格", "Missing price")
+        case .missingUsage: ("缺少用量", "Missing usage")
+        case .multiStep: ("一次读数跨多段", "One reading spans multiple segments")
+        case .readingConflict: ("额度待核对", "Quota readings need review")
+        case nil: ("待核对", "Needs review")
+        }
+        return chinese ? labels.zh : labels.en
+    }
+}
+
 public enum UsageFormatter {
     /// 单日用量在百万以上用 M，低于百万按 K 或整数显示。
     public static func compactTokens(_ value: Int64) -> String {

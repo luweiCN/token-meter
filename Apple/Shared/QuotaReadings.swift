@@ -19,152 +19,74 @@ extension QuotaValuation.Sample {
     static let percentageStep = 5.0
     static let tolerance = 0.000001
 
-    var measuredStepCost: Int64? {
-        guard historical != true, costExcluded != true, from >= 0, to <= 100 + Self.tolerance,
+    var isApportionedReference: Bool {
+        costExcluded == true && Set(resultIssueCodes) == [QuotaEstimateIssue.multiStep.rawValue]
+    }
+
+    func trendStepCost(allowApportionment: Bool) -> Int64? {
+        let issues = resultIssueCodes
+        guard historical != true, from >= 0, to <= 100 + Self.tolerance,
               abs(to - from - Self.percentageStep) < Self.tolerance,
-              let costMicros, costMicros >= 0 else { return nil }
+              let costMicros, costMicros >= 0,
+              !issues.contains(QuotaEstimateIssue.readingConflict.rawValue),
+              !issues.contains(QuotaEstimateIssue.missingPrice.rawValue),
+              costExcluded != true || (allowApportionment && isApportionedReference) else { return nil }
         return costMicros
-    }
-}
-
-struct QuotaComparison {
-    let currentMicros: Double
-    let referenceMicros: Double
-    let referenceRounds: Int
-    let progressDifferenceMicros: Int64?
-
-    private static let step = QuotaValuation.Sample.percentageStep
-    private static let epsilon = QuotaValuation.Sample.tolerance
-
-    var deltaPercent: Double { (currentMicros / referenceMicros - 1) * 100 }
-    var isShrink: Bool { deltaPercent <= -10 + Self.epsilon }
-    var isStable: Bool { !isShrink && deltaPercent < 10 - Self.epsilon }
-
-    init?(_ basis: QuotaWindowBasis?, progress: Double? = nil) {
-        guard let basis else { return nil }
-        let current = Self.priced(basis.current.samples)
-        let history = [basis.previous?.samples] + (basis.earlier ?? []).prefix(2).map(\.samples)
-        let comparable = history.compactMap { round -> (current: Double, reference: Double, difference: Double?)? in
-            var overlap = 0.0
-            var currentCost = 0.0
-            var referenceCost = 0.0
-            var contiguous = true
-            for reference in Self.priced(round) {
-                for sample in current {
-                    let start = max(sample.from, reference.from)
-                    let length = min(sample.to, reference.to) - start
-                    guard length > Self.epsilon else { continue }
-                    if abs(start - overlap) > Self.epsilon { contiguous = false }
-                    let fraction = length / Self.step
-                    overlap += length
-                    currentCost += sample.cost * fraction
-                    referenceCost += reference.cost * fraction
-                }
-            }
-            guard overlap >= 2 * Self.step - Self.epsilon, referenceCost > 0 else { return nil }
-            let scale = 100 / overlap
-            // The progress badge needs continuous measured coverage from 0% to the official reading.
-            let covered = contiguous && progress.map { abs(overlap - $0) < Self.epsilon } == true
-            return (currentCost * scale, referenceCost * scale, covered ? currentCost - referenceCost : nil)
-        }
-        guard comparable.count >= 2 else { return nil }
-        let count = Double(comparable.count)
-        referenceMicros = comparable.reduce(0) { $0 + $1.reference } / count
-        currentMicros = comparable.reduce(0) { $0 + $1.current } / count
-        referenceRounds = comparable.count
-        let differences = comparable.compactMap(\.difference)
-        progressDifferenceMicros = differences.count == referenceRounds
-            ? Int64(exactly: (differences.reduce(0, +) / count).rounded()) : nil
-    }
-
-    private static func priced(_ samples: [QuotaValuation.Sample]?) -> [(from: Double, to: Double, cost: Double)] {
-        (samples ?? []).compactMap { sample in
-            guard let cost = sample.measuredStepCost else { return nil }
-            return (sample.from, sample.to, Double(cost))
-        }
     }
 }
 
 struct QuotaSampleInterval: Identifiable {
     let id: String
-    let start: Date
-    let end: Date
+    let start: Date?
+    let end: Date?
     let from: Double
-    private(set) var to: Double
-    private(set) var tokens: Int64?
-    private(set) var costMicros: Int64?
-    private(set) var cacheHitRate: Double?
-    private(set) var models: [QuotaWindowUsage.Model]?
+    let to: Double
+    let tokens: Int64?
+    let costMicros: Int64?
+    let cacheHitRate: Double?
+    let models: [QuotaWindowUsage.Model]?
+    let issues: [String]
+    let hasPartialCost: Bool
+
+    var isPartialStep: Bool {
+        to - from < QuotaValuation.Sample.percentageStep - QuotaValuation.Sample.tolerance
+    }
 
     private init?(_ sample: QuotaValuation.Sample) {
-        guard sample.historical != true, sample.from >= 0, sample.to > sample.from, sample.to <= 100.01,
-              let start = sample.fromAt.flatMap(UsageDay.timestamp),
-              let end = sample.toAt.flatMap(UsageDay.timestamp), start <= end else { return nil }
+        guard sample.historical != true, sample.from >= 0, sample.to > sample.from, sample.to <= 100.01 else { return nil }
         id = sample.id
-        self.start = start
-        self.end = end
+        start = sample.fromAt.flatMap(UsageDay.timestamp)
+        end = sample.toAt.flatMap(UsageDay.timestamp)
         from = sample.from
         to = min(100, sample.to)
-        tokens = sample.tokenExcluded == true ? nil : sample.tokens
-        costMicros = sample.costExcluded == true ? nil : sample.costMicros
+        tokens = sample.tokens
+        costMicros = sample.costMicros
         cacheHitRate = sample.cacheHitRate.flatMap { (0...1).contains($0) ? $0 : nil }
+        models = sample.models
+        issues = sample.resultIssueCodes
+        hasPartialCost = QuotaEstimateIssue.costMayBePartial(issues, costExcluded: sample.costExcluded == true)
     }
 
     static func intervals(_ samples: [QuotaValuation.Sample]) -> [Self] {
-        var merged: [(interval: Self, modelPieces: [QuotaWindowUsage.Model]?)] = []
-        for sample in samples {
-            guard let item = Self(sample) else { continue }
-            guard let index = merged.indices.last, merged[index].interval.start == item.start,
-                  merged[index].interval.end == item.end, abs(merged[index].interval.to - item.from) < 0.001 else {
-                merged.append((item, sample.models))
-                continue
-            }
-            merged[index].interval.merge(item)
-            if let pieces = sample.models {
-                merged[index].modelPieces?.append(contentsOf: pieces)
-            } else {
-                merged[index].modelPieces = nil
-            }
+        samples.reversed().compactMap(Self.init)
+    }
+}
+
+extension QuotaValuation.Sample {
+    var resultIssueCodes: [String] {
+        var codes = issues ?? []
+        if models?.contains(where: { ($0.unknownCost ?? 0) > 0 }) == true {
+            codes.append(QuotaEstimateIssue.missingPrice.rawValue)
         }
-        return merged.reversed().map { entry in
-            var interval = entry.interval
-            interval.models = mergeModels(entry.modelPieces)
-            return interval
+        if codes.isEmpty, costExcluded == true || tokenExcluded == true {
+            codes.append("")
         }
+        return codes
     }
+}
 
-    private mutating func merge(_ other: Self) {
-        to = other.to
-        tokens = Self.sum(tokens, other.tokens)
-        costMicros = Self.sum(costMicros, other.costMicros)
-        if cacheHitRate != other.cacheHitRate { cacheHitRate = nil }
-    }
-
-    private static func mergeModels(_ modelPieces: [QuotaWindowUsage.Model]?) -> [QuotaWindowUsage.Model]? {
-        guard let modelPieces else { return nil }
-        let grouped = Dictionary(grouping: modelPieces, by: \.model)
-        return grouped.compactMap { model, pieces -> QuotaWindowUsage.Model? in
-            let tokens = pieces.reduce(Optional<Int64>(0)) { sum($0, $1.tokens) }
-            let cost = pieces.reduce(Optional<Int64>(0)) { sum($0, $1.costMicros) }
-            let unknown = pieces.reduce(Optional<Int64>(0)) { sum($0, $1.unknownCost ?? 0) }
-            guard let tokens, let cost, let unknown else { return nil }
-            return .init(model: model, tokens: tokens, costMicros: cost,
-                         unknownCost: unknown, cacheHitRate: agreedCacheHitRate(pieces))
-        }.sorted { $0.tokens == $1.tokens ? $0.model < $1.model : $0.tokens > $1.tokens }
-    }
-
-    private static func agreedCacheHitRate(_ pieces: [QuotaWindowUsage.Model]) -> Double? {
-        let rates = pieces.compactMap(\.cacheHitRate).filter { (0...1).contains($0) }
-        guard rates.count == pieces.count, let lowest = rates.min(), let highest = rates.max(),
-              highest - lowest < 0.000001 else { return nil }
-        return rates.first
-    }
-
-    private static func sum(_ lhs: Int64?, _ rhs: Int64?) -> Int64? {
-        guard let lhs, let rhs else { return nil }
-        let (result, overflow) = lhs.addingReportingOverflow(rhs)
-        return overflow ? nil : result
-    }
+func quotaIssueLabels(_ issues: [String]) -> [String] {
+    QuotaEstimateIssue.labels(for: issues, chinese: MobileLanguage.current.isChinese)
 }
 
 extension UsageReport.Quota.Window {
@@ -208,16 +130,29 @@ extension UsageReport.Quota.Window {
         return abs(last.remainingPercent - percent) < 0.000001
     }
 
+    var issueCodes: [String] {
+        var issues = estimateContext?.issues ?? []
+        if reviewCutoff != nil { issues.append(QuotaEstimateIssue.readingConflict.rawValue) }
+        return issues
+    }
+
+    func segmentComparison(at date: Date) -> QuotaSegmentComparison? {
+        guard !hasReset(at: date), !usesHistory, projection?.fullCostMicros != nil,
+              !issueCodes.contains(QuotaEstimateIssue.readingConflict.rawValue),
+              let comparison = projection?.segmentComparison, comparison.isValid else { return nil }
+        return comparison
+    }
+
     var hasUnknownPrice: Bool {
+        let code = QuotaEstimateIssue.missingPrice.rawValue
         let samples = projection?.samples ?? basis?.current.samples ?? []
-        return samples.contains { sample in
-            sample.models?.contains { ($0.unknownCost ?? 0) > 0 } == true
-        }
+        return issueCodes.contains(code) || samples.contains { $0.resultIssueCodes.contains(code) }
     }
 
     var collecting: Bool {
-        estimateContext?.kind == "first" && estimate == nil && previousReading == nil &&
-            basis?.previous == nil && basis?.earlier?.isEmpty != false && !hasUnknownPrice
+        (remainingPercent ?? 0) > QuotaValuation.Sample.tolerance &&
+            estimateContext?.kind == "first" && estimate == nil && previousReading == nil &&
+            basis?.previous == nil && basis?.earlier?.isEmpty != false && issueCodes.isEmpty && !hasUnknownPrice
     }
 }
 
@@ -477,7 +412,9 @@ extension UsageReport {
     }
 
     @discardableResult
-    mutating func preserveNewerQuotaReadings(from previous: Self, sameDay: Bool = true, at now: Date = .now) -> Bool {
+    mutating func preserveNewerQuotaReadings(
+        from previous: Self, sameDay: Bool = true, at now: Date = .now, preferMatchingDetails: Bool = false
+    ) -> Bool {
         let rawBeforeMerge = quotas
         let rawMerge = Self.mergeQuotaRows(
             quotas,
@@ -499,7 +436,8 @@ extension UsageReport {
                 sameDay: sameDay,
                 allowOmittedDetails: false,
                 allowExtraWindows: quotaDetailsFromCache,
-                at: now
+                at: now,
+                preferMatchingDetails: preferMatchingDetails && previous.hasLiveQuotaDetails
             )
             var details = detailMerge.rows
             if Self.mergeAntigravityReviews(into: &details, from: quotas) { changed = true }
@@ -553,7 +491,8 @@ extension UsageReport {
         sameDay: Bool,
         allowOmittedDetails: Bool,
         allowExtraWindows: Bool,
-        at now: Date
+        at now: Date,
+        preferMatchingDetails: Bool = false
     ) -> (rows: [Quota], changed: Bool) {
         var changed = false
         let rows = currentRows.map { current -> Quota in
@@ -589,10 +528,12 @@ extension UsageReport {
                 let receivedObserved = current.observed(received)
                 let savedObserved = prior.observed(saved)
                 let receivedAt = receivedObserved ?? .distantPast
-                if prefersQuotaWindow(saved, in: prior, over: received, in: current, at: now) {
+                if prefersQuotaWindow(saved, in: prior, over: received, in: current, at: now) ||
+                    (preferMatchingDetails && matchesQuotaObservation(saved, in: prior, over: received, in: current)) {
                     changed = true
                     var newer = saved
                     newer.observedAt = saved.observedAt ?? prior.observedAt
+                    newer.previousResetAt = saved.previousResetAt ?? received.previousResetAt
                     return newer
                 }
                 var window = received
@@ -646,8 +587,10 @@ extension UsageReport {
     mutating func mergeStrictlyNewerQuotaObservations(
         from incoming: Self,
         sameDay: Bool = true,
-        at now: Date = .now
+        at now: Date = .now,
+        refreshMatchingDetails: Bool = false
     ) -> Bool {
+        let refreshMatchingDetails = refreshMatchingDetails && incoming.hasLiveQuotaDetails
         if let baseDetails = quotaDetails {
             guard let incomingDetails = incoming.quotaDetails else {
                 var details = baseDetails
@@ -662,7 +605,8 @@ extension UsageReport {
                 incomingReport: incoming,
                 requireConfirmedMatch: true,
                 sameDay: sameDay,
-                at: now
+                at: now,
+                refreshMatchingDetails: refreshMatchingDetails
             )
             var details = detailMerge.rows
             let reviewedDetailsChanged = Self.mergeAntigravityReviews(into: &details, from: quotas)
@@ -690,9 +634,10 @@ extension UsageReport {
         )
         var rows = rawMerge.rows
         let reviewedRowsChanged = Self.mergeAntigravityReviews(into: &rows, from: incoming.quotaDetails ?? [])
-        guard rawMerge.changed || reviewedRowsChanged else { return false }
         quotas = rows
-        return true
+        // An overlapping read may be the first one to supply details for the existing raw reading.
+        if refreshMatchingDetails, preserveNewerQuotaReadings(from: incoming, sameDay: sameDay, at: now) { return true }
+        return rawMerge.changed || reviewedRowsChanged
     }
 
     private func mergeNewerObservations(
@@ -701,7 +646,8 @@ extension UsageReport {
         incomingReport: Self,
         requireConfirmedMatch: Bool,
         sameDay: Bool,
-        at now: Date
+        at now: Date,
+        refreshMatchingDetails: Bool = false
     ) -> (rows: [Quota], changed: Bool) {
         var changed = false
         let rows = baseRows.map { current -> Quota in
@@ -723,7 +669,9 @@ extension UsageReport {
             if let currentWindows = current.windows {
                 row.windows = currentWindows.map { curWindow -> Quota.Window in
                     guard let candWindow = candidate.windows?.first(where: { $0.id == curWindow.id }),
-                          Self.prefersQuotaWindow(candWindow, in: candidate, over: curWindow, in: current, at: now) else {
+                          Self.prefersQuotaWindow(candWindow, in: candidate, over: curWindow, in: current, at: now) ||
+                            (refreshMatchingDetails && Self.matchesQuotaObservation(candWindow, in: candidate, over: curWindow, in: current))
+                    else {
                         return curWindow
                     }
                     changed = true
@@ -741,6 +689,15 @@ extension UsageReport {
             return row
         }
         return (rows, changed)
+    }
+
+    private static func matchesQuotaObservation(
+        _ candidate: Quota.Window, in candidateRow: Quota,
+        over current: Quota.Window, in currentRow: Quota
+    ) -> Bool {
+        guard candidate.remainingPercent != nil, let observed = candidateRow.observed(candidate) else { return false }
+        return observed == currentRow.observed(current) &&
+            candidate.reviewCutoff == current.reviewCutoff && windowsAgree(candidate, current)
     }
 
     private static func prefersQuotaWindow(

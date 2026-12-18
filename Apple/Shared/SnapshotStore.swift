@@ -95,8 +95,12 @@ struct SnapshotStore: Sendable {
         var primary = pickRHS ? rhs : lhs
         let secondary = pickRHS ? lhs : rhs
         let beforeMerge = primary.report
-        if primary.report.preserveNewerQuotaReadings(from: secondary.report, sameDay: primary.day == secondary.day) ||
-            primary.report.codexReplicaState == nil {
+        let fresherDetails = secondary.hasFresherQuotaDetails(than: primary)
+        let changed = primary.report.preserveNewerQuotaReadings(
+            from: secondary.report, sameDay: primary.day == secondary.day, preferMatchingDetails: fresherDetails
+        )
+        if changed && fresherDetails { primary.quotaDetailsRequestedAt = secondary.liveQuotaDetailsRequestedAt }
+        if changed || primary.report.codexReplicaState == nil {
             primary.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
         }
         if let secondaryDays = secondary.dailyReadings,
@@ -133,12 +137,15 @@ struct SnapshotStore: Sendable {
         }
         var primary = base
         let beforeMerge = primary.report
-        if primary.report.mergeStrictlyNewerQuotaObservations(
+        let fresherDetails = overlay.hasFresherQuotaDetails(than: base)
+        let changed = primary.report.mergeStrictlyNewerQuotaObservations(
             from: overlay.report,
             sameDay: base.day == overlay.day,
-            at: .now
-        ) ||
-            primary.report.codexReplicaState == nil {
+            at: .now,
+            refreshMatchingDetails: fresherDetails
+        )
+        if changed && fresherDetails { primary.quotaDetailsRequestedAt = overlay.liveQuotaDetailsRequestedAt }
+        if changed || primary.report.codexReplicaState == nil {
             primary.report.reconcileCodexWeekReplicas(preservingFrom: beforeMerge)
         }
         if let overlayDays = overlay.dailyReadings,

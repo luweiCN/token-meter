@@ -5,7 +5,6 @@ import { AnimatedMetric } from '../components/AnimatedMetric.js';
 import { Button } from '../components/ui/button.js';
 import { useI18n } from '../i18n/index.js';
 import { formatCreditAmount, parseUtcTimestamp } from '../format.js';
-import { compareQuotaRounds } from './quotaComparison.js';
 import { creditSpending, displayedBalances, isCreditAmount, remainingPercent, windowName } from './quotaData.js';
 import { quotaDate, quotaEvidence, windowForecast } from './quotaForecast.js';
 
@@ -40,17 +39,16 @@ type Forecast = ReturnType<typeof windowForecast>;
 export function QuotaBadge({ window, forecast = quotaEvidence(window) }: {
   window: WindowView; forecast?: ReturnType<typeof quotaEvidence>;
 }) {
-  const { t, signedPercent } = useI18n();
-  if (forecast.expired || window.conflict) return null;
+  const { t, segmentChange } = useI18n();
+  if (forecast.expired || forecast.conflict) return null;
   if (forecast.historical || forecast.first) {
     return <span className="tm-badge">{t(forecast.first ? 'pending' : 'historicalEstimate')}</span>;
   }
-  const { status, deltaPercent, referenceRounds } = compareQuotaRounds(forecast.comparisonBasis);
-  if (deltaPercent === null) return null;
-  return <span className="tm-badge" data-tone={status === 'shrink' ? 'warn' : 'ok'}>
-    {t(status === 'stable' ? 'stable' : 'quotaRoundChange', {
-      count: referenceRounds, value: signedPercent(deltaPercent / 100),
-    })}
+  const comparison = forecast.segmentComparison;
+  if (!comparison) return null;
+  const { deltaPercent } = comparison;
+  return <span className="tm-badge" data-tone={deltaPercent < 0 ? 'warn' : deltaPercent > 0 ? 'ok' : undefined}>
+    {t('quotaSegmentChange', { value: segmentChange(deltaPercent) })}
   </span>;
 }
 
@@ -155,10 +153,10 @@ function EstimateLine({ tokens, cost, full = false, separateSources }: {
 
 export function EstimateWarnings({ forecast }: { forecast: Forecast }) {
   const { t } = useI18n();
-  return <>
-    {forecast.missingPrice && <span className="tm-warn">{t(forecast.onlyCurrentUnpriced ? 'currentApiUnknown' : 'apiUnknown')}</span>}
-    {forecast.missingTokens && <span className="tm-warn">{t('tokensMissing')}</span>}
-  </>;
+  const warnings = forecast.issueMessages.map(issue => t(issue));
+  if (forecast.missingPrice) warnings.push(t(forecast.onlyCurrentUnpriced ? 'currentApiUnknown' : 'apiUnknown'));
+  if (forecast.missingTokens) warnings.push(t('tokensMissing'));
+  return warnings.length > 0 ? <p className="tm-warn">{warnings.join(' · ')}</p> : null;
 }
 
 export function ProviderQuotaCard({ account, window, title, plan, now: reportedNow, quick = false, secondary, selected, onOpen }: {
@@ -215,7 +213,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now: reportedN
           </>}</span>
         <time dateTime={reading.at}>{quotaDate(reading.at, i18n.locale)}</time>
       </span>}
-      {!forecast.expired && window.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
+      {!forecast.expired && forecast.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
       {window.incomplete && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
       {!spending && !quick && pool && <PlanBreakdown forecast={forecast} view="pool" />}
       {!quick && !pool && <Button type="button" className="tm-card-hit" size="xs" variant="ghost" aria-label={i18n.t('windowDetail') + ' · ' + name}>

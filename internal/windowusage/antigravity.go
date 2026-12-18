@@ -12,6 +12,40 @@ import (
 // capacity change without independent corroboration.
 const antigravityReviewSpan = 2 * usageBucket
 
+const AntigravitySameSecondTolerance = 0.5
+
+func mergeAntigravitySecond(sorted []Reading) []Reading {
+	if len(sorted) < 2 || sorted[0].Provider != "antigravity" {
+		return sorted
+	}
+	merged := sorted[:0]
+	for i := 0; i < len(sorted); {
+		first := sorted[i]
+		j := i + 1
+		low, high := first.Used, first.Used
+		compatible := true
+		for j < len(sorted) && sorted[j].At.Unix() == first.At.Unix() {
+			r := sorted[j]
+			low, high = min(low, r.Used), max(high, r.Used)
+			compatible = compatible && sameAntigravityWindow(first, r) && first.ResetAt.Equal(r.ResetAt) && r.Device != sorted[j-1].Device
+			first.LimitUsageToReading = first.LimitUsageToReading || r.LimitUsageToReading
+			first.agyRebase = first.agyRebase || r.agyRebase
+			if r.agyReviewedThrough.After(first.agyReviewedThrough) {
+				first.agyReviewedThrough = r.agyReviewedThrough
+			}
+			j++
+		}
+		if j-i > 1 && compatible && high-low <= AntigravitySameSecondTolerance+1e-6 {
+			first.agyCoalesced = true
+			merged = append(merged, first)
+		} else {
+			merged = append(merged, sorted[i:j]...)
+		}
+		i = j
+	}
+	return merged
+}
+
 func sameAntigravityMeter(a, b Reading) bool {
 	return a.Provider == "antigravity" && b.Provider == a.Provider &&
 		a.AccountHash != "" && b.AccountHash == a.AccountHash &&

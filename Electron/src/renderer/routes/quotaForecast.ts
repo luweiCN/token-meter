@@ -1,8 +1,44 @@
 import { parseUtcTimestamp } from '../format.js';
-import type { EstimateContext, MeterSample, TokenPlanEstimate, WindowView } from '../api.js';
+import type { EstimateContext, MeterSample, QuotaValuation, TokenPlanEstimate, WindowView } from '../api.js';
+import type { MessageKey } from '../i18n/messages.js';
 import { planInput, planPoolEntries, quotaPoolId, usesFullBudget, type TokenPlan } from './tokenEstimate.js';
 
 const hasUnpricedModel = (sample: MeterSample) => sample.models?.some(model => model.unknownCost);
+
+const issueMessages = new Map<string, MessageKey>([
+  ['syncGap', 'quotaSyncGap'],
+  ['scanFailed', 'quotaScanFailed'],
+  ['dayBoundary', 'quotaDayBoundary'],
+  ['bucketBoundary', 'quotaBucketBoundary'],
+  ['unassigned', 'quotaUnassigned'],
+  ['missingPrice', 'apiUnknown'],
+  ['missingUsage', 'quotaMissingUsage'],
+  ['multiStep', 'quotaMultiStep'],
+  ['readingConflict', 'conflict'],
+]);
+
+export function quotaIssueMessages(issues: Iterable<string>): MessageKey[] {
+  return [...new Set(Array.from(issues, issue => issueMessages.get(issue) ?? 'quotaNeedsReview'))];
+}
+
+export function quotaSampleBasis(valuation: QuotaValuation | undefined) {
+  if (!valuation?.samples?.length) return { cost: undefined, tokens: undefined };
+  let costSample: MeterSample | undefined;
+  let tokenSample: MeterSample | undefined;
+  for (let index = valuation.samples.length - 1; index >= 0; index--) {
+    const sample = valuation.samples[index];
+    if (sample.historical || Math.abs(sample.to - sample.from - valuation.step) >= 0.000001) continue;
+    if (!costSample && sample.costMicros !== undefined && !sample.costExcluded &&
+      !sample.issues?.includes('missingPrice') && !hasUnpricedModel(sample)) costSample = sample;
+    if (!tokenSample && sample.tokens !== undefined && !sample.tokenExcluded) tokenSample = sample;
+    if (costSample && tokenSample) break;
+  }
+  // Older reports can use an aggregate step value, which may have no single matching sample.
+  return {
+    cost: costSample?.costMicros === valuation.stepCostMicros ? costSample : undefined,
+    tokens: tokenSample?.tokens === valuation.stepTokens ? tokenSample : undefined,
+  };
+}
 
 function validPastTimestamp(at: string | undefined, now: number): string | undefined {
   if (!at) return undefined;
@@ -17,18 +53,16 @@ function validPercent(value: number | undefined): number | undefined {
 export function quotaEvidence(window: WindowView, now = Date.now()) {
   const context = window.estimateContext;
   const expired = !!window.resetAt && parseUtcTimestamp(window.resetAt) <= now;
-  const usable = !expired && !window.conflict;
+  const conflict = Boolean(window.conflict) || (context?.issues?.includes('readingConflict') ?? false);
+  const usable = !expired && !conflict;
   const valuation = usable && (!context || context.kind === 'historical' || context.kind === 'current')
     ? window.valuation : undefined;
   const estimated = !!valuation && [valuation.tokens, valuation.fullTokens, valuation.costMicros, valuation.fullCostMicros]
     .some(value => value !== undefined);
   const inputs = valuation?.samples ?? [];
-  const historical = estimated && (context?.kind === 'historical' || (!context && inputs.some(sample => sample.historical)));
-  const hideExpiredEvidence = expired && Boolean(window.conflict);
-  const recordedUsage = hideExpiredEvidence ? undefined : window.recordedUsage;
-  const rawSamples = hideExpiredEvidence
-    ? []
-    : (window.basis?.current.samples ?? (historical ? [] : (expired ? (window.valuation?.samples ?? []) : inputs)));
+  const historical = estimated && (context?.kind === 'historical' || inputs.some(sample => sample.historical));
+  const recordedUsage = window.recordedUsage;
+  const rawSamples = window.basis?.current.samples ?? (context?.kind === 'historical' ? [] : window.valuation?.samples ?? []);
   const samples = rawSamples.filter(sample => !sample.historical);
   const previous: EstimateContext['previous'] = context ? context.previous : window.basis?.previous?.readings?.at(-1);
   const lastCurrent = window.basis?.current.readings?.at(-1);
@@ -46,17 +80,29 @@ export function quotaEvidence(window: WindowView, now = Date.now()) {
       ? { at: basisAt, remainingPercent: basisRemaining ?? ownRemaining }
       : fallbackPrevious;
   const reading = expired
-    ? (window.conflict ? undefined : expiredReading)
+    ? (conflict ? undefined : expiredReading)
     : (usable && !estimated && previous && validPastTimestamp(previous.at, now) ? previous : undefined);
-  const unpricedEstimate = inputs.some(hasUnpricedModel);
-  const missingPrice = !expired && (unpricedEstimate || samples.some(hasUnpricedModel) || !!recordedUsage?.models?.some(model => model.unknownCost));
-  const missingTokens = !expired && ([...inputs, ...samples].some(sample => !sample.tokenExcluded && sample.tokens === undefined && (sample.costMicros ?? 0) > 0) ||
+  const issues = new Set(context?.issues);
+  const evidenceSamples = [...samples, ...inputs];
+  for (const sample of evidenceSamples) {
+    for (const issue of sample.issues ?? []) issues.add(issue);
+  }
+  const unpricedEstimate = inputs.some(sample => hasUnpricedModel(sample) || sample.issues?.includes('missingPrice'));
+  const missingPrice = issues.delete('missingPrice') || unpricedEstimate || samples.some(hasUnpricedModel) ||
+    !!recordedUsage?.models?.some(model => model.unknownCost);
+  if (conflict) issues.delete('readingConflict');
+  const missingTokens = !expired && (evidenceSamples.some(sample => !sample.tokenExcluded && sample.tokens === undefined && (sample.costMicros ?? 0) > 0) ||
     !!recordedUsage?.models?.some(model => !model.tokens && model.costMicros > 0));
-  const comparisonBasis = usable && !historical && (!context || context.kind === 'current') ? window.basis : undefined;
+  const comparison = valuation?.segmentComparison;
+  const fullCost = valuation?.fullCostMicros;
+  const segmentComparison = !historical && comparison && fullCost !== undefined && fullCost >= 0 && Number.isFinite(fullCost) &&
+    comparison.previousFullCostMicros > 0 && Number.isFinite(comparison.previousFullCostMicros) && Number.isFinite(comparison.deltaPercent)
+    ? { ...comparison, currentFullCostMicros: fullCost } : undefined;
   const first = usable && !missingPrice && !missingTokens && !estimated && !previous && !window.basis?.previous &&
-    !window.basis?.earlier?.length && context?.kind === 'first';
+    !window.basis?.earlier?.length && !issues.size && context?.kind === 'first';
   return {
-    expired, estimated, historical, valuation, first, reading, recordedUsage, samples, missingPrice, missingTokens, comparisonBasis,
+    expired, conflict, estimated, historical, valuation, first, reading, recordedUsage, samples, missingPrice, missingTokens,
+    issueMessages: quotaIssueMessages(issues), segmentComparison,
     onlyCurrentUnpriced: historical && missingPrice && !unpricedEstimate,
     from: historical ? context?.from ?? inputs[0]?.fromAt : undefined,
     through: historical ? context?.through ?? inputs.at(-1)?.toAt : undefined,

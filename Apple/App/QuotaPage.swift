@@ -28,7 +28,6 @@ struct QuotaSummary: View {
         let quota: UsageReport.Quota
         let window: UsageReport.Quota.Window?
         let label: String?
-        let comparison: QuotaComparison?
         var id: String { quota.id }
     }
 
@@ -59,10 +58,7 @@ struct QuotaSummary: View {
         let accounts = report.quotaAccounts
         let entries = QuotaDisplayOrder(preferences).accounts(in: report, at: date).prefix(4).map { quota in
             let window = quota.summaryWindow(at: date)
-            let comparison = window.flatMap { !$0.hasReset(at: date) && !$0.usesHistory ? QuotaComparison($0.basis) : nil }
-            return CardEntry(quota: quota, window: window,
-                             label: report.quotaLabel(quota, among: accounts),
-                             comparison: comparison)
+            return CardEntry(quota: quota, window: window, label: report.quotaLabel(quota, among: accounts))
         }
         Group {
             if entries.isEmpty {
@@ -221,8 +217,7 @@ struct QuotaSummary: View {
     @ViewBuilder private func estimateSlot(_ entry: CardEntry) -> some View {
         if let window = entry.window {
             QuotaEstimateSummary(window: window, date: date, overview: true,
-                                 wide: layout.columns, narrow: narrow,
-                                 comparison: .precomputed(entry.comparison))
+                                 wide: layout.columns, narrow: narrow)
         }
     }
 }
@@ -708,7 +703,7 @@ private struct QuotaWindowDetails: View {
     private var expired: Bool { window.hasReset(at: date) }
 
     var body: some View {
-        let comparison = expired || window.usesHistory ? nil : QuotaComparison(window.basis, progress: window.usedPercent)
+        let comparison = window.segmentComparison(at: date)
         let compact = comparison != nil && !type.isAccessibilitySize
         VStack(alignment: .leading, spacing: compact ? 5 : type.isAccessibilitySize ? 9 : 7) {
             header(compact: compact)
@@ -741,6 +736,13 @@ private struct QuotaWindowDetails: View {
             .font(.system(size: note * (compact ? 9 : 10) / 11, weight: .medium)).foregroundStyle(MeterColors.muted)
             if expired { MeterMeta(tr("重置后尚未收到新读数")) }
             else if window.resetDate == nil { MeterMeta(tr("重置时间未知")) }
+            if !expired {
+                let warnings = quotaIssueLabels(window.issueCodes)
+                if !warnings.isEmpty {
+                    Label(warnings.joined(separator: " · "), systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(MeterColors.warning)
+                }
+            }
         }
         .monospacedDigit()
         .padding(.horizontal, compact ? 12 : 14).padding(.vertical, compact ? 9 : 13)
@@ -750,10 +752,10 @@ private struct QuotaWindowDetails: View {
                 (comparison == nil && (value.fullTokens != nil || value.fullCostMicros != nil)) {
                 QuotaFullWindow(window: window, value: value)
             }
-            QuotaWindowActivity(window: window, comparison: comparison).id(window.id)
-            if let usage = window.recordedUsage {
-                QuotaWindowModels(usage: usage, historicalEstimate: window.usesHistory)
-            }
+        }
+        QuotaWindowActivity(window: window, comparison: comparison, expired: expired).id(window.id)
+        if let usage = window.recordedUsage {
+            QuotaWindowModels(usage: usage, historicalEstimate: window.usesHistory)
         }
         if let previous = window.previousReading {
             VStack(alignment: .leading, spacing: 7) {
@@ -769,6 +771,22 @@ private struct QuotaWindowDetails: View {
                             empty: tr("暂无额度消耗分段"), recent: false)
                 .padding(.horizontal, 14).padding(.vertical, 13)
                 .modifier(MeterCard(padding: 0))
+        }
+        if let earlier = window.basis?.earlier {
+            ForEach(earlier.indices, id: \.self) { index in
+                let period = earlier[index]
+                if let samples = period.samples, !samples.isEmpty {
+                    DisclosureGroup {
+                        QuotaSampleList(title: nil, samples: samples, empty: tr("暂无额度消耗分段"), recent: false)
+                            .padding(.top, 7)
+                    } label: {
+                        MeterMeta(UsageDay.timestamp(period.through).map { MeterDate.cardStamp($0, now: date) }
+                                  ?? mobileText("历史分段", "Historical segments"))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 13)
+                    .modifier(MeterCard(padding: 0))
+                }
+            }
         }
         if !expired, let plan, let config = plan.configuration(for: item.quota, window: window, among: accounts) {
             DefaultQuotaWindowEstimate(model: model, plan: plan, config: config,
@@ -1052,25 +1070,29 @@ private struct QuotaWindowModels: View {
 
 private struct QuotaWindowActivity: View {
     let window: UsageReport.Quota.Window
-    let comparison: QuotaComparison?
+    let comparison: QuotaSegmentComparison?
+    let expired: Bool
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let legacy = window.usesHistory ? [] : window.estimate?.samples ?? []
-        let current = (window.basis.map { $0.current.samples ?? [] } ?? legacy).filter { $0.historical != true }
+        let current = (window.basis?.current.samples ?? legacy).filter { $0.historical != true }
         let trend = window.basis.map {
-            QuotaBasisTrend(basis: $0, progress: window.usedPercent,
+            QuotaBasisTrend(basis: $0, progress: expired ? nil : window.usedPercent,
                             previousIsAdjacent: window.previousMatchesBasis && window.previousReading?.adjacent == true)
         }
         let rounds = trend?.roundCount ?? 0
-        if let comparison { comparisonSummary(comparison) }
+        if let comparison, let current = window.projection?.fullCostMicros {
+            comparisonSummary(comparison, current: current)
+        }
         if !current.isEmpty || rounds > 0 {
             VStack(alignment: .leading, spacing: 7) {
                 activityHeading(rounds: rounds)
                 if rounds > 0 { trend }
                 if !current.isEmpty {
                     QuotaSampleList(title: tr("近期样本 · 5% 分段"), samples: current,
-                                    empty: tr("暂无额度消耗分段"), recent: true)
+                                    empty: tr("暂无额度消耗分段"), recent: true,
+                                    active: !expired && (window.remainingPercent ?? 0) > QuotaValuation.Sample.tolerance)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
@@ -1084,37 +1106,50 @@ private struct QuotaWindowActivity: View {
         let title = Text(rounds > 1 ? mobileText("估算依据 · 近 \(rounds) 轮走势", "Valuation basis · \(rounds)-window trend") : tr("估算依据"))
             .font(type.isAccessibilitySize ? .headline : .system(size: 12, weight: .semibold)).foregroundStyle(MeterColors.title)
             .accessibilityAddTraits(.isHeader)
-        if let progress = window.usedPercent, let comparison, let delta = comparison.progressDifferenceMicros,
-           let magnitude = Int64(exactly: delta.magnitude) {
-            let percent = (progress / 100).formatted(.percent.precision(.fractionLength(0...2)).locale(MobileStrings.locale))
-            let amount = (delta < 0 ? "-" : delta > 0 ? "+" : "") + UsageText.dollars(magnitude, unknown: 0, fractionDigits: 0...2)
-            let change = MeterBadge(title: mobileText("\(percent) 进度 \(amount)", "\(amount) at \(percent)"),
-                                    tone: comparison.isShrink ? .warning : .success, size: 9, radius: 5)
+        let labels = basisLabels
+        if labels.count == 1, let basis = labels.first, !type.isAccessibilitySize {
+            let badge = MeterBadge(title: basis, tone: .warning, size: 9, radius: 5)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) { title.fixedSize(); Spacer(minLength: 6); change.fixedSize() }
-                VStack(alignment: .leading, spacing: 4) { title; change }
+                HStack(spacing: 0) { title.fixedSize(); Spacer(minLength: 6); badge.fixedSize() }
+                VStack(alignment: .leading, spacing: 4) { title; MeterMeta(basis) }
+            }
+        } else if !labels.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                ForEach(labels, id: \.self) { MeterMeta($0) }
             }
         } else {
             title
         }
     }
 
-    private func comparisonSummary(_ comparison: QuotaComparison) -> some View {
-        let delta = (comparison.deltaPercent / 100).formatted(
-            .percent.precision(.fractionLength(1)).sign(strategy: .always(includingZero: false)).locale(MobileStrings.locale)
-        )
-        let arrangement = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 7))
-        return arrangement {
-            comparisonCell(tr("本轮整窗"), projectedCost(comparison.currentMicros), ink: MeterColors.cost)
-            comparisonCell(mobileText("近 \(comparison.referenceRounds) 轮均值", "\(comparison.referenceRounds)-window average"),
-                           projectedCost(comparison.referenceMicros), ink: MeterColors.title)
-            comparisonCell(tr("较均值"), delta, ink: comparison.isShrink ? MeterColors.warning : MeterColors.success,
-                           border: comparison.isShrink ? MeterColors.warning.opacity(0.4) : nil)
+    private var basisLabels: [String] {
+        guard !expired, let context = window.estimateContext, context.kind == "current",
+              let projection = window.projection else { return [] }
+        let samples = projection.samples.filter { $0.historical != true }.map {
+            QuotaEstimateBasis.Sample(from: $0.from, to: $0.to, fromAt: $0.fromAt, toAt: $0.toAt,
+                                      costMicros: $0.costExcluded == true ? nil : $0.costMicros,
+                                      tokens: $0.tokenExcluded == true ? nil : $0.tokens)
         }
+        let basis = QuotaEstimateBasis(step: projection.step, from: context.from, through: context.through,
+                                       costMicros: projection.stepCostMicros, tokens: projection.stepTokens,
+                                       samples: samples)
+        return basis?.labels(chinese: MobileLanguage.current.isChinese, locale: MobileStrings.locale,
+                             money: { UsageText.dollars($0, unknown: 0) },
+                             tokens: { UsageText.tokens($0, singleDay: true) + mobileText(" Token", " tokens") }) ?? []
     }
 
-    private func projectedCost(_ value: Double) -> String {
-        Int64(exactly: value.rounded()).map { UsageText.estimate($0, fractionDigits: 0...2) } ?? "—"
+    private func comparisonSummary(_ comparison: QuotaSegmentComparison, current: Int64) -> some View {
+        let delta = comparison.formattedDelta(locale: MobileStrings.locale)
+        let arrangement = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 7))
+        return arrangement {
+            comparisonCell(mobileText("本段推算整窗", "Latest segment · full window"), UsageText.estimate(current), ink: MeterColors.cost)
+            comparisonCell(mobileText("上段推算整窗", "Prior segment · full window"),
+                           UsageText.estimate(comparison.previousFullCostMicros), ink: MeterColors.title)
+            comparisonCell(mobileText("较上段", "vs. prior segment"), delta,
+                           ink: comparison.isDecrease ? MeterColors.warning : MeterColors.success,
+                           border: comparison.isDecrease ? MeterColors.warning.opacity(0.4) : nil)
+        }
     }
 
     private func comparisonCell(_ label: String, _ amount: String, ink: Color, border: Color? = nil) -> some View {
@@ -1125,6 +1160,7 @@ private struct QuotaWindowActivity: View {
                 .foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.7)
         }
         .padding(.horizontal, 9).padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(MeterCard(padding: 0, radius: 11, border: border))
         .accessibilityElement(children: .combine)
     }
@@ -1135,6 +1171,7 @@ private struct QuotaSampleList: View {
     let samples: [QuotaValuation.Sample]
     let empty: String
     let recent: Bool
+    var active = false
 
     var body: some View {
         let rows = QuotaSampleInterval.intervals(samples)
@@ -1154,7 +1191,10 @@ private struct QuotaSampleList: View {
                 Text(empty).font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.muted)
             }
             ForEach(rows) { row in
-                SampleActivityRow(row: row, initiallyExpanded: row.id == rows.first?.id)
+                let latest = row.id == rows.first?.id
+                SampleActivityRow(row: row, initiallyExpanded: latest,
+                                  inProgress: active && latest && row.isPartialStep &&
+                                    row.to < 100 - QuotaValuation.Sample.tolerance)
             }
         }
     }
@@ -1163,6 +1203,7 @@ private struct QuotaSampleList: View {
 private struct SampleActivityRow: View {
     let row: QuotaSampleInterval
     let initiallyExpanded: Bool
+    let inProgress: Bool
     @State private var expansion: Bool?
     @Environment(\.dynamicTypeSize) private var type
 
@@ -1196,9 +1237,15 @@ private struct SampleActivityRow: View {
     }
 
     private func sampleHeader(expanded: Bool?) -> some View {
-        let time = Calendar.current.isDateInToday(row.end) ? MeterDate.clock(row.end) : MeterDate.cardStamp(row.end, now: .now)
-        let start = MeterDate.absolute(row.start)
-        let end = MeterDate.absolute(row.end)
+        let time = row.end.map { Calendar.current.isDateInToday($0) ? MeterDate.clock($0) : MeterDate.cardStamp($0, now: .now) }
+        let span = [row.start, row.end].compactMap { $0.map(MeterDate.absolute) }
+        let spokenTime = span.first == span.last ? span.first : span.joined(separator: " – ")
+        let issues = quotaIssueLabels(row.issues)
+        let partial = mobileText("已知费用", "Known cost")
+        let cost = row.costMicros.map {
+            let amount = UsageText.dollars($0, unknown: 0)
+            return row.hasPartialCost ? partial + " " + amount : amount
+        }
         let percent = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0...1)).locale(MobileStrings.locale)
         let range = "\((row.from / 100).formatted(percent))–\((row.to / 100).formatted(percent))"
         let cache = row.cacheHitRate.map { $0.formatted(percent) } ?? "—"
@@ -1212,11 +1259,13 @@ private struct SampleActivityRow: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Text(range).font(.system(size: expanded == true ? 11 : 10, weight: .semibold)).foregroundStyle(MeterColors.title)
-                Text(time)
-                    .font(.system(size: 9)).foregroundStyle(MeterColors.muted).lineLimit(2).minimumScaleFactor(0.75)
-                    .accessibilityLabel(start == end ? start : start + " – " + end)
+                if let time {
+                    Text(time)
+                        .font(.system(size: 9)).foregroundStyle(MeterColors.muted).lineLimit(2).minimumScaleFactor(0.75)
+                        .accessibilityLabel(spokenTime ?? time)
+                }
                 Spacer(minLength: 0)
-                Text(row.costMicros.map { UsageText.dollars($0, unknown: 0) } ?? "—")
+                Text(cost ?? "—")
                     .font(.system(size: expanded == true ? 11 : 10, weight: expanded == true ? .bold : .semibold, design: .monospaced))
                     .foregroundStyle(row.costMicros == nil ? MeterColors.muted : MeterColors.cost)
                     .lineLimit(1)
@@ -1239,6 +1288,12 @@ private struct SampleActivityRow: View {
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(MeterColors.token).lineLimit(1).minimumScaleFactor(0.7)
                 }
+            }
+            if inProgress || !issues.isEmpty {
+                let progress = inProgress ? [mobileText("进行中", "In progress")] : []
+                Text((progress + issues).joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(issues.isEmpty ? MeterColors.muted : MeterColors.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let summary, type.isAccessibilitySize {
                 Text(tr("模型用量") + ": " + summary).font(.caption2).foregroundStyle(MeterColors.muted)

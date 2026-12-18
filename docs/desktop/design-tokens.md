@@ -352,13 +352,13 @@
 
 ## 8. 设计稿画板总览与高清预览
 
-[桌面端完整设计](https://pendeck.luwei.host/d/token-meter/desktop) 使用 PenDeck `token-meter/desktop` 第 27 版，共 2 页、34 张画板。主窗口、供应商卡和菜单栏共用同一份设计稿。先在 `page` 页定位实际界面，再查看对应的操作状态。
+[桌面端完整设计](https://pendeck.luwei.host/d/token-meter/desktop) 使用 PenDeck `token-meter/desktop` 第 29 版，共 2 页、35 张画板。主窗口、供应商卡和菜单栏共用同一份设计稿。先在 `page` 页定位实际界面，再查看对应的操作状态。
 
 | 整页画板 | 尺寸 | 场景 |
 | --- | --- | --- |
 | `z0z8b` | 1440×900 | 深色总览、多设备合计、额度、活跃会话和近七天走势 |
 | `y27fR` | 1440×900 | 浅色总览、单设备、无活跃会话与未知价格 |
-| `O3gbS3` | 1440×900 | 额度监控、管理供应商入口、估值和历史轮次对比 |
+| `O3gbS3` | 1440×900 | [额度监控与最近两段估值](https://pendeck.luwei.host/d/token-meter/desktop/view?revision=29&frame=O3gbS3)、管理供应商入口和历史趋势 |
 | `c9Z4y` | 1440×900 | Token 方案、Antigravity 双池配比和缓存折算 |
 | `r2HgGE` | 1440×900 | 用量分析、筛选、趋势、热力图和悬浮窗 |
 | `w5300I` | 1440×952 | 项目、会话列表和子代理详情 |

@@ -2005,6 +2005,12 @@ private struct QuotaEstimateStrip: View {
                     VStack(alignment: .leading, spacing: 4) { fullWindow; basis }
                 }
             }
+            let warnings = QuotaEstimateIssue.labels(for: estimate.issueCodes, chinese: strings.isChinese)
+            if !warnings.isEmpty {
+                Text(verbatim: warnings.joined(separator: " · "))
+                    .foregroundStyle(theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if estimate.source == .credits {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) { creditAmounts }.fixedSize()
@@ -2073,6 +2079,8 @@ private struct QuotaEstimateStrip: View {
     @ViewBuilder private var fullWindow: some View {
         let tokens = estimate.fullTokens.map { MenuBarNumberFormat.tokens($0) + strings(" Token", " tokens") }
         let amount = estimate.fullCostMicros.map(money)
+        let steps = estimate.stepBasis?.labels(chinese: strings.isChinese, locale: strings.locale, money: money,
+                                               tokens: { MenuBarNumberFormat.tokens($0) + strings(" Token", " tokens") }) ?? []
         let figures = [tokens, amount].compactMap { $0 }.joined(separator: " · ")
         if !figures.isEmpty {
             let prefix = strings(.fullWindow) + " ≈ "
@@ -2084,6 +2092,7 @@ private struct QuotaEstimateStrip: View {
                 }
             }
             .foregroundStyle(amount == nil ? theme.accentText : theme.cost)
+            .help(steps.isEmpty ? prefix + figures : steps.joined(separator: "\n"))
         }
     }
 
@@ -2117,14 +2126,19 @@ private struct QuotaEstimateStrip: View {
         MenuBarNumberFormat.money(value, currency: displayCurrency, usdToCny: usdToCny, compact: true)
     }
 
-    private func comparisonBadge(_ comparison: PopoverQuotaComparison) -> some View {
-        let colors = theme.quotaColors(comparison.isShrink ? .warning : .ok)
+    private func comparisonBadge(_ comparison: QuotaSegmentComparison) -> some View {
+        let colors = theme.quotaColors(comparison.isDecrease ? .warning : .ok)
+        let prior = strings("上段推算整窗", "Full window from prior segment") + " " + money(comparison.previousFullCostMicros)
+        let current = estimate.fullCostMicros.map {
+            strings("本段推算整窗", "Full window from latest segment") + " " + money($0)
+        }
         return Text(verbatim: strings.quotaComparison(comparison))
             .foregroundStyle(colors.text)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(colors.tint, in: Capsule())
             .fixedSize()
+            .help([current, prior].compactMap { $0 }.joined(separator: " · "))
     }
 }
 

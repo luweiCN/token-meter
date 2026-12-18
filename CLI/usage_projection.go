@@ -80,8 +80,8 @@ func (snap *Snapshot) recordProjection(tx *sql.Tx, buckets []Bucket, desired map
 }
 
 // A saved date can outlive the time zone in which it was indexed. Retain
-// its original bounds, including a legacy absence. For previously unseen
-// dates require agreement with timed observations before signing new bounds.
+// its original bounds. A legacy date can regain bounds if signed adjacent
+// dates pin both ends and the timed rows reconcile with the daily totals.
 func (snap Snapshot) projectedDays(buckets []Bucket, desired map[fineKey]historyFine, recorded map[usageDayKey]Counts) []accountingDay {
 	old := make(map[string]accountingDay)
 	previous := make(map[usageDayKey]Counts, len(snap.Buckets))
@@ -112,7 +112,19 @@ func (snap Snapshot) projectedDays(buckets []Bucket, desired map[fineKey]history
 		}
 		previous, exists := old[b.Day]
 		dates[b.Day] = previous
-		if exists && (previous.Day == "" || !changed[b.Day]) {
+		if exists && previous.Day == "" {
+			date, err := time.Parse(time.DateOnly, b.Day)
+			if err != nil {
+				continue
+			}
+			left, right := old[date.AddDate(0, 0, -1).Format(time.DateOnly)], old[date.AddDate(0, 0, 1).Format(time.DateOnly)]
+			candidate := accountingDay{Day: b.Day, Start: left.End, End: right.Start}
+			if left.Day != "" && right.Day != "" && candidate.validFor(date) {
+				dates[b.Day], check[b.Day] = candidate, true
+			}
+			continue
+		}
+		if exists && !changed[b.Day] {
 			continue
 		}
 		start, err := time.ParseInLocation(time.DateOnly, b.Day, time.Local)

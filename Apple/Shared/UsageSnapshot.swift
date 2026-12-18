@@ -50,7 +50,7 @@ struct UsageReport: Codable, Sendable {
     }
 
     struct Quota: Codable, Identifiable, Sendable {
-        struct Window: Codable, Identifiable, Sendable {
+        struct Window: Codable, Equatable, Identifiable, Sendable {
             let id: String
             let label: String
             let remainingPercent: Double?
@@ -170,8 +170,8 @@ struct UsageReport: Codable, Sendable {
     }
 }
 
-struct QuotaEstimateContext: Codable, Sendable {
-    struct Previous: Codable, Sendable {
+struct QuotaEstimateContext: Codable, Equatable, Sendable {
+    struct Previous: Codable, Equatable, Sendable {
         let at: String
         let remainingPercent: Double?
         let adjacent: Bool?
@@ -181,20 +181,21 @@ struct QuotaEstimateContext: Codable, Sendable {
     let from: String?
     let through: String?
     let previous: Previous?
+    var issues: [String]? = nil
 }
 
-struct QuotaWindowBasis: Codable, Sendable {
-    struct Cycle: Codable, Sendable {
+struct QuotaWindowBasis: Codable, Equatable, Sendable {
+    struct Cycle: Codable, Equatable, Sendable {
         let readings: [Observation]
         let samples: [QuotaValuation.Sample]?
     }
 
-    struct Observation: Codable, Sendable {
+    struct Observation: Codable, Equatable, Sendable {
         let at: String
         let remainingPercent: Double
     }
 
-    struct CycleSummary: Codable, Sendable {
+    struct CycleSummary: Codable, Equatable, Sendable {
         let from: String
         let through: String
         let samples: [QuotaValuation.Sample]?
@@ -205,8 +206,8 @@ struct QuotaWindowBasis: Codable, Sendable {
     let earlier: [CycleSummary]?
 }
 
-struct QuotaValuation: Codable, Sendable {
-    struct Sample: Codable, Identifiable, Sendable {
+struct QuotaValuation: Codable, Equatable, Sendable {
+    struct Sample: Codable, Equatable, Identifiable, Sendable {
         let from: Double
         let to: Double
         let fromAt: String?
@@ -218,6 +219,7 @@ struct QuotaValuation: Codable, Sendable {
         let historical: Bool?
         let cacheHitRate: Double?
         let models: [QuotaWindowUsage.Model]?
+        var issues: [String]? = nil
 
         var id: String { "\(fromAt ?? "")/\(toAt ?? "")/\(from)/\(to)" }
     }
@@ -230,10 +232,11 @@ struct QuotaValuation: Codable, Sendable {
     let fullCostMicros: Int64?
     let fullTokens: Int64?
     let samples: [Sample]
+    var segmentComparison: QuotaSegmentComparison? = nil
 }
 
-struct QuotaWindowUsage: Codable, Sendable {
-    struct Model: Codable, Identifiable, Sendable {
+struct QuotaWindowUsage: Codable, Equatable, Sendable {
+    struct Model: Codable, Equatable, Identifiable, Sendable {
         let model: String
         let tokens: Int64
         let costMicros: Int64
@@ -256,6 +259,7 @@ struct UsageSnapshot: Codable, Sendable {
     let receivedAt: Date
     var requestedAt: Date? = nil
     var isQuotaOverlay: Bool = false
+    var quotaDetailsRequestedAt: Date? = nil
     var report: UsageReport
     var offlineSince: Date? = nil
     var dailyReadings: [UsageDayReading]? = nil
@@ -263,7 +267,7 @@ struct UsageSnapshot: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case sourceID, sourceName, day, receivedAt, requestedAt, isQuotaOverlay, report, offlineSince, dailyReadings, historyReadAt
-        case codexReplicaState, quotaDetailsFromCache
+        case codexReplicaState, quotaDetailsFromCache, quotaDetailsRequestedAt
     }
 
     static let staleInterval: TimeInterval = 20 * 60
@@ -275,6 +279,15 @@ struct UsageSnapshot: Codable, Sendable {
     }
 
     var displayDay: String { UsageDay.display(day) }
+
+    var liveQuotaDetailsRequestedAt: Date? {
+        report.hasLiveQuotaDetails ? quotaDetailsRequestedAt : nil
+    }
+
+    func hasFresherQuotaDetails(than other: Self) -> Bool {
+        guard let requestedAt = liveQuotaDetailsRequestedAt else { return false }
+        return requestedAt > (other.liveQuotaDetailsRequestedAt ?? .distantPast)
+    }
 }
 
 extension UsageSnapshot {
@@ -286,6 +299,7 @@ extension UsageSnapshot {
         receivedAt = try container.decode(Date.self, forKey: .receivedAt)
         requestedAt = try container.decodeIfPresent(Date.self, forKey: .requestedAt)
         isQuotaOverlay = try container.decodeIfPresent(Bool.self, forKey: .isQuotaOverlay) ?? false
+        quotaDetailsRequestedAt = try container.decodeIfPresent(Date.self, forKey: .quotaDetailsRequestedAt)
         var decodedReport = try container.decode(UsageReport.self, forKey: .report)
         decodedReport.codexReplicaState = try container.decodeIfPresent(
             UsageReport.CodexReplicaState.self, forKey: .codexReplicaState
@@ -309,6 +323,7 @@ extension UsageSnapshot {
         if isQuotaOverlay {
             try container.encode(true, forKey: .isQuotaOverlay)
         }
+        try container.encodeIfPresent(quotaDetailsRequestedAt, forKey: .quotaDetailsRequestedAt)
         try container.encode(report, forKey: .report)
         try container.encodeIfPresent(offlineSince, forKey: .offlineSince)
         try container.encodeIfPresent(dailyReadings, forKey: .dailyReadings)

@@ -218,7 +218,13 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 		for i, window := range row.Windows {
 			for _, estimate := range account.Windows {
 				held := quota.Provider == "antigravity" && !estimate.reviewedThrough.IsZero()
-				if !sameWindowReading(estimate, window.Window, quota.Observed) {
+				if estimate.Coalesced && account.Hash != "" && estimate.ID == window.ID &&
+					estimate.RemainingPercent != nil && window.Remaining != nil &&
+					quotaTime(quota.Observed).Equal(quotaTime(estimate.ReadingAt)) &&
+					quotaTime(window.ResetAt).Equal(quotaTime(estimate.ResetAt)) &&
+					math.Abs(*estimate.RemainingPercent-*window.Remaining) <= windowusage.AntigravitySameSecondTolerance+1e-6 {
+					row.Windows[i].Remaining = estimate.RemainingPercent
+				} else if !sameWindowReading(estimate, window.Window, quota.Observed) {
 					observed := quotaTime(quota.Observed)
 					if !held || estimate.ID != window.ID ||
 						estimate.RemainingPercent == nil || window.Remaining == nil ||
@@ -246,6 +252,7 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 				}
 				row.Windows[i].Estimate = estimate.Valuation
 				row.Windows[i].EstimateContext = estimate.EstimateContext
+				row.Windows[i].conflict = row.Windows[i].conflict || estimate.Conflict
 				row.Windows[i].ModelPlan = estimate.ModelPlan
 				if quota.Provider != "codex" || codexQuotaMatchesWindow(quota, account, window.ID, identified, report.viewerReadings) {
 					row.Windows[i].plannerModels = estimate.PlannerModels
@@ -516,7 +523,7 @@ func (quota *viewerQuota) merge(newer viewerQuota) {
 				(old.Remaining != nil && math.Abs(*old.Remaining-*window.Remaining) >= 1e-6) {
 				quota.Windows[i] = viewerQuotaWindow{
 					Window: old.Window, ObservedAt: old.ObservedAt, conflict: true, Status: "insufficient",
-					EstimateContext: &windowusage.EstimateContext{Kind: windowusage.EstimateUnavailable},
+					EstimateContext: &windowusage.EstimateContext{Kind: windowusage.EstimateUnavailable, Issues: []windowusage.Issue{windowusage.IssueReadingConflict}},
 				}
 				continue
 			}

@@ -2,7 +2,6 @@ import type { MenubarWindowOrder, WindowAccount, WindowAmount, WindowProviderPla
 import { parseUtcTimestamp } from '../format.js';
 import { QUOTA_PROVIDERS, quotaProviderLabel, quotaWindowLabel } from '../providers.js';
 import { quotaPoolId, type TokenEstimatorScope, type TokenQuotaPool } from './tokenEstimate.js';
-import { compareQuotaRounds } from './quotaComparison.js';
 import { quotaEvidence } from './quotaForecast.js';
 
 interface QuotaPool {
@@ -473,7 +472,7 @@ export function quotaAlert(window: WindowView, now = Date.now()) {
   const remaining = remainingPercent(window);
   const evidence = quotaEvidence(window, now);
   return (!evidence.expired && remaining !== undefined && remaining <= 20) ||
-    compareQuotaRounds(evidence.comparisonBasis).status === 'shrink';
+    (evidence.segmentComparison?.deltaPercent ?? 0) < 0;
 }
 
 export function quotaTitle(quota: ProviderQuota, account: WindowAccount) {

@@ -130,34 +130,8 @@ type windowFilter struct {
 	viewerProviderModels bool
 	viewerWindow         string
 	viewerSavedPlans     bool
-	knownSources         map[string]bool
-	missingUsage         map[string][]usageGap
+	missingUsage         []windowusage.UsageIssue
 	verifiedHistory      map[string]bool
-}
-
-type usageGap struct {
-	provider, model string
-	start, end      time.Time
-}
-
-func (filter windowFilter) incompleteUsage(item windowusage.Account, window windowusage.Estimate) bool {
-	recorded := window.RecordedUsage
-	for _, link := range item.Links {
-		// Quota history can arrive before the first snapshot or usage bucket.
-		if link.ID != "" && !filter.knownSources[link.ID] {
-			return true
-		}
-		if recorded == nil {
-			continue
-		}
-		for _, gap := range filter.missingUsage[link.ID] {
-			if gap.provider == "" || gap.provider == item.Provider && gap.start.Before(recorded.Through) &&
-				gap.end.After(recorded.From) && windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.model) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // Missing history can hide a prior window even when the current interval
@@ -168,12 +142,11 @@ func (filter windowFilter) incompleteHistory(item windowusage.Account, window wi
 			return true
 		}
 	}
-	for _, gaps := range filter.missingUsage {
-		for _, gap := range gaps {
-			if gap.provider == "" || gap.provider == item.Provider && gap.start.Before(window.ReadingAt) &&
-				windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.model) {
-				return true
-			}
+	for _, gap := range filter.missingUsage {
+		if (gap.Provider == "" || gap.Provider == item.Provider) && (gap.From.IsZero() || gap.From.Before(window.ReadingAt)) &&
+			(gap.Model == "" || windowusage.ModelMatchesWindow(item.Provider, window.ID, gap.Model)) &&
+			slices.ContainsFunc(item.Links, func(link windowusage.DeviceLink) bool { return link.ID == gap.Device }) {
+			return true
 		}
 	}
 	return false
@@ -251,6 +224,7 @@ type windowView struct {
 	ModelPlan         *tokenPlanResult             `json:"modelPlan,omitempty"`
 	RecordedUsage     *windowusage.WindowUsage     `json:"recordedUsage,omitempty"`
 	reviewedThrough   time.Time
+	Coalesced         bool `json:"coalesced,omitempty"`
 }
 
 type windowPrice struct {
@@ -1172,6 +1146,10 @@ func (s *Store) windowsCommand(args []string, details bool) error {
 			}
 			if c := window.EstimateContext; c != nil {
 				switch c.Kind {
+				case windowusage.EstimateCurrent:
+					if len(c.Issues) != 0 && c.Through != "" {
+						fmt.Printf("  估值依据 %s – %s", c.From, c.Through)
+					}
 				case windowusage.EstimateHistorical:
 					fmt.Printf("  历史估算 %s – %s", c.From, c.Through)
 				case windowusage.EstimateReading:
@@ -1180,6 +1158,12 @@ func (s *Store) windowsCommand(args []string, details bool) error {
 						fmt.Printf("  剩余 %.0f%%", *c.Previous.RemainingPercent)
 					}
 				}
+				for _, issue := range c.Issues {
+					fmt.Printf("  %s", windowIssueLabel(issue))
+				}
+			}
+			if value := window.Valuation; value != nil && value.SegmentComparison != nil {
+				fmt.Printf("  较上个可信完整段 %+.1f%%", value.SegmentComparison.DeltaPercent)
 			}
 			fmt.Println()
 		}
@@ -1188,6 +1172,31 @@ func (s *Store) windowsCommand(args []string, details bool) error {
 		fmt.Println(report.Note)
 	}
 	return nil
+}
+
+func windowIssueLabel(issue windowusage.Issue) string {
+	switch issue {
+	case windowusage.IssueSyncGap:
+		return "同步不全"
+	case windowusage.IssueScanFailed:
+		return "来源扫描失败"
+	case windowusage.IssueDayBoundary:
+		return "记账日边界不明"
+	case windowusage.IssueBucketBoundary:
+		return "分段边缘有未能归属的五分钟用量"
+	case windowusage.IssueUnassigned:
+		return "账号归属不明"
+	case windowusage.IssueMissingPrice:
+		return "缺价"
+	case windowusage.IssueMissingUsage:
+		return "缺用量"
+	case windowusage.IssueMultiStep:
+		return "一次读数跨多段"
+	case windowusage.IssueReadingConflict:
+		return "额度待核对"
+	default:
+		return "用量待核对"
+	}
 }
 
 func parseWindowFilter(from, to, deviceID, model, provider string) (windowFilter, error) {
@@ -1399,8 +1408,7 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 	custom := customRates(s.home)
 	desktopCustom := desktopRates(custom)
 	partial := false
-	filter.knownSources = make(map[string]bool, len(sources))
-	filter.missingUsage = make(map[string][]usageGap)
+	knownSources := make(map[string]bool, len(sources))
 	filter.verifiedHistory = map[string]bool{s.id: true}
 	deviceID := filter.device
 	if deviceID == "local" {
@@ -1412,13 +1420,15 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 			return windowReport{}, err
 		}
 		device := source.Origin
-		filter.knownSources[device] = true
+		knownSources[device] = true
 		if source.UsageProjection != nil && !c.behind {
 			filter.verifiedHistory[device] = true
 		}
-		if c.behind || source.Revision == 0 || source.PartialSources > 0 {
-			filter.missingUsage[device] = []usageGap{{}}
+		issues, err := s.windowCoverageIssues(ctx, tx, c)
+		if err != nil {
+			return windowReport{}, err
 		}
+		filter.missingUsage = append(filter.missingUsage, issues...)
 		if deviceID == "" || deviceID == device {
 			partial = partial || c.partial
 		}
@@ -1480,9 +1490,6 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 			if provider == "" {
 				provider = bucket.Agent
 			}
-			if d.partial || bucket.Events != 0 {
-				filter.missingUsage[device] = append(filter.missingUsage[device], usageGap{provider, d.Model, d.start, d.end})
-			}
 			if filter.subDay {
 				if d.ambiguous {
 					partial = true
@@ -1532,6 +1539,12 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 			totals = append(totals, usage)
 		}
 	}
+	for _, reading := range readings {
+		if reading.Device != "" && !knownSources[reading.Device] {
+			filter.missingUsage = append(filter.missingUsage, windowusage.UsageIssue{Kind: windowusage.IssueSyncGap, Device: reading.Device})
+			knownSources[reading.Device] = true
+		}
+	}
 	note := ""
 	if partial {
 		note = "部分来源缺少记账日边界或分时数据与日汇总不一致，统计可能不完整。"
@@ -1577,7 +1590,7 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 			report.viewerModels = planner.viewerModels(now, filter.provider, filter.viewerWindow, plannerHistory)
 			planner = nil
 		}
-		for _, item := range windowusage.Assign(now, readings, segment, totals, labels) {
+		for _, item := range windowusage.Assign(now, readings, segment, totals, labels, filter.missingUsage...) {
 			if view, ok := windowAccountView(item, readings, names, labels, true, filter, planner); ok {
 				if filter.viewerPlanner && item.Provider == "codex" && planner != nil && filter.viewerWindow != "" &&
 					!slices.ContainsFunc(view.Windows, func(w windowView) bool { return w.ID == filter.viewerWindow }) {
@@ -1589,8 +1602,8 @@ func (s *Store) windowReportTx(ctx context.Context, tx *sql.Tx, filter windowFil
 		}
 		return report, nil
 	}
-	accounts := windowusage.Current(now, readings, segment, totals)
-	grouped := windowusage.Assign(now, readings, segment, totals, labels)
+	accounts := windowusage.Current(now, readings, segment, totals, filter.missingUsage...)
+	grouped := windowusage.Assign(now, readings, segment, totals, labels, filter.missingUsage...)
 	var planner *quotaPlannerCatalog
 	if filter.details {
 		planner = s.plannerCatalog(priceBook, custom, s.activeTokenPlans())
@@ -1710,10 +1723,8 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 			Incomplete: window.Incomplete, ReadingAt: window.ReadingAt.UTC().Format(time.RFC3339),
 			Valuation: window.Valuation, EstimateContext: window.EstimateContext,
 			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices, WorthSpent: window.WorthSpent,
-			reviewedThrough: window.ReviewedThrough,
+			reviewedThrough: window.ReviewedThrough, Coalesced: window.Coalesced,
 		}
-		missing := filter.incompleteUsage(item, window)
-		row.Incomplete = row.Incomplete || missing
 		if row.EstimateContext != nil && row.EstimateContext.Kind == windowusage.EstimateFirst && filter.incompleteHistory(item, window) {
 			row.EstimateContext = &windowusage.EstimateContext{Kind: windowusage.EstimateUnavailable}
 		}
@@ -1723,11 +1734,6 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 		if grouped && (filter.details || filter.viewerQuotas) {
 			row.Basis = window.Basis
 			row.RecordedUsage = window.RecordedUsage
-			if missing && window.RecordedUsage != nil {
-				usage := *window.RecordedUsage
-				usage.Partial = true
-				row.RecordedUsage = &usage
-			}
 			if planner != nil {
 				row.PlannerModels = planner.models(item, window)
 				pool := windowusage.AntigravityWindowPool(window.ID)

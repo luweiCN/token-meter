@@ -20,6 +20,8 @@ type source struct{ path, kind string }
 
 const retiredCheckpoint = "retired-checkpoint:"
 
+const quotaMinutesChecked = "quota-minutes-v1:"
+
 const samplePriority = "(file LIKE '%.sqlite') DESC, " +
 	"(file LIKE '%.checkpoint.________-____-____-____-____________.jsonl%'), " +
 	"(file GLOB '*.jsonl.imported-[0-9]*'), file"
@@ -144,7 +146,7 @@ func fingerprint(path, revision string) (string, error) {
 	}
 	return result, nil
 }
-func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, firstActivityDay string) error {
+func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, firstActivityDay string, repairQuotaMinutes ...bool) error {
 	compressed := src.kind == "claw" && filepath.Ext(src.path) == ".zst"
 	revision := "v1:" + cat.fingerprint
 	switch src.kind {
@@ -186,6 +188,9 @@ func (s *Store) index(src source, cat catalog, imports *clawImportOrigins, first
 	e = s.db.QueryRow("SELECT fingerprint FROM indexed_sources WHERE file=?", src.path).Scan(&old)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
 		return e
+	}
+	if strings.HasPrefix(old, quotaMinutesChecked) || len(repairQuotaMinutes) != 0 && repairQuotaMinutes[0] {
+		fp = quotaMinutesChecked + fp
 	}
 	var activityBackfill bool
 	if old != "" {
@@ -546,11 +551,17 @@ func (s *Store) scan() error {
 	}
 	present := map[string]bool{}
 	var failures []error
+	var failedKinds []string
+	repairFile, e := s.quotaMinuteRepair(day(first))
+	if e != nil {
+		return e
+	}
 	var imports clawImportOrigins
 	for _, src := range sources {
 		present[src.path] = true
-		if e = s.index(src, cat, &imports, day(first)); e != nil {
+		if e = s.index(src, cat, &imports, day(first), src.path == repairFile); e != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", filepath.Base(src.path), e))
+			failedKinds = append(failedKinds, src.kind)
 		}
 	}
 	rows, e := s.db.Query("SELECT file FROM indexed_sources WHERE fingerprint NOT LIKE ?", retiredCheckpoint+"%")
@@ -696,6 +707,9 @@ func (s *Store) scan() error {
 			return err
 		}
 		snap.Quotas, snap.PartialSources, snap.Activity = quotas, len(failures), activity
+		if err := recordQuotaScanFailures(tx, failedKinds); err != nil {
+			return err
+		}
 		return snap.recordProjection(tx, b, desired, recorded)
 	}); e != nil {
 		return e
@@ -707,6 +721,22 @@ func (s *Store) scan() error {
 		return fmt.Errorf("%d sources failed; first: %w", len(failures), failures[0])
 	}
 	return nil
+}
+
+// Revisit one recently used quota source per scan when its legacy sample
+// rows lack minute data. The fingerprint records a successful attempt even
+// if the source still has no timestamp to recover.
+func (s *Store) quotaMinuteRepair(from string) (string, error) {
+	var file string
+	err := s.db.QueryRow(`SELECT u.file FROM samples u JOIN indexed_sources i ON i.file=u.file
+		WHERE u.day>=? AND u.agent IN ('codex','grok','antigravity','antigravity-cli')
+		AND i.fingerprint NOT LIKE ? AND i.fingerprint NOT LIKE ?
+		AND NOT EXISTS(SELECT 1 FROM sample_minute m WHERE m.file=u.file AND m.id=u.id)
+		ORDER BY u.day DESC LIMIT 1`, from, quotaMinutesChecked+"%", retiredCheckpoint+"%").Scan(&file)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return file, err
 }
 func (s *Store) writeReport() error {
 	// Serialize publication across daemon and ad-hoc CLI scans so a slower
