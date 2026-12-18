@@ -171,17 +171,7 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 	for _, s := range previous {
 		byID[s.ProviderID] = s
 	}
-	// Record the stamp before fetching. If another terminal writes a status line
-	// while providers are in flight, the next tick will consume that newer input.
-	stamps := make(map[string]int64)
-	for _, p := range config.providers {
-		if p.Type == "antigravity" && p.Enabled {
-			if info, err := os.Stat(agyReadingPath(home)); err == nil {
-				stamps[p.ID] = info.ModTime().UnixNano()
-			}
-		}
-	}
-	pending, err := config.dueProviders(ctx, tx, home, only, byID, stamps, requested, force)
+	pending, err := config.dueProviders(ctx, tx, home, only, byID, requested, force)
 	if err != nil {
 		return err
 	}
@@ -211,9 +201,10 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 	}
 	current := make([]Snapshot, 0, len(config.providers))
 	var readings []codexReading
+	agyState := readAGYAccount(home)
 	for _, p := range config.providers {
 		s, ok := byID[p.ID]
-		if !ok || !p.Enabled {
+		if !ok || !p.Enabled || agyState.invalidatedSnapshot(s) {
 			continue
 		}
 		current = append(current, s)
@@ -237,7 +228,7 @@ func refresh(ctx context.Context, home, only string, force bool, plugins map[str
 	}
 	now := time.Now().UnixNano()
 	for _, s := range results {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO attempts(provider,finished,source_stamp) VALUES (?,?,?) ON CONFLICT(provider) DO UPDATE SET finished=excluded.finished,source_stamp=excluded.source_stamp", s.ProviderID, now, stamps[s.ProviderID]); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO attempts(provider,finished,source_stamp) VALUES (?,?,0) ON CONFLICT(provider) DO UPDATE SET finished=excluded.finished,source_stamp=0", s.ProviderID, now); err != nil {
 			return err
 		}
 	}
@@ -271,7 +262,7 @@ func reconcileAntigravity(home, only string, providers []Provider) error {
 		// Active queries also create caches on machines without a hook.
 		return agyWithLock(home, func() error {
 			var cleanupErr error
-			for _, path := range []string{agyReadingPath(home), agyAccountPath(home)} {
+			for _, path := range []string{agyReadingPath(home), agyOfficialReadingPath(home), agyAccountPath(home)} {
 				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 					cleanupErr = errors.Join(cleanupErr, err)
 				}
@@ -298,7 +289,7 @@ func reconcileAntigravity(home, only string, providers []Provider) error {
 	return AntigravityHook(home, executable, enabled)
 }
 
-func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, home, only string, byID map[string]Snapshot, stamps map[string]int64, requested time.Time, force bool) ([]Provider, error) {
+func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, home, only string, byID map[string]Snapshot, requested time.Time, force bool) ([]Provider, error) {
 	matched := only == ""
 	var pending []Provider
 	for _, p := range config.providers {
@@ -320,15 +311,19 @@ func (config preferences) dueProviders(ctx context.Context, tx *sql.Tx, home, on
 		previous, cached := byID[p.ID]
 		lastRefresh := time.Unix(0, finished)
 		age := time.Since(lastRefresh)
-		if cached && sourceStamp == stamps[p.ID] && age >= 0 {
+		agyDue := false
+		if p.Type == "antigravity" {
+			check := readAGYAccount(home)
+			agyDue = check.refreshRequested() || check.checkBecameDue(lastRefresh, requested)
+		}
+		if cached && sourceStamp == 0 && age >= 0 && !agyDue {
 			if !lastRefresh.Before(requested) {
 				// Processes sharing this lock can have different CODEX_HOME
 				// or Hermes logins. Re-read if the result cannot be matched.
 				if only == "" || p.Type != "codex" || previous.canReuseCodexReading(home) {
 					continue
 				}
-			} else if !force && age < config.interval &&
-				(p.Type != "antigravity" || !readAGYAccount(home).checkBecameDue(lastRefresh, requested)) {
+			} else if !force && age < config.interval {
 				continue
 			}
 		}
@@ -390,8 +385,8 @@ func collectAccount(ctx context.Context, env Environment, p Provider, previous S
 		return s.failedCodexReading()
 	}
 	if p.Type == "antigravity" {
-		// This provider receives independent live status-line observations and expires
-		// individual buckets itself, including when opening the upstream CLI fails.
+		// Antigravity preserves verified quota observations and expires individual
+		// buckets itself, including when opening the upstream CLI fails.
 		if s.agyQuota != nil {
 			s.agyQuota.SnapshotDigest = agyQuotaDigest(s)
 		}

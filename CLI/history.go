@@ -250,6 +250,7 @@ type windowView struct {
 	PlannerModels     []plannerModel               `json:"plannerModels,omitempty"`
 	ModelPlan         *tokenPlanResult             `json:"modelPlan,omitempty"`
 	RecordedUsage     *windowusage.WindowUsage     `json:"recordedUsage,omitempty"`
+	reviewedThrough   time.Time
 }
 
 type windowPrice struct {
@@ -1154,6 +1155,9 @@ func (s *Store) windowsCommand(args []string, details bool) error {
 			if window.OfficialUsed != nil {
 				fmt.Printf("  官方已用 %.0f%%", *window.OfficialUsed)
 			}
+			if !window.reviewedThrough.IsZero() {
+				fmt.Printf("  读数待复核（上次可信读数 %s）", window.ReadingAt)
+			}
 			if window.FullTokens != nil {
 				fmt.Printf("  整窗约 %d", *window.FullTokens)
 			}
@@ -1706,6 +1710,7 @@ func windowAccountView(item windowusage.Account, readings []windowusage.Reading,
 			Incomplete: window.Incomplete, ReadingAt: window.ReadingAt.UTC().Format(time.RFC3339),
 			Valuation: window.Valuation, EstimateContext: window.EstimateContext,
 			WorthMedianMicros: window.WorthMedianMicros, WorthMeanMicros: window.WorthMeanMicros, WorthSlices: window.WorthSlices, WorthSpent: window.WorthSpent,
+			reviewedThrough: window.ReviewedThrough,
 		}
 		missing := filter.incompleteUsage(item, window)
 		row.Incomplete = row.Incomplete || missing

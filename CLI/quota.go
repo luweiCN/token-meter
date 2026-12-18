@@ -164,13 +164,15 @@ func (s *Store) refreshAccounts(ctx context.Context, only string, force bool) er
 			accounts = account.RefreshDue(ctx, s.home)
 		}
 	}
-	if err := errors.Join(upstream, accounts); err != nil {
-		return err
+	refreshErr := errors.Join(upstream, accounts)
+	if refreshErr != nil && (!force || only != "antigravity") {
+		return refreshErr
 	}
 	if !force {
 		return s.observeQuotas()
 	} // the minute scan publishes automatic reads
-	return s.publishQuotas()
+	// A failed AGY refresh can still have invalidated the previous login.
+	return errors.Join(refreshErr, s.publishQuotas())
 }
 
 func (s *Store) publishQuotas() error {

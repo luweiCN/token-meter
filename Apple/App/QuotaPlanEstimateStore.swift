@@ -85,6 +85,7 @@ struct QuotaPlanRequestKey: Hashable, Sendable {
     let cacheKey: QuotaPlanEstimateKey
     let snapshotReceivedAt: Date
     let readingObservedAt: Date?
+    let reviewCutoff: Date?
     let budgetMicros: Int64?
 }
 
@@ -191,7 +192,7 @@ struct CachedQuotaPlanEstimate: Codable, Sendable {
                 }
             }
             if window.resetAt == nil, readingObservedAt != currentObs { return false }
-            if snapshot.report.hasLiveQuotaDetails,
+            if snapshot.report.hasLiveQuotaDetails || (key.provider == "antigravity" && window.reviewCutoff != nil),
                window.projection?.fullCostMicros == nil,
                needsBudget || estimate.budgetMicros != nil || budgetMicros != nil {
                 return false
@@ -217,14 +218,24 @@ struct CachedQuotaPlanEstimate: Codable, Sendable {
     }
 
     func isWithdrawn(in snapshot: UsageSnapshot) -> Bool {
-        guard snapshot.sourceID == key.sourceID, snapshot.report.hasLiveQuotaDetails else { return false }
+        guard snapshot.sourceID == key.sourceID,
+              snapshot.report.hasLiveQuotaDetails || (key.provider == "antigravity" && key.windowID != nil)
+        else { return false }
         let usesBudget = key.entries.contains { $0.mode == .share } || estimate.budgetMicros != nil || budgetMicros != nil
         if let windowID = key.windowID {
             guard let quota = snapshot.report.quotaAccounts.first(where: {
                 $0.provider == key.provider && $0.account == key.account
             }), snapshot.report.isConfirmedQuotaAccount(quota),
-                  let window = quota.windows?.first(where: { $0.id == windowID }),
-                  window.resetAt == key.resetAt else { return false }
+                  let window = quota.windows?.first(where: { $0.id == windowID }) else { return false }
+            if key.provider == "antigravity", let cutoff = window.reviewCutoff,
+               window.matchesAntigravityReset(key.resetAt.flatMap(UsageDay.timestamp)) {
+                if let cachedObs = readingObservedAt, cachedObs > cutoff { return false }
+                if usesBudget, window.projection?.fullCostMicros == nil { return true }
+                if let cachedObs = readingObservedAt, let trustedAt = quota.observed(window), cachedObs > trustedAt {
+                    return true
+                }
+            }
+            guard snapshot.report.hasLiveQuotaDetails, window.resetAt == key.resetAt else { return false }
             if usesBudget, window.projection?.fullCostMicros == nil {
                 return true
             }
@@ -238,7 +249,7 @@ struct CachedQuotaPlanEstimate: Codable, Sendable {
             return false
         }
         if key.isBalance {
-            guard let quota = snapshot.report.quotaAccounts.first(where: {
+            guard snapshot.report.hasLiveQuotaDetails, let quota = snapshot.report.quotaAccounts.first(where: {
                 $0.provider == key.provider && $0.account == key.account
             }), snapshot.report.isConfirmedQuotaAccount(quota),
                   quota.balance == key.balance, quota.balanceUnit == key.balanceUnit else { return false }

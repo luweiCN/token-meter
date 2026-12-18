@@ -60,6 +60,7 @@ struct UsageReport: Codable, Sendable {
             let totalAmount: String?
             let unit: String?
             var observedAt: String? = nil
+            var reviewedThrough: String? = nil
             var estimate: QuotaValuation? = nil
             var estimateStatus: String? = nil
             var estimateContext: QuotaEstimateContext? = nil
@@ -69,6 +70,12 @@ struct UsageReport: Codable, Sendable {
 
             var resetDate: Date? { resetAt.flatMap(UsageDay.timestamp) }
             var observation: Date? { observedAt.flatMap(UsageDay.timestamp) }
+            var reviewCutoff: Date? { reviewedThrough.flatMap(UsageDay.timestamp) }
+
+            func matchesAntigravityReset(_ other: Date?) -> Bool {
+                guard let resetDate, let other else { return false }
+                return abs(resetDate.timeIntervalSince(other)) < 60
+            }
 
             func hasReset(at date: Date) -> Bool {
                 resetDate.map { $0 <= date } ?? false

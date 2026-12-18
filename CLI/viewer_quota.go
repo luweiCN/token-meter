@@ -14,6 +14,7 @@ import (
 type viewerQuotaWindow struct {
 	Window
 	ObservedAt      string                       `json:"observedAt"`
+	ReviewedThrough string                       `json:"reviewedThrough,omitempty"`
 	Estimate        *windowusage.Valuation       `json:"estimate,omitempty"`
 	EstimateContext *windowusage.EstimateContext `json:"estimateContext,omitempty"`
 	Status          string                       `json:"estimateStatus,omitempty"`
@@ -216,8 +217,23 @@ func assembleViewerQuotas(quotas []Quota, report windowReport) []viewerQuota {
 		}
 		for i, window := range row.Windows {
 			for _, estimate := range account.Windows {
+				held := quota.Provider == "antigravity" && !estimate.reviewedThrough.IsZero()
 				if !sameWindowReading(estimate, window.Window, quota.Observed) {
-					continue
+					observed := quotaTime(quota.Observed)
+					if !held || estimate.ID != window.ID ||
+						estimate.RemainingPercent == nil || window.Remaining == nil ||
+						observed.Before(quotaTime(estimate.ReadingAt)) || observed.After(estimate.reviewedThrough) ||
+						!windowusage.MatchingReset(quotaTime(window.ResetAt), quotaTime(estimate.ResetAt)) {
+						continue
+					}
+					row.Windows[i].Window = Window{
+						ID: window.ID, Label: window.Label, Remaining: estimate.RemainingPercent, ResetAt: estimate.ResetAt,
+					}
+					row.Windows[i].ObservedAt = estimate.ReadingAt
+				}
+				if held {
+					row.Windows[i].ReviewedThrough = estimate.reviewedThrough.UTC().Format(time.RFC3339)
+					row.Windows[i].conflict = true
 				}
 				// Outside AGY a legacy ID can be a device or alias shared by
 				// several logins. Its own reading must confirm the projection.
@@ -478,13 +494,21 @@ func sameCreditReading(balance windowAmount, quota Quota) bool {
 func (quota *viewerQuota) merge(newer viewerQuota) {
 	for _, window := range newer.Windows {
 		i := slices.IndexFunc(quota.Windows, func(old viewerQuotaWindow) bool { return old.ID == window.ID })
-		switch {
-		case i < 0:
+		if i < 0 {
 			quota.Windows = append(quota.Windows, window)
-		case quotaTime(window.ObservedAt).After(quotaTime(quota.Windows[i].ObservedAt)):
+			continue
+		}
+		old := quota.Windows[i]
+		if prefer, decided := window.reviewPreference(old); decided {
+			if prefer {
+				quota.Windows[i] = window
+			}
+			continue
+		}
+		switch {
+		case quotaTime(window.ObservedAt).After(quotaTime(old.ObservedAt)):
 			quota.Windows[i] = window
-		case quotaTime(window.ObservedAt).Equal(quotaTime(quota.Windows[i].ObservedAt)):
-			old := quota.Windows[i]
+		case quotaTime(window.ObservedAt).Equal(quotaTime(old.ObservedAt)):
 			if old.conflict {
 				continue
 			}
@@ -496,7 +520,7 @@ func (quota *viewerQuota) merge(newer viewerQuota) {
 				}
 				continue
 			}
-			if window.moreCompleteThan(old) {
+			if window.conflict || window.moreCompleteThan(old) {
 				quota.Windows[i] = window
 			}
 		}
@@ -514,6 +538,29 @@ func (quota *viewerQuota) merge(newer viewerQuota) {
 		quota.accountPlannerModels = newer.accountPlannerModels
 	}
 	quota.LegacyAccounts = append(quota.LegacyAccounts, newer.LegacyAccounts...)
+}
+
+// A replica can carry a newer observation within the already reviewed span.
+// Only a later observation or a different reset boundary can supersede it.
+func (window viewerQuotaWindow) reviewPreference(old viewerQuotaWindow) (prefer, decided bool) {
+	if window.ReviewedThrough == "" && old.ReviewedThrough == "" {
+		return false, false
+	}
+	reset := quotaTime(window.ResetAt)
+	if reset.IsZero() || !windowusage.MatchingReset(reset, quotaTime(old.ResetAt)) {
+		return false, false
+	}
+	through, priorThrough := quotaTime(window.ReviewedThrough), quotaTime(old.ReviewedThrough)
+	if !through.IsZero() && !priorThrough.IsZero() && !through.Equal(priorThrough) {
+		return through.After(priorThrough), true
+	}
+	if priorThrough.IsZero() && !quotaTime(old.ObservedAt).After(through) {
+		return true, true
+	}
+	if through.IsZero() && !quotaTime(window.ObservedAt).After(priorThrough) {
+		return false, true
+	}
+	return false, false
 }
 
 func (window viewerQuotaWindow) moreCompleteThan(old viewerQuotaWindow) bool {

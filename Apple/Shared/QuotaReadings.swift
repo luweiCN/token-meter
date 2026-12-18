@@ -489,6 +489,8 @@ extension UsageReport {
         )
         quotas = rawMerge.rows
         var changed = rawMerge.changed
+        if Self.mergeAntigravityReviews(into: &quotas, from: quotaDetails ?? []) { changed = true }
+        if Self.mergeAntigravityReviews(into: &quotas, from: previous.quotaDetails ?? []) { changed = true }
 
         if let currentDetails = quotaDetails {
             let detailMerge = Self.mergeQuotaRows(
@@ -499,7 +501,9 @@ extension UsageReport {
                 allowExtraWindows: quotaDetailsFromCache,
                 at: now
             )
-            quotaDetails = detailMerge.rows
+            var details = detailMerge.rows
+            if Self.mergeAntigravityReviews(into: &details, from: quotas) { changed = true }
+            quotaDetails = details
             if detailMerge.changed { changed = true }
             if planningProviders == nil, quotaDetailsFromCache {
                 planningProviders = previous.planningProviders
@@ -585,9 +589,7 @@ extension UsageReport {
                 let receivedObserved = current.observed(received)
                 let savedObserved = prior.observed(saved)
                 let receivedAt = receivedObserved ?? .distantPast
-                let savedAt = savedObserved ?? .distantPast
-                if receivedAt < savedAt, !isOlderResetCycle(saved, than: received),
-                   !(saved.hasReset(at: now) && !received.hasReset(at: now)) {
+                if prefersQuotaWindow(saved, in: prior, over: received, in: current, at: now) {
                     changed = true
                     var newer = saved
                     newer.observedAt = saved.observedAt ?? prior.observedAt
@@ -602,6 +604,7 @@ extension UsageReport {
                     window.previousResetAt = saved.resetAt
                 }
                 if allowOmittedDetails, let receivedObserved, let savedObserved, receivedObserved == savedObserved,
+                   !(current.provider == "antigravity" && window.reviewCutoff != nil),
                    windowsAgree(received, saved),
                    received.estimate == nil, received.estimateStatus == nil, received.estimateContext == nil {
                     if saved.basis != nil || saved.estimate != nil || saved.estimateContext != nil || saved.recordedUsage != nil {
@@ -646,7 +649,13 @@ extension UsageReport {
         at now: Date = .now
     ) -> Bool {
         if let baseDetails = quotaDetails {
-            guard let incomingDetails = incoming.quotaDetails else { return false }
+            guard let incomingDetails = incoming.quotaDetails else {
+                var details = baseDetails
+                guard Self.mergeAntigravityReviews(into: &details, from: incoming.quotas) else { return false }
+                quotaDetails = details
+                _ = Self.mergeAntigravityReviews(into: &quotas, from: details)
+                return true
+            }
             let detailMerge = mergeNewerObservations(
                 into: baseDetails,
                 from: incomingDetails,
@@ -655,8 +664,10 @@ extension UsageReport {
                 sameDay: sameDay,
                 at: now
             )
-            guard detailMerge.changed else { return false }
-            quotaDetails = detailMerge.rows
+            var details = detailMerge.rows
+            let reviewedDetailsChanged = Self.mergeAntigravityReviews(into: &details, from: quotas)
+            guard detailMerge.changed || reviewedDetailsChanged else { return false }
+            quotaDetails = details
             let rawMerge = mergeNewerObservations(
                 into: quotas,
                 from: incoming.quotas,
@@ -666,6 +677,7 @@ extension UsageReport {
                 at: now
             )
             if rawMerge.changed { quotas = rawMerge.rows }
+            _ = Self.mergeAntigravityReviews(into: &quotas, from: details)
             return true
         }
         let rawMerge = mergeNewerObservations(
@@ -676,8 +688,10 @@ extension UsageReport {
             sameDay: sameDay,
             at: now
         )
-        guard rawMerge.changed else { return false }
-        quotas = rawMerge.rows
+        var rows = rawMerge.rows
+        let reviewedRowsChanged = Self.mergeAntigravityReviews(into: &rows, from: incoming.quotaDetails ?? [])
+        guard rawMerge.changed || reviewedRowsChanged else { return false }
+        quotas = rows
         return true
     }
 
@@ -709,10 +723,7 @@ extension UsageReport {
             if let currentWindows = current.windows {
                 row.windows = currentWindows.map { curWindow -> Quota.Window in
                     guard let candWindow = candidate.windows?.first(where: { $0.id == curWindow.id }),
-                          let candObs = candidate.observed(candWindow),
-                          candObs > (current.observed(curWindow) ?? .distantPast),
-                          !Self.isOlderResetCycle(candWindow, than: curWindow),
-                          !(candWindow.hasReset(at: now) && !curWindow.hasReset(at: now)) else {
+                          Self.prefersQuotaWindow(candWindow, in: candidate, over: curWindow, in: current, at: now) else {
                         return curWindow
                     }
                     changed = true
@@ -720,7 +731,7 @@ extension UsageReport {
                     newer.observedAt = candWindow.observedAt ?? candidate.observedAt
                     newer.previousResetAt = candWindow.previousResetAt ?? curWindow.previousResetAt
                     if let oldReset = curWindow.resetDate, let newReset = candWindow.resetDate,
-                       newReset > oldReset, candObs >= oldReset,
+                       let candObs = candidate.observed(candWindow), newReset > oldReset, candObs >= oldReset,
                        oldReset > (newer.previousResetAt.flatMap(UsageDay.timestamp) ?? .distantPast) {
                         newer.previousResetAt = curWindow.resetAt
                     }
@@ -730,6 +741,56 @@ extension UsageReport {
             return row
         }
         return (rows, changed)
+    }
+
+    private static func prefersQuotaWindow(
+        _ candidate: Quota.Window, in candidateRow: Quota,
+        over current: Quota.Window, in currentRow: Quota, at now: Date
+    ) -> Bool {
+        if let order = antigravityReviewOrder(candidate, in: candidateRow, over: current, in: currentRow) {
+            return order == .orderedDescending
+        }
+        return (candidateRow.observed(candidate) ?? .distantPast) > (currentRow.observed(current) ?? .distantPast) &&
+            !isOlderResetCycle(candidate, than: current) &&
+            !(candidate.hasReset(at: now) && !current.hasReset(at: now))
+    }
+
+    // An omitted details list can leave an exact account in the raw list, with no review metadata of its own.
+    private static func mergeAntigravityReviews(into rows: inout [Quota], from candidates: [Quota]) -> Bool {
+        var changed = false
+        for index in rows.indices where rows[index].provider == "antigravity" {
+            let current = rows[index]
+            guard let candidate = candidates.first(where: { $0.id == current.id }) else { continue }
+            rows[index].windows = current.windows?.map { window in
+                guard var replacement = candidate.windows?.first(where: { $0.id == window.id }),
+                      antigravityReviewOrder(replacement, in: candidate, over: window, in: current) == .orderedDescending
+                else { return window }
+                changed = true
+                replacement.observedAt = replacement.observedAt ?? candidate.observedAt
+                return replacement
+            }
+        }
+        return changed
+    }
+
+    private static func antigravityReviewOrder(
+        _ candidate: Quota.Window, in candidateRow: Quota,
+        over current: Quota.Window, in currentRow: Quota
+    ) -> ComparisonResult? {
+        guard candidateRow.id == currentRow.id, currentRow.provider == "antigravity",
+              candidate.id == current.id, candidate.matchesAntigravityReset(current.resetDate) else { return nil }
+        let candidateReview = candidate.reviewCutoff
+        let currentReview = current.reviewCutoff
+        guard candidateReview != nil || currentReview != nil else { return nil }
+        let candidateAt = candidateRow.observed(candidate) ?? .distantPast
+        let currentAt = currentRow.observed(current) ?? .distantPast
+        // The cutoff participates only in merge ordering. Display keeps the original observation.
+        let candidateThrough = max(candidateAt, candidateReview ?? .distantPast)
+        let currentThrough = max(currentAt, currentReview ?? .distantPast)
+        if candidateThrough != currentThrough { return candidateThrough.compare(currentThrough) }
+        if candidateReview == nil { return .orderedAscending }
+        if currentReview == nil { return .orderedDescending }
+        return candidateAt.compare(currentAt)
     }
 
     private static func isOlderResetCycle(_ candidate: Quota.Window, than current: Quota.Window) -> Bool {
@@ -747,16 +808,16 @@ extension UsageReport {
     ) -> [Quota]? {
         guard !incomingRows.isEmpty, !priorDetailRows.isEmpty, !priorRawRows.isEmpty else { return nil }
         for incoming in incomingRows {
-            guard let priorRaw = priorRawRows.first(where: { $0.id == incoming.id }),
-                  quotaRowIsNotNewerAndNonConflicting(incoming, comparedTo: priorRaw) else {
-                return nil
-            }
+            guard let priorRaw = priorRawRows.first(where: { $0.id == incoming.id }) else { return nil }
             let matchingDetails = priorDetailRows.filter { detail in
                 detail.account == incoming.account || detail.legacyAccounts?.contains(incoming.account) == true
             }
             guard matchingDetails.count <= 1 else { return nil }
-            if let detail = matchingDetails.first,
-               !quotaRowIsNotNewerAndNonConflicting(incoming, comparedTo: detail) {
+            let rawMatches = quotaRowIsNotNewerAndNonConflicting(incoming, comparedTo: priorRaw)
+            if let detail = matchingDetails.first {
+                guard quotaRowIsNotNewerAndNonConflicting(incoming, comparedTo: detail, requireReview: !rawMatches)
+                else { return nil }
+            } else if !rawMatches {
                 return nil
             }
         }
@@ -783,16 +844,23 @@ extension UsageReport {
         }
     }
 
-    private static func quotaRowIsNotNewerAndNonConflicting(_ incoming: Quota, comparedTo prior: Quota) -> Bool {
+    private static func quotaRowIsNotNewerAndNonConflicting(
+        _ incoming: Quota, comparedTo prior: Quota, requireReview: Bool = false
+    ) -> Bool {
         let incomingObs = incoming.observation
         let priorObs = prior.observation
-        if (incomingObs ?? .distantPast) > (priorObs ?? .distantPast) { return false }
+        var hasReviewedWindow = false
         if incomingObs == priorObs,
            incoming.balance != prior.balance || incoming.balanceUnit != prior.balanceUnit {
             return false
         }
         for window in incoming.windows ?? [] {
             guard let saved = prior.windows?.first(where: { $0.id == window.id }) else { return false }
+            if let order = antigravityReviewOrder(window, in: incoming, over: saved, in: prior) {
+                if order == .orderedDescending { return false }
+                hasReviewedWindow = true
+                continue
+            }
             let incomingWinObs = incoming.observed(window)
             let savedWinObs = prior.observed(saved)
             let incomingAt = incomingWinObs ?? .distantPast
@@ -804,7 +872,10 @@ extension UsageReport {
                 return false
             }
         }
-        return true
+        if hasReviewedWindow {
+            return incoming.balance == prior.balance && incoming.balanceUnit == prior.balanceUnit
+        }
+        return !requireReview && (incomingObs ?? .distantPast) <= (priorObs ?? .distantPast)
     }
 
     private static func windowsAgree(_ lhs: Quota.Window, _ rhs: Quota.Window) -> Bool {

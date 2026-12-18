@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ type agyObservation struct {
 	LoginHash        string               `json:"loginHash,omitempty"`
 	IdentityObserved bool                 `json:"identityObserved,omitempty"`
 	Authenticating   bool                 `json:"authenticating,omitempty"`
+	ActiveQuery      bool                 `json:"activeQuery,omitempty"`
 	conversation     string
 	email            string
 	planTier         string
@@ -44,6 +46,10 @@ func agyCache(home string) string {
 
 func agyReadingPath(home string) string {
 	return filepath.Join(agyCache(home), "antigravity-quota.json")
+}
+
+func agyOfficialReadingPath(home string) string {
+	return filepath.Join(agyCache(home), "antigravity-usage.json")
 }
 
 func agyConnectionPath(home string) string {
@@ -193,8 +199,15 @@ func (obs *agyObservation) cacheable() bool {
 }
 
 func agyRead(home string) *agyObservation {
+	if obs := agyReadObservation(agyOfficialReadingPath(home)); obs != nil {
+		return obs
+	}
+	return agyReadObservation(agyReadingPath(home))
+}
+
+func agyReadObservation(path string) *agyObservation {
 	var obs agyObservation
-	if err := agyReadJSON(agyReadingPath(home), &obs, agyStoredLimit); err != nil || obs.ObservedAt.IsZero() || obs.Buckets == nil || !obs.cacheable() {
+	if err := agyReadJSON(path, &obs, agyStoredLimit); err != nil || obs.ObservedAt.IsZero() || obs.Buckets == nil || !obs.cacheable() {
 		return nil
 	}
 	return &obs
@@ -231,22 +244,35 @@ func AntigravityQuotaHash(snapshot Snapshot) string {
 	return proof.LoginHash
 }
 
-// Session callbacks can arrive while a background query is still running or after opt-out.
 func agySave(home string, obs *agyObservation, started time.Time, coalesce bool) error {
-	return agyWithConnection(home, func(time.Time) error {
+	save := func() error {
 		if !obs.shouldSave(home, started, coalesce) {
 			return nil
 		}
-		return agyWritePrivate(agyReadingPath(home), obs)
-	})
+		path := agyReadingPath(home)
+		if obs.ActiveQuery {
+			path = agyOfficialReadingPath(home)
+			state := readAGYAccount(home)
+			if state.QuotaInvalidatedAt.After(obs.ObservedAt) && (obs.Authenticating || state.LoginHash != obs.LoginHash) {
+				return agyUnavailable
+			}
+			if err := recordAGYAccountLocked(home, obs, started, time.Time{}); err != nil {
+				return err
+			}
+		}
+		return agyWritePrivate(path, obs)
+	}
+	if obs.ActiveQuery {
+		return agyWithLock(home, save)
+	}
+	return agyWithConnection(home, func(time.Time) error { return save() })
 }
 
-// Called under the capture lock for both callbacks and active queries.
 func (obs *agyObservation) shouldSave(home string, started time.Time, coalesce bool) bool {
 	if !obs.cacheable() {
 		return false
 	}
-	if old := agyRead(home); old != nil {
+	if old := agyRead(home); old != nil && old.ActiveQuery == obs.ActiveQuery {
 		// Keep the original quota observation when the same verified login reports no windows.
 		if len(obs.Buckets) == 0 && len(old.Buckets) > 0 && obs.LoginHash != "" && obs.LoginHash == old.LoginHash &&
 			obs.IdentityObserved && old.IdentityObserved && !obs.Authenticating && !old.Authenticating {
@@ -257,8 +283,75 @@ func (obs *agyObservation) shouldSave(home string, started time.Time, coalesce b
 			obs.ObservedAt.Sub(old.ObservedAt) < 5*time.Minute && reflect.DeepEqual(old.Buckets, obs.Buckets)) {
 			return false
 		}
+	} else if old != nil && old.ActiveQuery {
+		return false
 	}
 	return true
+}
+
+func agyTrustedReading(home string, state agyAccountCheck, hash string) *agyObservation {
+	obs := agyReadObservation(agyOfficialReadingPath(home))
+	if obs == nil || !obs.ActiveQuery || obs.ObservedAt.Before(state.QuotaInvalidatedAt) ||
+		(hash != "" && obs.LoginHash != hash) {
+		return nil
+	}
+	return obs
+}
+
+// AntigravityAllowanceDrop identifies a possible expansion in a single reset
+// window. Used values are percentage points.
+func AntigravityAllowanceDrop(before, after float64) bool {
+	const minimumDrop = 10
+	const expansionRatio = 0.5
+	const epsilon = 1e-6
+	return before-after >= minimumDrop-epsilon && after <= before*expansionRatio+epsilon
+}
+
+func agySameBucketReset(a, b agyBucket, at time.Time) bool {
+	left, _ := time.Parse(time.RFC3339, a.ResetAt)
+	right, _ := time.Parse(time.RFC3339, b.ResetAt)
+	return left.After(at) && right.After(at) && left.Sub(right).Abs() < time.Minute
+}
+
+func agyRecheckAgrees(first, second agyBucket, at time.Time) bool {
+	if first.Fraction == nil || second.Fraction == nil {
+		return false
+	}
+	if agySameBucketReset(first, second, at) {
+		return math.Abs(*first.Fraction-*second.Fraction) < 0.05
+	}
+	before, _ := time.Parse(time.RFC3339, first.ResetAt)
+	after, _ := time.Parse(time.RFC3339, second.ResetAt)
+	return !before.IsZero() && !before.After(at) && after.After(at)
+}
+
+func agyRecheckConfirmed(previous, first, second *agyObservation, suspect []string) bool {
+	for _, id := range agyRecoveryBuckets(previous, second) {
+		if !slices.Contains(suspect, id) {
+			return false
+		}
+	}
+	for _, id := range suspect {
+		if !agyRecheckAgrees(first.Buckets[id], second.Buckets[id], second.ObservedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func agyRecoveryBuckets(previous, next *agyObservation) []string {
+	if previous == nil || next == nil || next.LoginHash == "" || previous.LoginHash != next.LoginHash {
+		return nil
+	}
+	var suspect []string
+	for id, bucket := range next.Buckets {
+		old := previous.Buckets[id]
+		if old.Fraction != nil && bucket.Fraction != nil && agySameBucketReset(old, bucket, next.ObservedAt) &&
+			AntigravityAllowanceDrop(100*(1-*old.Fraction), 100*(1-*bucket.Fraction)) {
+			suspect = append(suspect, id)
+		}
+	}
+	return suspect
 }
 
 func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) Snapshot {
@@ -340,7 +433,7 @@ func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) 
 		}
 		return a < b
 	})
-	if obs != nil && obs.IdentityObserved && !obs.Authenticating && obs.LoginHash != "" && len(result.Groups) > 0 {
+	if obs != nil && obs.ActiveQuery && obs.IdentityObserved && !obs.Authenticating && obs.LoginHash != "" && len(result.Groups) > 0 {
 		result.agyQuota = &agyQuotaEvidence{ObservedAt: obs.ObservedAt, LoginHash: obs.LoginHash}
 	}
 	if failure != nil {
@@ -357,10 +450,12 @@ func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) 
 }
 
 var (
-	agyMissing     = errors.New("找不到 Antigravity CLI（agy）。")
-	agySignIn      = errors.New("请在终端打开 agy，完成 Google 账号登录。")
-	agyTimeout     = errors.New("Google 额度查询超时，稍后会自动重试。")
-	agyUnavailable = errors.New("暂时无法读取 AGY 额度，稍后会自动重试。")
+	agyMissing         = errors.New("找不到 Antigravity CLI（agy）。")
+	agySignIn          = errors.New("请在终端打开 agy，完成 Google 账号登录。")
+	agyTimeout         = errors.New("Google 额度查询超时，稍后会自动重试。")
+	agyUnavailable     = errors.New("暂时无法读取 AGY 额度，稍后会自动重试。")
+	agyUnconfirmed     = errors.New("Google 返回的额度变化暂未确认，保留上次查询结果。")
+	agyIdentityUnknown = errors.New("无法确认 Antigravity 的 Google 登录账号，请检查 agy 登录状态。")
 )
 
 func agyQueryError(log string, timedOut bool) error {
@@ -386,103 +481,115 @@ func agyQueryError(log string, timedOut bool) error {
 func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapshot, error) {
 	started := time.Now()
 	executable, lookupErr := e.LookPath("agy")
-	beforeHash, _, identityErr := observeAGYCredential(ctx, e)
+	login := agyLoginReader{environment: e, executable: executable}
+	var beforeHash string
+	identityErr := agyMissing
+	if lookupErr == nil {
+		beforeHash, _, identityErr = login.observe(ctx)
+	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
-	previous := agyRead(e.Home)
-	now := time.Now()
-	if identityErr != nil {
-		return agySnapshot(p, previous, now, identityErr), nil
+	if errors.Is(identityErr, agySignIn) {
+		return agySignedOutSnapshot(e.Home, p), nil
 	}
+	state := readAGYAccount(e.Home)
+	previous := agyTrustedReading(e.Home, state, beforeHash)
+	now := time.Now()
 	fresh := previous != nil && !previous.ObservedAt.After(now) && now.Sub(previous.ObservedAt) < 5*time.Minute
-	if !e.Force && fresh && previous.IdentityObserved && beforeHash == previous.LoginHash {
+	if identityErr == nil && !e.Force && !state.refreshRequested() && fresh && previous.IdentityObserved && beforeHash == previous.LoginHash {
 		snapshot := agySnapshot(p, previous, now, nil)
 		if len(snapshot.Groups) > 0 {
-			snapshot.Summary = readAGYAccount(e.Home).planFor(previous)
+			snapshot.Summary = state.planFor(previous)
 			if lookupErr == nil {
 				refreshAGYModels(ctx, e, executable)
 			}
 			return snapshot, nil
 		}
 	}
-	if lookupErr != nil {
-		return agySnapshot(p, previous, now, agyMissing), nil
+	// Consume the hint even when credentials or the executable are unavailable.
+	if saveErr := agyWithLock(e.Home, func() error {
+		return recordAGYAccountLocked(e.Home, nil, now, time.Time{})
+	}); saveErr != nil {
+		return agySnapshot(p, previous, now, agyUnavailable), nil
 	}
-
-	obs, err := agyVerifiedUsage(ctx, e, executable, beforeHash)
+	if identityErr != nil {
+		return agySnapshot(p, previous, now, identityErr), nil
+	}
+	obs, seenHash, err := login.verifiedUsage(ctx, beforeHash)
+	if suspect := agyRecoveryBuckets(previous, obs); len(suspect) > 0 {
+		first := obs
+		obs, seenHash, err = login.verifiedUsage(ctx, first.LoginHash)
+		if err == nil && obs.LoginHash == first.LoginHash && !agyRecheckConfirmed(previous, first, obs, suspect) {
+			obs, err = nil, agyUnconfirmed
+		}
+	}
 	if ctx.Err() != nil {
 		return Snapshot{}, ctx.Err()
 	}
 	if errors.Is(err, agySignIn) {
-		obs = &agyObservation{ObservedAt: time.Now().UTC(), Buckets: map[string]agyBucket{}, Authenticating: true}
+		return agySignedOutSnapshot(e.Home, p), nil
 	}
 	if obs != nil {
-		// Active queries are authorized by the provider preference, independently
-		// of status-line capture. Publish both caches under the same capture lock.
-		saveErr := agyWithLock(e.Home, func() error {
-			// A newer callback may have arrived during the second credential read.
-			if !obs.shouldSave(e.Home, obs.ObservedAt, false) {
-				return nil
-			}
-			if err := recordAGYAccountLocked(e.Home, obs, started, time.Time{}); err != nil {
-				return err
-			}
-			return agyWritePrivate(agyReadingPath(e.Home), obs)
-		})
-		if saveErr != nil {
-			if obs.Authenticating {
-				return agySnapshot(p, obs, time.Now(), agySignIn), nil
-			}
+		obs.ActiveQuery = true
+		if saveErr := agySave(e.Home, obs, started, false); saveErr != nil {
 			err = agyUnavailable
 		}
 	}
-	latest := agyRead(e.Home)
+	state = readAGYAccount(e.Home)
+	latest := agyTrustedReading(e.Home, state, seenHash)
 	if err == nil && latest != nil && latest.IdentityObserved && len(latest.Buckets) > 0 {
 		refreshAGYModels(ctx, e, executable)
 	}
 	snapshot := agySnapshot(p, latest, time.Now(), err)
-	snapshot.Summary = readAGYAccount(e.Home).planFor(latest)
+	snapshot.Summary = state.planFor(latest)
 	return snapshot, nil
 }
 
-// The first credential read also checks whether the five-minute cache is reusable.
-func agyVerifiedUsage(ctx context.Context, e Environment, executable, beforeHash string) (*agyObservation, error) {
+func agySignedOutSnapshot(home string, p Provider) Snapshot {
+	now := time.Now()
+	obs := &agyObservation{
+		ObservedAt: now.UTC(), Buckets: map[string]agyBucket{}, Authenticating: true, ActiveQuery: true,
+	}
+	_ = agySave(home, obs, now, false)
+	return agySnapshot(p, obs, now, agySignIn)
+}
+
+// On a switch, the just-observed login is the starting identity for the retry.
+func (r *agyLoginReader) verifiedUsage(ctx context.Context, beforeHash string) (*agyObservation, string, error) {
+	seenHash := beforeHash
 	for attempt := range 2 {
-		if attempt > 0 {
-			var err error
-			beforeHash, _, err = observeAGYCredential(ctx, e)
-			if err != nil {
-				return nil, err
-			}
-		}
-		obs, usageErr := agyUsage(ctx, e, executable)
+		obs, usageErr := agyUsage(ctx, r.environment, r.executable)
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, seenHash, err
 		}
-		afterHash, afterEmail, err := observeAGYCredential(ctx, e)
+		afterHash, afterEmail, err := r.observe(ctx)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, seenHash, ctxErr
+		}
+		if afterHash != "" {
+			seenHash = afterHash
+		}
 		if err != nil {
-			return nil, err
-		}
-		if errors.Is(usageErr, agySignIn) {
-			// A switch can briefly look like a logout to the CLI.
-			if attempt == 0 && afterHash != "" && afterHash != beforeHash {
-				continue
+			if errors.Is(usageErr, agySignIn) {
+				return nil, seenHash, agySignIn
 			}
-			return nil, agySignIn
+			return nil, seenHash, err
 		}
-		if beforeHash == "" {
-			return nil, errors.New("无法确认 Antigravity 登录账号，请检查 agy 登录状态和本机凭据。")
+		if afterHash != beforeHash {
+			if attempt > 0 {
+				break
+			}
+			beforeHash = afterHash
+			continue
 		}
 		if usageErr != nil {
-			return nil, usageErr
+			return nil, seenHash, usageErr
 		}
-		if beforeHash == afterHash {
-			obs.LoginHash, obs.email, obs.IdentityObserved = afterHash, afterEmail, true
-			return obs, nil
-		}
+		obs.LoginHash, obs.email, obs.IdentityObserved = afterHash, afterEmail, true
+		return obs, seenHash, nil
 	}
-	return nil, errors.New("Antigravity 登录账号在刷新期间变化或无法确认，请稍后重试。")
+	return nil, seenHash, errors.New("Antigravity 登录账号在刷新期间变化或无法确认，请稍后重试。")
 }
 
 func agyDiagnostic(logPath string, timedOut bool) error {
