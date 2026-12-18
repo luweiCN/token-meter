@@ -21,6 +21,7 @@ export function createI18n(locale: Locale, currency: 'USD' | 'CNY' = 'USD', rate
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
   const signed = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' });
+  const smallSigned = new Intl.NumberFormat(locale, { style: 'percent', maximumSignificantDigits: 2, signDisplay: 'exceptZero' });
   const fallback = messages.dash[locale === 'zh-CN' ? 0 : 1];
   const relativeFormat = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   const date = new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' });
@@ -43,6 +44,7 @@ export function createI18n(locale: Locale, currency: 'USD' | 'CNY' = 'USD', rate
     usd: (value: number, fractionDigits = 2) => formatMoneyValue(value, 'USD', locale, 2, fractionDigits),
     percent: percent.format,
     signedPercent: signed.format,
+    segmentChange: (percent: number) => (Math.abs(percent) < 0.1 ? smallSigned : signed).format(percent / 100),
     date: (value: number | Date) => Number.isFinite(+value) ? date.format(value) : fallback,
     time: (value: number | Date) => Number.isFinite(+value) ? dateTime.format(value) : fallback,
     relative(ms: number) {

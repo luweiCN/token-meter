@@ -174,18 +174,26 @@ final class MobileModel {
             lastAttemptStartedAt = fetchStartedAt
             do {
                 var report = try await readReports(source: source.id, ranges: [UsageRange(from: day, to: day)], quotaEstimates: true)[0]
+                let fetchedLiveDetails = report.hasLiveQuotaDetails
                 let widgetReading = await readAuthorizedWidgetReading(for: source.id)
                 try Task.checkCancellation()
                 guard generation == revision else { return }
                 let previousApp = snapshot.flatMap { $0.sourceID == source.id ? $0 : nil }
+                let detailsAt = previousApp?.liveQuotaDetailsRequestedAt
                 if let previousApp {
-                    report.preserveNewerQuotaReadings(from: previousApp.report, sameDay: previousApp.day == day)
+                    report.preserveNewerQuotaReadings(
+                        from: previousApp.report, sameDay: previousApp.day == day,
+                        preferMatchingDetails: (detailsAt ?? .distantPast) > fetchStartedAt
+                    )
                 }
                 report.reconcileCodexWeekReplicas(preservingFrom: previousApp?.report)
                 let history = savedInsights.flatMap { $0.sourceID == source.id && $0.day <= day ? $0 : nil }
                 var fresh = UsageSnapshot(
                     sourceID: source.id, sourceName: source.name, day: day,
-                    receivedAt: .now, report: report, dailyReadings: history?.days, historyReadAt: history?.readAt
+                    receivedAt: .now,
+                    quotaDetailsRequestedAt: fetchedLiveDetails ? max(fetchStartedAt, detailsAt ?? .distantPast) : nil,
+                    report: report,
+                    dailyReadings: history?.days, historyReadAt: history?.readAt
                 )
                 if let widgetReading, widgetReading.sourceID == source.id {
                     fresh = SnapshotStore.mergeSnapshots(fresh, widgetReading)

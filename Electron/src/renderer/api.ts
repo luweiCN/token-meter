@@ -285,6 +285,7 @@ export interface MeterSample {
   costExcluded?: boolean;
   tokenExcluded?: boolean;
   historical?: boolean;
+  issues?: string[];
 }
 
 export interface QuotaValuation {
@@ -296,6 +297,7 @@ export interface QuotaValuation {
   fullCostMicros?: number;
   fullTokens?: number;
   samples: MeterSample[];
+  segmentComparison?: { previousFullCostMicros: number; deltaPercent: number };
 }
 
 export interface QuotaWindowCycle {
@@ -376,6 +378,7 @@ export interface EstimateContext {
   from?: string;
   through?: string;
   previous?: { at: string; remainingPercent?: number; adjacent?: boolean };
+  issues?: string[];
 }
 
 export interface WindowView {

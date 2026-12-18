@@ -30,7 +30,8 @@ struct QuotaBasisTrend: View {
         let run: Int
 
         var percent: Double { (sample.from + sample.to) / 2 }
-        var dollars: Double { Double(costMicros) / 1_000_000 }
+        var dollars: Double { Double(costMicros) / 1_000_000 * (100 / (sample.to - sample.from)) }
+        var apportioned: Bool { sample.isApportionedReference }
         var series: String { "\(cycle.rawValue)/\(run)" }
         var id: String { "\(series)/\(sample.id)" }
     }
@@ -47,6 +48,9 @@ struct QuotaBasisTrend: View {
     @State private var selection: Double?
     @State private var hidden: Set<Cycle> = []
     @Environment(\.colorScheme) private var scheme
+
+    private var axisTitle: String { mobileText("整窗推算美元", "Full-window estimate (USD)") }
+    private var referenceLabel: String { mobileText("分摊 · 仅供参考", "Apportioned · reference only") }
 
     init(basis: QuotaWindowBasis, progress: Double?, previousIsAdjacent: Bool) {
         self.progress = progress
@@ -68,7 +72,7 @@ struct QuotaBasisTrend: View {
         let runs = periods.reversed().flatMap { Self.pricedRuns($0.1, cycle: $0.0) }
         cycles = periods.map(\.0).filter { cycle in runs.contains { $0.first?.cycle == cycle } }
         points = runs.flatMap { $0 }
-        isolatedSegments = runs.filter { $0.count == 1 }.compactMap(\.first)
+        isolatedSegments = runs.filter { $0.count == 1 }.compactMap(\.first).filter { !$0.apportioned }
     }
 
     private func title(_ cycle: Cycle) -> String {
@@ -101,7 +105,9 @@ struct QuotaBasisTrend: View {
                     HStack(spacing: 10) { legend }.fixedSize(horizontal: true, vertical: false)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), alignment: .leading)]) { legend }
                 }
+                MeterMeta(axisTitle)
                 chart(visible, at: active, readings: readings)
+                if visible.contains(where: \.apportioned) { MeterMeta("◇ " + referenceLabel) }
                 ForEach(readings) { point in
                     reading(point)
                 }
@@ -138,14 +144,20 @@ struct QuotaBasisTrend: View {
         let current = visible.last { $0.cycle == .current }
         let ticks = progress.map { $0 > 0 && $0 < 100 ? [0, $0, 100] : [0, 100] } ?? [0, 100]
         return Chart {
-            ForEach(visible) { point in
-                LineMark(x: .value(tr("已用额度"), point.percent), y: .value(tr("API 等值美元"), point.dollars),
+            ForEach(visible.filter { !$0.apportioned }) { point in
+                LineMark(x: .value(tr("已用额度"), point.percent), y: .value(axisTitle, point.dollars),
                          series: .value(tr("分段"), point.series))
                     .interpolationMethod(.monotone)
                     .foregroundStyle(point.cycle.lineInk)
                     .lineStyle(point.cycle.stroke)
                     .accessibilityLabel(title(point.cycle) + " " + bounds(of: point))
-                    .accessibilityValue(UsageText.dollars(point.costMicros, unknown: 0))
+                    .accessibilityValue(point.dollars.formatted(.currency(code: "USD").locale(MobileStrings.locale)))
+            }
+            ForEach(visible.filter(\.apportioned)) { point in
+                PointMark(x: .value(tr("已用额度"), point.percent), y: .value(axisTitle, point.dollars))
+                    .symbol(.diamond).symbolSize(29).foregroundStyle(point.cycle.ink.opacity(0.7))
+                    .accessibilityLabel(title(point.cycle) + " " + bounds(of: point) + " " + referenceLabel)
+                    .accessibilityValue(point.dollars.formatted(.currency(code: "USD").locale(MobileStrings.locale)))
             }
             if let active {
                 RuleMark(x: .value(tr("所选区间"), active))
@@ -154,14 +166,14 @@ struct QuotaBasisTrend: View {
             }
             ForEach(isolatedSegments.filter { !hidden.contains($0.cycle) }) { point in
                 RuleMark(xStart: .value(tr("区间起点"), point.sample.from), xEnd: .value(tr("区间终点"), point.sample.to),
-                         y: .value(tr("API 等值美元"), point.dollars))
+                         y: .value(axisTitle, point.dollars))
                     .foregroundStyle(point.cycle.lineInk)
                     .lineStyle(point.cycle.stroke)
                     .accessibilityHidden(true)
             }
             if let progress, let current, abs(current.sample.to - progress) < Self.tolerance {
                 let end = PlottableValue.value(tr("已用额度"), progress)
-                let cost = PlottableValue.value(tr("API 等值美元"), current.dollars)
+                let cost = PlottableValue.value(axisTitle, current.dollars)
                 RuleMark(xStart: .value(tr("区间起点"), current.percent), xEnd: end, y: cost)
                     .foregroundStyle(Cycle.current.ink).lineStyle(Cycle.current.stroke)
                     .accessibilityHidden(true)
@@ -171,7 +183,7 @@ struct QuotaBasisTrend: View {
                     .accessibilityHidden(true)
             }
             ForEach(readings) { point in
-                PointMark(x: .value(tr("已用额度"), point.percent), y: .value(tr("API 等值美元"), point.dollars))
+                PointMark(x: .value(tr("已用额度"), point.percent), y: .value(axisTitle, point.dollars))
                     .foregroundStyle(point.cycle.ink)
                     .symbolSize(42)
                     .accessibilityHidden(true)
@@ -211,7 +223,7 @@ struct QuotaBasisTrend: View {
         .overlay {
             if visible.isEmpty { MeterMeta(tr("选择周期查看曲线")).allowsHitTesting(false) }
         }
-        .accessibilityLabel(tr("每消耗 5 个百分点的 API 等值费用"))
+        .accessibilityLabel(axisTitle)
         .accessibilityIdentifier("quota-window-trend")
     }
 
@@ -232,13 +244,14 @@ struct QuotaBasisTrend: View {
                 MeterMeta(title(point.cycle))
                 MeterMeta(bounds(of: point))
                 if let dates = cycleDates[point.cycle] { MeterMeta(dates.range) }
+                if point.apportioned { MeterMeta(referenceLabel) }
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 3) {
-                Text(UsageText.dollars(point.costMicros, unknown: 0))
+                Text(mobileText("分段费用 ", "Segment cost ") + UsageText.dollars(point.costMicros, unknown: 0))
                     .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(point.cycle.ink)
-                if point.sample.tokenExcluded != true, let tokens = point.sample.tokens {
+                if let tokens = point.sample.tokens {
                     MeterMeta(UsageText.tokens(tokens) + " Token")
                 }
             }
@@ -257,8 +270,9 @@ struct QuotaBasisTrend: View {
     private static func pricedRuns(_ samples: [QuotaValuation.Sample], cycle: Cycle) -> [[Point]] {
         var runs: [[Point]] = []
         for sample in samples {
-            guard let cost = sample.measuredStepCost else { continue }
-            if let last = runs.last?.last, abs(last.sample.to - sample.from) <= tolerance {
+            guard let cost = sample.trendStepCost(allowApportionment: cycle != .current) else { continue }
+            if !sample.isApportionedReference, let last = runs.last?.last, !last.apportioned,
+               abs(last.sample.to - sample.from) <= tolerance {
                 runs[runs.count - 1].append(Point(sample: sample, costMicros: cost, cycle: cycle, run: runs.count - 1))
             } else {
                 runs.append([Point(sample: sample, costMicros: cost, cycle: cycle, run: runs.count)])

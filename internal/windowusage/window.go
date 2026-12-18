@@ -67,6 +67,7 @@ type Reading struct {
 	// A historical projection must exclude usage after the visible observation.
 	LimitUsageToReading bool `json:"-"`
 	agyRebase           bool
+	agyCoalesced        bool
 	agyReviewedThrough  time.Time
 }
 
@@ -131,6 +132,7 @@ type Estimate struct {
 	RemainingPercent  *float64
 	Conflict          bool
 	ReviewedThrough   time.Time `json:"-"`
+	Coalesced         bool      `json:"-"`
 	Incomplete        bool
 	ReadingAt         time.Time
 	ResetAt           time.Time
@@ -192,10 +194,14 @@ func (row Usage) canMeasure() bool {
 	return !row.Daily && (row.AccountHash != "" || usageProvider(row) != "antigravity")
 }
 
+func (row Usage) hasMeterUsage() bool {
+	return !row.Daily && (row.Tokens > 0 || row.CostMicros > 0 || row.UnknownCost > 0)
+}
+
 // Project returns every segment, including windows that have already reset.
 // segmentUsage is the numerator for extrapolation. totalUsage is the account
 // total and may be filtered independently of the window span.
-func Project(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage) []Account {
+func Project(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage, issues ...UsageIssue) []Account {
 	groups := map[string]*accountGroup{}
 	ensure := func(key string) *accountGroup {
 		group := groups[key]
@@ -217,10 +223,18 @@ func Project(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage
 	for _, row := range totalUsage {
 		ensure(usageKey(row)).addTotal(row)
 	}
-	return projectGroups(now, groups, readings, segmentUsage)
+	return projectGroups(now, groups, readings, segmentUsage, issues)
 }
 
-func projectGroups(now time.Time, groups map[string]*accountGroup, readings []Reading, usage []Usage) []Account {
+func projectGroups(now time.Time, groups map[string]*accountGroup, readings []Reading, usage []Usage, issues []UsageIssue) []Account {
+	issues = slices.Clone(issues)
+	for _, row := range usage {
+		if row.AccountHash == "" && !row.Daily {
+			issues = append(issues, UsageIssue{Kind: IssueUnassigned, Device: row.Device, Provider: usageProvider(row), Model: row.Model,
+				From: row.Start, Through: row.Start.Add(usageBucket)})
+		}
+	}
+	issueIndex := indexUsageIssues(issues)
 	byLogin := map[string][]*accountGroup{}
 	for _, group := range groups {
 		if group.login != "" {
@@ -229,7 +243,7 @@ func projectGroups(now time.Time, groups map[string]*accountGroup, readings []Re
 	}
 	accounts := make([]Account, 0, len(groups))
 	for _, group := range groups {
-		item := group.account(now, byLogin[group.login])
+		item := group.account(now, byLogin[group.login], issueIndex)
 		for _, window := range item.Windows {
 			if c := window.EstimateContext; c != nil && c.Kind == EstimateFirst &&
 				(item.Hash == "" || hasPriorEvidence(item, window, readings, usage)) {
@@ -251,8 +265,8 @@ func projectGroups(now time.Time, groups map[string]*accountGroup, readings []Re
 }
 
 // Current returns the open segment of each window.
-func Current(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage) []Account {
-	accounts := Project(now, readings, segmentUsage, totalUsage)
+func Current(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage, issues ...UsageIssue) []Account {
+	accounts := Project(now, readings, segmentUsage, totalUsage, issues...)
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
 		open := make([]Estimate, 0, len(account.Windows))
@@ -340,7 +354,7 @@ func (g *accountGroup) remember(id, name string) {
 	}
 }
 
-func (g *accountGroup) account(now time.Time, peers []*accountGroup) Account {
+func (g *accountGroup) account(now time.Time, peers []*accountGroup, issues usageIssueIndex) Account {
 	account := Account{Provider: g.provider, Hash: g.hash, Label: g.label()}
 	type namedDevice struct{ id, name string }
 	links := make([]namedDevice, 0, len(g.devices))
@@ -405,7 +419,7 @@ func (g *accountGroup) account(now time.Time, peers []*accountGroup) Account {
 		slices.SortFunc(g.segment, func(a, b Usage) int { return a.Start.Compare(b.Start) })
 	}
 	for _, id := range order {
-		windows := g.estimateWindows(now, splitSegments(byWindow[id]), amounts[id], peers)
+		windows := g.estimateWindows(now, splitSegments(byWindow[id]), amounts[id], peers, issues)
 		if ambiguousQoder {
 			for i := range windows {
 				windows[i].Valuation = nil
@@ -560,7 +574,7 @@ func (g *accountGroup) label() string {
 
 // Rows are time-ordered within an account. Restrict each cycle to its own
 // buckets so a long history is not scanned again for every meter movement.
-func cycleUsage(rows []Usage, segments []quotaCycle, i int) []Usage {
+func cycleUsage(rows []Usage, segments []quotaCycle, i int, asOf time.Time) ([]Usage, []UsageIssue) {
 	cycle := segments[i]
 	first, until := cycle.readings[0].At, cycle.last().At
 	from := first
@@ -588,12 +602,33 @@ func cycleUsage(rows []Usage, segments []quotaCycle, i int) []Usage {
 			until = next
 		}
 	}
-	if until.Sub(from) < usageBucket {
-		return nil
+	if asOf.Before(until) {
+		until = asOf
 	}
-	lower := sort.Search(len(rows), func(j int) bool { return !rows[j].Start.Before(from) })
-	upper := sort.Search(len(rows), func(j int) bool { return rows[j].Start.Add(usageBucket).After(until) })
-	return rows[lower:upper]
+	if !from.Before(until) {
+		return nil, nil
+	}
+	overlapStart := sort.Search(len(rows), func(j int) bool { return rows[j].Start.Add(usageBucket).After(from) })
+	overlapEnd := sort.Search(len(rows), func(j int) bool { return !rows[j].Start.Before(until) })
+	lower := sort.Search(overlapEnd-overlapStart, func(j int) bool { return !rows[overlapStart+j].Start.Before(from) }) + overlapStart
+	upper := sort.Search(overlapEnd-lower, func(j int) bool { return rows[lower+j].Start.Add(usageBucket).After(until) }) + lower
+	var edges []UsageIssue
+	for _, boundaryRows := range [][]Usage{rows[overlapStart:lower], rows[upper:overlapEnd]} {
+		for _, row := range boundaryRows {
+			if !row.hasMeterUsage() {
+				continue
+			}
+			start, end := row.Start, row.Start.Add(usageBucket)
+			if start.Before(from) {
+				start = from
+			}
+			if end.After(until) {
+				end = until
+			}
+			edges = append(edges, UsageIssue{Kind: IssueBucketBoundary, From: start, Through: end})
+		}
+	}
+	return rows[lower:upper], edges
 }
 
 func attributedUsage(usage []Usage, hash string) []Usage {
@@ -607,7 +642,7 @@ func attributedUsage(usage []Usage, hash string) []Usage {
 	return slices.DeleteFunc(slices.Clone(usage), unassigned)
 }
 
-func (g *accountGroup) estimateWindows(now time.Time, segments []quotaCycle, amounts []Reading, peers []*accountGroup) []Estimate {
+func (g *accountGroup) estimateWindows(now time.Time, segments []quotaCycle, amounts []Reading, peers []*accountGroup, issues usageIssueIndex) []Estimate {
 	last := len(segments) - 1
 	latest := segments[last].last()
 	asOf := latest.usageThrough(now)
@@ -617,11 +652,17 @@ func (g *accountGroup) estimateWindows(now time.Time, segments []quotaCycle, amo
 		until = time.Unix(bucketUnix(asOf), 0)
 	}
 	usage := usageForWindow(g.provider, latest.WindowID, g.segment, until)
-	meterUsage := attributedUsage(usage, latest.AccountHash)
+	// Leave the straddling bucket visible to the estimator as coverage
+	// evidence. Its amounts are only used if a cycle can contain it safely.
+	meterUsage := attributedUsage(usageForWindow(g.provider, latest.WindowID, g.segment, time.Time{}), latest.AccountHash)
 	windows := make([]Estimate, len(segments))
 	open := &windows[last]
 	basis := &WindowBasis{}
-	measureCycles(segments, meterUsage, g.unlinked)
+	devices := make(map[string]bool, len(g.devices))
+	for device := range g.devices {
+		devices[device] = true
+	}
+	measureCycles(asOf, segments, meterUsage, g.unlinked, devices, issues)
 	for i := last; i >= 0; i-- {
 		segment := segments[i].readings
 		measured := segments[i].samples
@@ -629,13 +670,13 @@ func (g *accountGroup) estimateWindows(now time.Time, segments []quotaCycle, amo
 		if i > 0 {
 			priorReadingAt = segments[i-1].last().At
 		}
-		window := estimateSegment(now, segments[i], usage, i < last, priorReadingAt)
+		window := estimateSegment(now, segments[i], usage, meterUsage, i < last, priorReadingAt)
 		windows[i] = window
 		switch {
 		case i == last:
 			basis.Current = windowCycle(segment, measured)
 			open.Basis = basis
-			open.Models = PlannerModelUsage(asOf, g.provider, meterUsage)
+			open.Models = PlannerModelUsage(asOf, g.provider, attributedUsage(usage, latest.AccountHash))
 		case i == last-1:
 			cycle := windowCycle(segment, measured)
 			basis.Previous = &cycle
@@ -645,7 +686,7 @@ func (g *accountGroup) estimateWindows(now time.Time, segments []quotaCycle, amo
 			})
 		}
 	}
-	open.estimate(now, segments, amounts, peers)
+	open.estimate(now, segments, amounts, peers, issues)
 	if value := open.Valuation; value != nil {
 		open.FullTokens, open.FullCostMicros = value.FullTokens, value.FullCostMicros
 		open.RemainTokens, open.RemainCostMicros = value.Tokens, value.CostMicros
@@ -671,7 +712,7 @@ func windowCycle(segment []Reading, samples []MeterSample) WindowCycle {
 	return cycle
 }
 
-func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool, priorReadingAt time.Time) Estimate {
+func estimateSegment(now time.Time, cycle quotaCycle, usage, meterUsage []Usage, closed bool, priorReadingAt time.Time) Estimate {
 	readings := cycle.readings
 	official := readings[0].Device
 	officialAt := readings[0].At
@@ -691,11 +732,15 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool
 	if span < 0 {
 		span = 0
 	}
-	start, end := bucketUnix(first.At), bucketUnix(last.At)
+	start := bucketUnix(first.At)
+	through := last.At
+	if now.Before(through) {
+		through = now
+	}
 	var tokens, cost int64
 	for _, row := range usage {
 		sec := row.Start.UTC().Unix()
-		if sec < start || sec > end {
+		if sec < start || row.Start.Add(usageBucket).After(through) {
 			continue
 		}
 		tokens += row.Tokens
@@ -707,23 +752,34 @@ func estimateSegment(now time.Time, cycle quotaCycle, usage []Usage, closed bool
 		TimeProgress: timeProgress(now, last, closed), OfficialUsed: &used, ObservedSpan: &observed,
 		PartialStart: first.Used >= minSpan, Tokens: tokens, CostMicros: cost,
 		RemainingPercent: &remaining, Conflict: cycle.conflict, ReviewedThrough: cycle.last().agyReviewedThrough,
+		Coalesced: last.agyCoalesced,
 		ReadingAt: last.At, ResetAt: last.ResetAt,
 	}
 	if !closed {
 		estimate.RecordedUsage = recordedWindowUsage(now, readings[0], last, priorReadingAt, usage)
-	}
-	if closed && !cycle.conflict && verifiedCycle(last, readings) {
-		if value := currentWindowValuation(remaining, cycle.samples); value != nil {
-			estimate.FullTokens, estimate.FullCostMicros = value.FullTokens, value.FullCostMicros
+		for _, issue := range cycle.usageIssues {
+			if issue.Kind.excludesTokens() {
+				estimate.Incomplete = true
+				if estimate.RecordedUsage != nil && issue.overlaps(estimate.RecordedUsage.From, estimate.RecordedUsage.Through) {
+					estimate.RecordedUsage.Partial = true
+				}
+			}
 		}
 	}
-	costs := costsInSamples(completePercentageSamples(cycle.samples))
-	if costs.count > 0 {
-		estimate.WorthMedianMicros = roundedCount(costs.median * 100 / percentStep)
-		estimate.WorthMeanMicros = roundedCount(costs.mean * 100 / percentStep)
-		estimate.WorthSlices = costs.count
+	if !cycle.conflict {
+		if value := currentWindowValuation(remaining, cycle.samples); value != nil {
+			if closed {
+				estimate.FullTokens, estimate.FullCostMicros = value.FullTokens, value.FullCostMicros
+			}
+			estimate.WorthMedianMicros = value.FullCostMicros
+			for _, sample := range completePercentageSamples(cycle.samples) {
+				if percentageCost(sample) != nil {
+					estimate.WorthSlices++
+				}
+			}
+		}
 	}
-	if spent, ok := spentWorth(readings, usage); ok && !cycle.conflict && verifiedCycle(last, readings) {
+	if spent, ok := spentWorth(through, readings, meterUsage, cycle.usageIssues...); ok && !cycle.conflict && verifiedCycle(last, readings) {
 		estimate.WorthMedianMicros = &spent
 		estimate.WorthMeanMicros = nil
 		estimate.WorthSlices = 0
@@ -745,7 +801,7 @@ type quotaCycle struct {
 	earliestReset, latestReset time.Time
 	samples                    []MeterSample
 	conflict                   bool
-	unconfirmedJump            bool
+	usageIssues                []UsageIssue
 }
 
 func (c quotaCycle) last() Reading { return c.readings[len(c.readings)-1] }
@@ -826,6 +882,7 @@ func splitSegments(readings []Reading) []quotaCycle {
 	sorted := append([]Reading(nil), readings...)
 	sortReadings(sorted)
 	sorted = reviewAntigravityReadings(sorted)
+	sorted = mergeAntigravitySecond(sorted)
 	seen := map[string]seenReading{}
 	var segments []quotaCycle
 	var period time.Duration
@@ -974,7 +1031,7 @@ func bucketUnix(at time.Time) int64 {
 // Assign groups machines for the provider page. Antigravity uses the account
 // evidence supplied by the source or the report. Other providers can use saved
 // labels and the single login observed on a device.
-func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage, labels map[string]string) []Account {
+func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage, labels map[string]string, issues ...UsageIssue) []Account {
 	latest := map[string]struct {
 		hash string
 		at   time.Time
@@ -1089,14 +1146,14 @@ func Assign(now time.Time, readings []Reading, segmentUsage, totalUsage []Usage,
 	for _, row := range totalUsage {
 		ensure(usageProvider(row), row.Device, row.AccountHash).addTotal(row)
 	}
-	return projectGroups(now, groups, readings, segmentUsage)
+	return projectGroups(now, groups, readings, segmentUsage, issues)
 }
 
 // spentWorth is the included quota once the meter has been seen reaching 100%.
 // The amount is the recorded cost from the window start until the first full
 // reading. Spend after that is the balance, and a bar that was already full
 // when first observed is not priced from whatever happened earlier.
-func spentWorth(readings []Reading, usage []Usage) (int64, bool) {
+func spentWorth(asOf time.Time, readings []Reading, usage []Usage, issues ...UsageIssue) (int64, bool) {
 	series := make([]Reading, 0, len(readings))
 	for _, reading := range readings {
 		if reading.HasPercent {
@@ -1121,12 +1178,24 @@ func spentWorth(readings []Reading, usage []Usage) (int64, bool) {
 		}
 		high = reading.Used
 	}
-	if !found || filled.ResetAt.IsZero() || filled.Duration <= 0 {
+	if !found || filled.At.After(asOf) || filled.ResetAt.IsZero() || filled.Duration <= 0 {
 		return 0, false
 	}
 	start := filled.ResetAt.Add(-filled.Duration)
 	if !start.Before(filled.At) {
 		return 0, false
+	}
+	for _, issue := range issues {
+		if issue.excludesCost() && issue.overlaps(start, filled.At) {
+			return 0, false
+		}
+	}
+	for _, row := range usage {
+		end := row.Start.Add(usageBucket)
+		if row.hasMeterUsage() && row.Start.Before(filled.At) && end.After(start) &&
+			(row.Start.Before(start) || end.After(filled.At)) {
+			return 0, false
+		}
 	}
 	measured := usageBetween(start, filled.At, usage, true)
 	if measured.unpriced || measured.cost < 1 {

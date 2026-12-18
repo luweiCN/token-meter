@@ -3,15 +3,24 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
+
+	"github.com/luweiCN/token-meter/internal/windowusage"
 )
 
 type accountingDay struct {
 	Day   string `json:"day"`
 	Start int64  `json:"start"`
 	End   int64  `json:"end"`
+}
+
+func (d accountingDay) validFor(date time.Time) bool {
+	return d.Start < d.End && d.Start >= date.Unix()-14*3600 && d.Start <= date.Unix()+12*3600 &&
+		d.End >= date.Unix()+10*3600 && d.End <= date.Unix()+36*3600
 }
 
 func accountingDayAt(bounds []accountingDay, start int64) (accountingDay, bool) {
@@ -35,9 +44,7 @@ func validAccountingDays(s Snapshot) bool {
 	}
 	for i, d := range s.DayBounds {
 		t, err := time.Parse(time.DateOnly, d.Day)
-		if err != nil || !dates[d.Day] || d.Start >= d.End ||
-			d.Start < t.Unix()-14*3600 || d.Start > t.Unix()+12*3600 ||
-			d.End < t.Unix()+10*3600 || d.End > t.Unix()+36*3600 ||
+		if err != nil || !dates[d.Day] || !d.validFor(t) ||
 			(i > 0 && (s.DayBounds[i-1].Day >= d.Day || s.DayBounds[i-1].End > d.Start)) {
 			return false
 		}
@@ -75,18 +82,21 @@ type usageDayKey struct{ date, agent, model string }
 
 type usageDay struct {
 	Bucket
-	start, end   time.Time
-	bounded      bool
-	duplicate    bool
-	ambiguous    bool
-	uncertain    bool
-	baseline     Counts // fine portion when the daily bucket was generated
-	proven       bool
-	fine         Counts // portion actually received, after replacements and deletions
-	remainder    Counts
-	calendarOnly bool
-	staleFine    bool
-	partial      bool
+	start, end      time.Time
+	bounded         bool
+	duplicate       bool
+	ambiguous       bool
+	uncertain       bool
+	baseline        Counts // fine portion when the daily bucket was generated
+	proven          bool
+	fine            Counts // portion actually received, after replacements and deletions
+	timedNoTokens   int64
+	timedWithTokens int64
+	timedEvidence   bool
+	remainder       Counts
+	calendarOnly    bool
+	staleFine       bool
+	partial         bool
 }
 
 type fineObservation struct {
@@ -160,6 +170,9 @@ func (c *sourceCoverage) record(row historyFine) (fineObservation, error) {
 	if bound, ok := accountingDayAt(c.DayBounds, row.Start); ok {
 		f.first, f.last = bound.Day, bound.Day
 		f.day = c.days[usageDayKey{f.first, row.Agent, row.Model}]
+		if f.day != nil {
+			f.day.timedEvidence = true
+		}
 	} else {
 		start := time.Unix(row.Start, 0).UTC()
 		last := start.Add(14*time.Hour + 5*time.Minute - time.Nanosecond).Format(time.DateOnly)
@@ -172,6 +185,7 @@ func (c *sourceCoverage) record(row historyFine) (fineObservation, error) {
 				}
 				f.last = date
 				if d := c.days[usageDayKey{date, row.Agent, row.Model}]; d != nil {
+					d.timedEvidence = true
 					if f.day != nil {
 						f.day.ambiguous, d.ambiguous, f.ambiguous = true, true, true
 					}
@@ -190,10 +204,128 @@ func (c *sourceCoverage) record(row historyFine) (fineObservation, error) {
 		if f.day.fine, ok = f.day.fine.checkedSum(row.counts()); !ok {
 			return f, errors.New("daily totals exceed supported range")
 		}
+		if row.Events == 1 {
+			if row.counts().tokens() > 0 {
+				f.day.timedWithTokens++
+			} else if row.CostMicros > 0 || row.UnknownCost > 0 {
+				f.day.timedNoTokens++
+			}
+		}
 	} else {
 		c.partial = true
 	}
 	return f, nil
+}
+
+const quotaScanFailuresKey = "usage.scanFailureKinds"
+
+func recordQuotaScanFailures(tx *sql.Tx, kinds []string) error {
+	if len(kinds) == 0 {
+		_, err := tx.Exec("DELETE FROM settings WHERE k=?", quotaScanFailuresKey)
+		return err
+	}
+	slices.Sort(kinds)
+	data, err := json.Marshal(kinds)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT OR REPLACE INTO settings(k,v) VALUES(?,?)", quotaScanFailuresKey, string(data))
+	return err
+}
+
+func (s *Store) windowCoverageIssues(ctx context.Context, tx *sql.Tx, c *sourceCoverage) ([]windowusage.UsageIssue, error) {
+	var issues []windowusage.UsageIssue
+	localizedSync := false
+	for _, d := range c.days {
+		provider := windowusage.ProviderForAgent(d.Agent)
+		if provider == "" {
+			provider = d.Agent
+		}
+		scope := windowusage.UsageIssue{Device: c.Origin, Provider: provider, Model: d.Model, From: d.start, Through: d.end}
+		add := func(kind windowusage.Issue, tokenOnly bool) {
+			finding := scope
+			finding.Kind, finding.TokenOnly = kind, tokenOnly
+			issues = append(issues, finding)
+		}
+		if !d.bounded || d.uncertain || d.ambiguous {
+			add(windowusage.IssueDayBoundary, false)
+		}
+		behindDay := c.behind && d.proven && d.fine != d.baseline && !d.ambiguous
+		if behindDay {
+			add(windowusage.IssueSyncGap, false)
+			localizedSync = true
+		}
+		unplaced := d.remainder.fineFields()
+		if d.ambiguous || d.uncertain || !d.bounded || behindDay {
+			unplaced = Counts{}
+			if d.proven && !c.behind {
+				unplaced, _ = d.Counts.fineFields().withoutFine(d.baseline)
+			} else if !d.timedEvidence && !c.behind {
+				unplaced = d.Counts.fineFields()
+			}
+		}
+		if unplaced.Events != 0 || unplaced.tokens() != 0 {
+			add(windowusage.IssueMissingUsage, false)
+		} else if unplaced.CostMicros != 0 || unplaced.UnknownCost != 0 {
+			add(windowusage.IssueMissingPrice, false)
+		}
+		if !c.behind && d.proven && c.applied == c.UsageProjection.Through && d.bounded && !d.ambiguous && d.fine != d.baseline {
+			expected, have := d.baseline, d.fine
+			if expected.Events != have.Events || expected.tokens() != have.tokens() {
+				add(windowusage.IssueMissingUsage, false)
+			} else {
+				add(windowusage.IssueMissingPrice, false)
+			}
+		}
+		if c.unlocatedMissingTokens(d) {
+			add(windowusage.IssueMissingUsage, true)
+		}
+	}
+	if c.Revision == 0 || c.behind && (!localizedSync || c.UsageProjection.Unmapped) {
+		issue := windowusage.UsageIssue{Kind: windowusage.IssueSyncGap, Device: c.Origin}
+		if c.Observed != 0 {
+			issue.Through = time.Unix(c.Observed, 0).UTC()
+		}
+		issues = append(issues, issue)
+	}
+	if c.PartialSources == 0 {
+		return issues, nil
+	}
+	var kinds []string
+	if c.Origin == s.id {
+		var raw string
+		err := tx.QueryRowContext(ctx, "SELECT v FROM settings WHERE k=?", quotaScanFailuresKey).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && json.Unmarshal([]byte(raw), &kinds) != nil {
+			kinds = nil
+		}
+	}
+	if len(kinds) != c.PartialSources {
+		kinds = []string{""}
+	}
+	for _, kind := range slices.Compact(kinds) {
+		provider := windowusage.ProviderForAgent(kind)
+		if provider == "" {
+			provider = kind
+		}
+		issues = append(issues, windowusage.UsageIssue{Kind: windowusage.IssueScanFailed, Device: c.Origin, Provider: provider})
+	}
+	return issues, nil
+}
+
+func (c *sourceCoverage) unlocatedMissingTokens(d *usageDay) bool {
+	unknown := d.Counts.UnknownTokens
+	if p := c.UsageProjection; p != nil && c.applied > p.Through && d.proven && d.bounded && !d.ambiguous && d.fine != d.baseline {
+		// The original aggregate counted missing tokens at publication.
+		// Corrections replace its timed portion. Bound unresolved events
+		// by the effective remainder and the current timed evidence.
+		untimed := min(unknown, d.remainder.Events)
+		possibleTimed := d.fine.Events - d.timedWithTokens
+		unknown = untimed + min(unknown-untimed, possibleTimed)
+	}
+	return unknown > d.timedNoTokens
 }
 
 // When the cursor has crossed the signed projection, replace its original

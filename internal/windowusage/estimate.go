@@ -21,6 +21,7 @@ type EstimateContext struct {
 	From     string           `json:"from,omitempty"`
 	Through  string           `json:"through,omitempty"`
 	Previous *PreviousReading `json:"previous,omitempty"`
+	Issues   []Issue          `json:"issues,omitempty"`
 }
 
 type PreviousReading struct {
@@ -53,9 +54,10 @@ func differentPeriod(a, b Reading) bool {
 
 // Only the estimate may look outside its presentation group. Use the same
 // split and attribution rules as Project, at this group's observation time.
-func loginHistory(latest Reading, groups []*accountGroup) ([]quotaCycle, []Reading) {
+func loginHistory(latest Reading, groups []*accountGroup, issues usageIssueIndex) ([]quotaCycle, []Reading) {
 	var readings, amounts []Reading
 	var usage []Usage
+	devices := map[string]bool{}
 	for _, group := range groups {
 		for _, r := range group.readings {
 			if r.Provider != latest.Provider || r.AccountHash != latest.AccountHash || r.At.After(latest.At) {
@@ -69,26 +71,33 @@ func loginHistory(latest Reading, groups []*accountGroup) ([]quotaCycle, []Readi
 			}
 			if r.HasPercent {
 				readings = append(readings, r)
+				devices[r.Device] = true
 			} else if r.Balance != "" {
 				amounts = append(amounts, r)
 			}
 		}
 		for _, row := range group.segment {
 			if row.AccountHash == latest.AccountHash && usageProvider(row) == latest.Provider &&
-				!row.Start.Add(usageBucket).After(latest.At) && ModelMatchesWindow(latest.Provider, latest.WindowID, row.Model) {
+				row.Start.Before(latest.At) && ModelMatchesWindow(latest.Provider, latest.WindowID, row.Model) {
 				usage = append(usage, row)
+				devices[row.Device] = true
 			}
 		}
 	}
 	slices.SortFunc(usage, func(a, b Usage) int { return a.Start.Compare(b.Start) })
 	cycles := splitSegments(readings)
-	measureCycles(cycles, usage, false)
+	measureCycles(latest.At, cycles, usage, false, devices, issues)
 	return cycles, amounts
 }
 
-func measureCycles(cycles []quotaCycle, usage []Usage, unlinked bool) {
+func measureCycles(asOf time.Time, cycles []quotaCycle, usage []Usage, unlinked bool, devices map[string]bool, issues usageIssueIndex) {
 	for i := range cycles {
 		c := &cycles[i]
+		var prior time.Time
+		if i > 0 {
+			prior = cycles[i-1].last().At
+		}
+		c.usageIssues = c.issuesFor(c.last(), prior, devices, issues)
 		c.conflict = cycleConflict(*c)
 		if i > 0 && !cycles[i-1].last().At.Before(c.readings[0].At) {
 			// The unassigned group may contain independent subscriptions.
@@ -100,19 +109,18 @@ func measureCycles(cycles []quotaCycle, usage []Usage, unlinked bool) {
 			}
 		}
 		if len(c.readings) > 1 && c.anchored() {
-			c.samples = percentageSamples(c.readings, cycleUsage(usage, cycles, i))
+			rows, edges := cycleUsage(usage, cycles, i, asOf)
+			c.samples = percentageSamples(c.readings, rows, append(edges, c.usageIssues...)...)
 		}
 	}
 	markCodexSameResetRegressions(cycles)
 	for i := range cycles {
 		c := &cycles[i]
-		if c.conflict || !verifiedCycle(c.last(), c.readings) {
+		c.conflict = c.conflict || !verifiedCycle(c.last(), c.readings)
+		if c.conflict {
 			for j := range c.samples {
-				c.samples[j].CostExcluded = c.samples[j].CostMicros != nil
-				c.samples[j].TokenExcluded = c.samples[j].Tokens != nil
+				c.samples[j].addIssue(IssueReadingConflict)
 			}
-		} else {
-			c.unconfirmedJump = markUnconfirmedPercentageSamples(c.samples)
 		}
 	}
 }
@@ -327,11 +335,23 @@ func (c *EstimateContext) observePrevious(r, latest Reading) {
 	}
 }
 
-func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Reading, peers []*accountGroup) {
+func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Reading, peers []*accountGroup, issues usageIssueIndex) {
 	context := &EstimateContext{Kind: EstimateUnavailable}
 	open.EstimateContext = context
 	current := history[len(history)-1]
 	latest := current.last()
+	for _, issue := range current.usageIssues {
+		context.Issues = addIssues(context.Issues, issue.Kind)
+	}
+	for _, sample := range current.samples {
+		context.Issues = addIssues(context.Issues, sample.Issues...)
+	}
+	if open.Conflict {
+		context.Issues = addIssues(context.Issues, IssueReadingConflict)
+	}
+	if latest.AccountHash == "" {
+		context.Issues = addIssues(context.Issues, IssueUnassigned)
+	}
 	if latest.AccountHash == "" || latest.At.After(now) || open.Conflict ||
 		(!open.ResetAt.IsZero() && !now.Before(open.ResetAt)) {
 		return
@@ -346,7 +366,7 @@ func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Re
 		if !verifiedCycle(latest, current.readings) {
 			return
 		}
-		history, amounts = loginHistory(latest, peers)
+		history, amounts = loginHistory(latest, peers, issues)
 		if len(history) == 0 {
 			return
 		}
@@ -355,6 +375,10 @@ func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Re
 	head := history[last]
 	if head.conflict || !head.last().At.Equal(latest.At) || !verifiedCycle(latest, head.readings) ||
 		head.readings[0].At.After(current.readings[0].At) || (!head.earliestReset.IsZero() && !now.Before(head.earliestReset)) {
+		if head.conflict || !verifiedCycle(latest, head.readings) {
+			context.Issues = addIssues(context.Issues, IssueReadingConflict)
+			open.Conflict = true
+		}
 		return
 	}
 	var periodChange time.Time
@@ -377,14 +401,14 @@ func (open *Estimate) estimate(now time.Time, history []quotaCycle, amounts []Re
 	}
 	if value := currentWindowValuation(latest.Remaining, current.samples); value != nil {
 		open.Valuation, context.Kind = value, EstimateCurrent
-	} else if last == 0 && len(amounts) == 0 && head.readings[0].At.Equal(latest.At) &&
+		context.From, context.Through = value.sampleRange()
+	} else if len(context.Issues) == 0 && last == 0 && len(amounts) == 0 && head.readings[0].At.Equal(latest.At) &&
 		(latest.Provider != "antigravity" || AntigravityWindowPool(latest.WindowID) != "") &&
 		latest.Duration > 0 && !latest.ResetAt.IsZero() && !start.After(latest.At) {
 		context.Kind = EstimateFirst
 	}
 	// The history search is independent of the number of charted cycles.
-	canBorrow := open.Valuation == nil && !current.unconfirmedJump && !head.unconfirmedJump &&
-		latest.Duration > 0 && head.anchored()
+	canBorrow := open.Valuation == nil && latest.Duration > 0 && head.anchored()
 	for i := last - 1; i >= 0; i-- {
 		if !history[i].readings[0].At.After(periodChange) || !open.considerHistory(latest, history[i+1], history[i], canBorrow) {
 			break
@@ -421,13 +445,18 @@ func (open *Estimate) considerHistory(latest Reading, next, cycle quotaCycle, ca
 	}
 	// The original sample structs belong to basis.previous / basis.earlier.
 	// Only the projection carries historical markers. Model rows stay read-only.
-	value.Samples = slices.DeleteFunc(slices.Clone(value.Samples), func(s MeterSample) bool {
-		return (s.Tokens == nil || s.TokenExcluded) && (s.CostMicros == nil || s.CostExcluded)
-	})
+	value.SegmentComparison = nil
+	context.From, context.Through = value.sampleRange()
+	var used []MeterSample
 	for i := range value.Samples {
-		value.Samples[i].Historical = true
+		sample := &value.Samples[i]
+		if sample == value.costSample || sample == value.tokenSample {
+			historical := *sample
+			historical.Historical = true
+			used = append(used, historical)
+		}
 	}
-	context.From, context.Through = value.Samples[0].FromAt, value.Samples[len(value.Samples)-1].ToAt
+	value.Samples = used
 	open.Valuation, context.Kind = value, EstimateHistorical
 	return false
 }

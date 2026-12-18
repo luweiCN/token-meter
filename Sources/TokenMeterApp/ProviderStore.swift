@@ -27,6 +27,7 @@ struct PeakPricingRow: Equatable, Identifiable {
 final class ProviderStore: ObservableObject {
     @Published private(set) var providerSnapshots: [ProviderUsageSnapshot] = []
     @Published private(set) var codexSnapshotAccount: String?
+    @Published private var antigravitySnapshotAccount: String?
     var localDeviceID: String? { quotaReport?.localDevice }
     @Published private(set) var notificationAuthorizationState: UsageNotificationAuthorizationState = .unknown
     @Published private(set) var settingsSnapshot: SettingsSnapshot?
@@ -273,8 +274,13 @@ final class ProviderStore: ObservableObject {
         if fromFileChange { refreshQuotaReport(force: true) }
         guard let reading, generation == readGeneration else { return }
         if codexSnapshotAccount != reading.codexAccount { codexSnapshotAccount = reading.codexAccount }
+        if antigravitySnapshotAccount != reading.antigravityAccount { antigravitySnapshotAccount = reading.antigravityAccount }
         let current = reading.snapshots
-        guard current != providerSnapshots else { return }
+        guard current != providerSnapshots else {
+            // The ledger can fill in segment usage while the provider reading stays the same.
+            if !fromFileChange { refreshQuotaReport() }
+            return
+        }
 
         let events = UsageNotificationEventDetector.events(previous: providerSnapshots,
             current: current.filter { isProviderEnabled($0.providerId) },
@@ -289,8 +295,12 @@ final class ProviderStore: ObservableObject {
     }
 
     func quotaEstimate(for snapshot: ProviderUsageSnapshot, pool: String? = nil) -> PopoverQuotaEstimate? {
-        quotaReport?.estimate(for: snapshot, settings: settingsSnapshot,
-                              accountHash: snapshot.providerId == "codex" ? codexSnapshotAccount : nil, pool: pool)
+        let account = switch snapshot.providerId {
+        case "codex": codexSnapshotAccount
+        case "antigravity": antigravitySnapshotAccount
+        default: nil as String?
+        }
+        return quotaReport?.estimate(for: snapshot, settings: settingsSnapshot, accountHash: account, pool: pool)
     }
 
     func refreshQuotaReport(force: Bool = false) {

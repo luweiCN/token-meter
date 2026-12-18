@@ -58,15 +58,9 @@ struct MenuBarStrings: Equatable {
         self("\(count) 个会话", "\(count) \(count == 1 ? "session" : "sessions")")
     }
 
-    func quotaComparison(_ comparison: PopoverQuotaComparison) -> String {
-        let delta = (comparison.deltaPercent / 100).formatted(
-            .percent.locale(locale).precision(.fractionLength(0...1)).sign(strategy: .always(includingZero: false))
-        )
-        if !comparison.isStable {
-            let rounds = comparison.referenceRounds
-            return self("较近 \(rounds) 轮 \(delta)", "\(delta) vs \(rounds)-round avg.")
-        }
-        return self("稳定 \(delta)", "Stable \(delta)")
+    func quotaComparison(_ comparison: QuotaSegmentComparison) -> String {
+        let delta = comparison.formattedDelta(locale: locale)
+        return self("较上段 \(delta)", "\(delta) vs. prior segment")
     }
 
     func quotaHistory(dates: [Date], shortWindow: Bool, expanded: Bool) -> String {

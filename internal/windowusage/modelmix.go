@@ -83,7 +83,7 @@ func recordedWindowUsage(now time.Time, first, latest Reading, priorReadingAt ti
 	}
 	byModel := make(map[string]*totals)
 	for _, row := range usage {
-		if row.Daily || row.Start.Before(from) || !row.Start.Before(until) || row.Tokens <= 0 {
+		if row.Daily || row.Start.Before(from) || !row.Start.Before(until) || (row.Tokens <= 0 && row.CostMicros <= 0 && row.UnknownCost == 0) {
 			continue
 		}
 		model := usageModelName(latest.Provider, row.Model)

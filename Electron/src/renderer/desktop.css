@@ -311,7 +311,7 @@
   content: '·'; margin-inline: 5px; font-weight: 400;
 }
 .tm-quota-amount:empty, .tm-quota-window-foot:empty, .tm-quota-extras:empty { display: none; }
-.tm-quota-window > .tm-warn { font-weight: 500; }
+.tm-quota-window > .tm-warn { font-weight: 500; overflow-wrap: anywhere; }
 @container quota (max-width: 314px) {
   .tm-quota-reset { font-size: 10px; }
   .tm-quota-amount .tm-quota-available { font-family: var(--font); }
@@ -415,6 +415,8 @@
 .tm-detail-metrics strong { font-size: 16px; font-weight: 700; }
 .tm-quota-sheet .tm-detail-metrics .tm-panel { gap: 4px; padding: 9px; overflow-wrap: normal; }
 .tm-quota-sheet .tm-detail-metrics strong { font-size: 14px; white-space: nowrap; }
+.tm-quota-sheet .tm-segment-comparison .tm-panel { gap: 3px; padding: 9px 11px; overflow-wrap: anywhere; }
+.tm-quota-sheet .tm-segment-comparison strong { font-size: 16px; white-space: normal; }
 .tm-detail-metrics span { font-size: 10px; }
 .tm-detail-section { display: grid; gap: 6px; min-width: 0; }
 .tm-quota-sheet .tm-detail-section h3 { font-size: 12px; font-weight: 600; }

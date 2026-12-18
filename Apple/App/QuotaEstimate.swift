@@ -5,14 +5,10 @@ private var tokenUnit: String { mobileText(" Token", " tokens") }
 private var unknownPrice: String { mobileText("API 价格未知", "API price unknown") }
 
 struct QuotaEstimateSummary: View {
-    enum ComparisonSource {
-        case compute
-        case precomputed(QuotaComparison?)
-    }
-
     private enum OverviewBadge {
         case history
-        case comparison(QuotaComparison)
+        case comparison(QuotaSegmentComparison)
+        case warning(String)
         case danger
     }
 
@@ -22,7 +18,6 @@ struct QuotaEstimateSummary: View {
     var wide = false
     var narrow = false
     var cached = false
-    var comparison: ComparisonSource = .compute
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .title) private var overviewScale: CGFloat = 10
     @ScaledMetric(relativeTo: .largeTitle) private var overviewBadgeScale: CGFloat = 9
@@ -44,6 +39,8 @@ struct QuotaEstimateSummary: View {
                 }
             }
             .monospacedDigit()
+        } else if !window.issueCodes.isEmpty {
+            badge
         } else if window.hasUnknownPrice {
             Text(unknownPrice).font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.warning)
         } else if let previous = window.previousReading {
@@ -65,11 +62,8 @@ struct QuotaEstimateSummary: View {
 
     private var overviewBadgeKind: OverviewBadge? {
         if window.usesHistory { return .history }
-        let resolved: QuotaComparison? = switch comparison {
-        case .compute: QuotaComparison(window.basis)
-        case .precomputed(let value): value
-        }
-        if let resolved { return .comparison(resolved) }
+        if let comparison = window.segmentComparison(at: date) { return .comparison(comparison) }
+        if let warning = quotaIssueLabels(window.issueCodes).first { return .warning(warning) }
         if QuotaHealth(window, at: date) == .danger { return .danger }
         return nil
     }
@@ -202,6 +196,8 @@ struct QuotaEstimateSummary: View {
                        ink: MeterColors.secondary, compact: !wide)
         case .comparison(let comparison):
             comparisonBadge(comparison, size: overviewBadgeSize, radius: wide ? 5 : 4, compact: !wide)
+        case .warning(let warning):
+            MeterBadge(title: warning, tone: .warning, size: overviewBadgeSize, radius: wide ? 5 : 4, compact: !wide)
         case .danger:
             MeterBadge(title: tr("低余量"), tone: .danger, size: overviewBadgeSize,
                        radius: wide ? 5 : 4, compact: !wide)
@@ -236,19 +232,18 @@ struct QuotaEstimateSummary: View {
     @ViewBuilder private var badge: some View {
         if window.usesHistory {
             MeterBadge(title: historyLabel, size: 10, radius: 5, ink: MeterColors.secondary)
-        } else if let comparison = QuotaComparison(window.basis) {
+        } else if let comparison = window.segmentComparison(at: date) {
             comparisonBadge(comparison)
+        } else if let warning = quotaIssueLabels(window.issueCodes).first {
+            MeterBadge(title: warning, tone: .warning, size: 10, radius: 5)
         }
     }
 
-    private func comparisonBadge(_ comparison: QuotaComparison, size: CGFloat = 10,
+    private func comparisonBadge(_ comparison: QuotaSegmentComparison, size: CGFloat = 10,
                                  radius: CGFloat = 5, compact: Bool = false) -> some View {
-        let value = (comparison.deltaPercent / 100).formatted(
-            .percent.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false)).locale(MobileStrings.locale)
-        )
-        let count = comparison.referenceRounds
-        let title = comparison.isStable ? tr("稳定 \(value)") : mobileText("较近\(count)轮 \(value)", "\(value) vs. last \(count)")
-        return MeterBadge(title: title, tone: comparison.isShrink ? .warning : .success,
+        let value = comparison.formattedDelta(locale: MobileStrings.locale)
+        return MeterBadge(title: mobileText("较上段 \(value)", "\(value) vs. prior segment"),
+                          tone: comparison.isDecrease ? .warning : .success,
                           size: size, radius: radius, compact: compact)
     }
 }
