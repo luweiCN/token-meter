@@ -4,11 +4,17 @@ private var historyLabel: String { mobileText("历史估算", "Historical estima
 private var tokenUnit: String { mobileText(" Token", " tokens") }
 private var unknownPrice: String { mobileText("API 价格未知", "API price unknown") }
 
+private func tokensNotReported(size: CGFloat) -> some View {
+    Text(mobileText("Token 未上报", "Tokens not reported"))
+        .font(.system(size: size, weight: .medium))
+        .foregroundStyle(MeterColors.muted)
+}
+
 struct QuotaEstimateSummary: View {
     private enum OverviewBadge {
         case history
         case comparison(QuotaSegmentComparison)
-        case warning(String)
+        case issue(String)
         case danger
     }
 
@@ -39,10 +45,10 @@ struct QuotaEstimateSummary: View {
                 }
             }
             .monospacedDigit()
-        } else if !window.issueCodes.isEmpty {
+        } else if !window.summaryIssueCodes.isEmpty {
             badge
         } else if window.hasUnknownPrice {
-            Text(unknownPrice).font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.warning)
+            Text(unknownPrice).font(.system(size: 11, weight: .medium)).foregroundStyle(MeterColors.muted)
         } else if let previous = window.previousReading {
             QuotaEarlierReading(reading: previous, detail: false)
         } else if window.collecting && !cached {
@@ -63,7 +69,7 @@ struct QuotaEstimateSummary: View {
     private var overviewBadgeKind: OverviewBadge? {
         if window.usesHistory { return .history }
         if let comparison = window.segmentComparison(at: date) { return .comparison(comparison) }
-        if let warning = quotaIssueLabels(window.issueCodes).first { return .warning(warning) }
+        if let issue = quotaIssueLabels(window.summaryIssueCodes).first { return .issue(issue) }
         if QuotaHealth(window, at: date) == .danger { return .danger }
         return nil
     }
@@ -120,10 +126,14 @@ struct QuotaEstimateSummary: View {
                                           design: narrow || type.isAccessibilitySize ? .monospaced : .default))
                             .foregroundStyle(MeterColors.cost)
                             .lineLimit(1).minimumScaleFactor(0.75)
+                        if window.hasMissingTokens {
+                            tokensNotReported(size: overviewPrimarySize)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     } else if unknown {
                         Text(unknownPrice)
                             .font(.system(size: overviewPrimarySize, weight: .semibold))
-                            .foregroundStyle(MeterColors.warning)
+                            .foregroundStyle(MeterColors.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let badgeKind {
@@ -133,13 +143,13 @@ struct QuotaEstimateSummary: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .monospacedDigit()
-        } else if window.hasUnknownPrice {
+        } else if window.hasUnknownPrice && window.summaryIssueCodes.isEmpty {
             let badgeKind = overviewBadgeKind
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 0) {
                     Text(unknownPrice)
                         .font(.system(size: overviewPrimarySize, weight: .medium))
-                        .foregroundStyle(MeterColors.warning)
+                        .foregroundStyle(MeterColors.muted)
                         .fixedSize()
                     if let badgeKind {
                         Spacer(minLength: 4)
@@ -150,7 +160,7 @@ struct QuotaEstimateSummary: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(unknownPrice)
                         .font(.system(size: overviewPrimarySize, weight: .medium))
-                        .foregroundStyle(MeterColors.warning)
+                        .foregroundStyle(MeterColors.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     if let badgeKind {
                         overviewBadge(badgeKind)
@@ -180,10 +190,13 @@ struct QuotaEstimateSummary: View {
                                   design: narrow || type.isAccessibilitySize ? .monospaced : .default))
                     .foregroundStyle(MeterColors.cost)
                     .fixedSize(horizontal: true, vertical: false)
+                if window.hasMissingTokens {
+                    tokensNotReported(size: size).fixedSize(horizontal: true, vertical: false)
+                }
             } else if unknown {
                 Text(unknownPrice)
                     .font(.system(size: size, weight: .semibold))
-                    .foregroundStyle(MeterColors.warning)
+                    .foregroundStyle(MeterColors.muted)
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
@@ -196,8 +209,8 @@ struct QuotaEstimateSummary: View {
                        ink: MeterColors.secondary, compact: !wide)
         case .comparison(let comparison):
             comparisonBadge(comparison, size: overviewBadgeSize, radius: wide ? 5 : 4, compact: !wide)
-        case .warning(let warning):
-            MeterBadge(title: warning, tone: .warning, size: overviewBadgeSize, radius: wide ? 5 : 4, compact: !wide)
+        case .issue(let issue):
+            issueBadge(issue, size: overviewBadgeSize, radius: wide ? 5 : 4, compact: !wide)
         case .danger:
             MeterBadge(title: tr("低余量"), tone: .danger, size: overviewBadgeSize,
                        radius: wide ? 5 : 4, compact: !wide)
@@ -234,9 +247,14 @@ struct QuotaEstimateSummary: View {
             MeterBadge(title: historyLabel, size: 10, radius: 5, ink: MeterColors.secondary)
         } else if let comparison = window.segmentComparison(at: date) {
             comparisonBadge(comparison)
-        } else if let warning = quotaIssueLabels(window.issueCodes).first {
-            MeterBadge(title: warning, tone: .warning, size: 10, radius: 5)
+        } else if let issue = quotaIssueLabels(window.summaryIssueCodes).first {
+            issueBadge(issue, size: 10, radius: 5)
         }
+    }
+
+    private func issueBadge(_ issue: String, size: CGFloat, radius: CGFloat, compact: Bool = false) -> some View {
+        MeterBadge(title: issue, tone: window.isMutedSummaryIssue ? .neutral : .warning,
+                   size: size, radius: radius, compact: compact)
     }
 
     private func comparisonBadge(_ comparison: QuotaSegmentComparison, size: CGFloat = 10,
@@ -268,8 +286,8 @@ struct QuotaAvailable: View {
                 VStack(alignment: .leading, spacing: detail ? 6 : 4) { amounts(value) }
             }
             .font(.system(size: size, weight: detail ? .bold : .semibold)).monospacedDigit()
-        } else if detail && window.hasUnknownPrice {
-            Text(unknownPrice).font(.system(size: size * 0.8, weight: .semibold)).foregroundStyle(MeterColors.warning)
+        } else if detail && window.hasUnknownPrice && (window.projection != nil || window.summaryIssueCodes.isEmpty) {
+            Text(unknownPrice).font(.system(size: size * 0.8, weight: .semibold)).foregroundStyle(MeterColors.muted)
         }
     }
 
@@ -285,7 +303,10 @@ struct QuotaAvailable: View {
                     .foregroundStyle(MeterColors.cost).lineLimit(1).minimumScaleFactor(0.7)
                 MeterAPIBadge(size: detail ? (window.usesHistory ? 9.5 : 8) : 9)
             }
-            if detail && value.tokens == nil {
+            if window.hasMissingTokens {
+                tokensNotReported(size: size * 0.8)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if detail && value.tokens == nil {
                 Text(mobileText("暂无 Token 估值", "Token estimate unavailable"))
                     .font(.system(size: size * 0.8, weight: .medium)).foregroundStyle(MeterColors.secondary)
             }
@@ -293,7 +314,7 @@ struct QuotaAvailable: View {
             let missing = window.hasUnknownPrice
             Text(missing ? unknownPrice : mobileText("暂无 API 等值估算", "API estimate unavailable"))
                 .font(.system(size: detail ? size * 0.8 : size, weight: missing ? .semibold : .medium))
-                .foregroundStyle(missing ? MeterColors.warning : MeterColors.secondary)
+                .foregroundStyle(missing ? MeterColors.muted : MeterColors.secondary)
         }
     }
 }

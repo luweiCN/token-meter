@@ -153,10 +153,9 @@ function EstimateLine({ tokens, cost, full = false, separateSources }: {
 
 export function EstimateWarnings({ forecast }: { forecast: Forecast }) {
   const { t } = useI18n();
-  const warnings = forecast.issueMessages.map(issue => t(issue));
-  if (forecast.missingPrice) warnings.push(t(forecast.onlyCurrentUnpriced ? 'currentApiUnknown' : 'apiUnknown'));
-  if (forecast.missingTokens) warnings.push(t('tokensMissing'));
-  return warnings.length > 0 ? <p className="tm-warn">{warnings.join(' · ')}</p> : null;
+  const { warnings, note } = forecast.summary;
+  if (warnings.length) return <p className="tm-warn">{warnings.map(issue => t(issue)).join(' · ')}</p>;
+  return note ? <p className="tm-muted">{t(note)}</p> : null;
 }
 
 export function ProviderQuotaCard({ account, window, title, plan, now: reportedNow, quick = false, secondary, selected, onOpen }: {
@@ -214,7 +213,7 @@ export function ProviderQuotaCard({ account, window, title, plan, now: reportedN
         <time dateTime={reading.at}>{quotaDate(reading.at, i18n.locale)}</time>
       </span>}
       {!forecast.expired && forecast.conflict && <span className="tm-badge" data-tone="warn">{i18n.t('conflict')}</span>}
-      {window.incomplete && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
+      {forecast.showPartialBadge && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
       {!spending && !quick && pool && <PlanBreakdown forecast={forecast} view="pool" />}
       {!quick && !pool && <Button type="button" className="tm-card-hit" size="xs" variant="ghost" aria-label={i18n.t('windowDetail') + ' · ' + name}>
         {i18n.t(selected ? 'expanded' : 'details')} {!selected && <ChevronRight />}

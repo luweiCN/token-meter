@@ -1,9 +1,10 @@
 import { parseUtcTimestamp } from '../format.js';
-import type { EstimateContext, MeterSample, QuotaValuation, TokenPlanEstimate, WindowView } from '../api.js';
+import type { EstimateContext, MeterSample, QuotaValuation, TokenPlanEstimate, WindowModelUsage, WindowView } from '../api.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { planInput, planPoolEntries, quotaPoolId, usesFullBudget, type TokenPlan } from './tokenEstimate.js';
 
 const hasUnpricedModel = (sample: MeterSample) => sample.models?.some(model => model.unknownCost);
+const hasUnreportedModelTokens = (model: WindowModelUsage) => !model.tokens && (model.costMicros > 0 || !!model.unknownCost);
 
 const issueMessages = new Map<string, MessageKey>([
   ['syncGap', 'quotaSyncGap'],
@@ -19,6 +20,19 @@ const issueMessages = new Map<string, MessageKey>([
 
 export function quotaIssueMessages(issues: Iterable<string>): MessageKey[] {
   return [...new Set(Array.from(issues, issue => issueMessages.get(issue) ?? 'quotaNeedsReview'))];
+}
+
+function quotaSummary(issues: ReadonlySet<string>, estimated: boolean, missingDimensions: MessageKey[]): {
+  warnings: MessageKey[];
+  note?: MessageKey;
+} {
+  const faults = quotaIssueMessages(['syncGap', 'scanFailed'].filter(issue => issues.has(issue)));
+  if (estimated) return { warnings: [...faults, ...missingDimensions] };
+  if (faults.length) return { warnings: faults.slice(0, 1) };
+  if (issues.has('unassigned')) return { warnings: [], note: 'quotaUnassigned' };
+  if (missingDimensions.length) return { warnings: missingDimensions.slice(0, 1) };
+  if (issues.has('missingUsage')) return { warnings: [], note: 'quotaMissingUsage' };
+  return { warnings: [...issues].some(issue => !issueMessages.has(issue)) ? ['quotaNeedsReview'] : [] };
 }
 
 export function quotaSampleBasis(valuation: QuotaValuation | undefined) {
@@ -87,23 +101,32 @@ export function quotaEvidence(window: WindowView, now = Date.now()) {
   for (const sample of evidenceSamples) {
     for (const issue of sample.issues ?? []) issues.add(issue);
   }
-  const unpricedEstimate = inputs.some(sample => hasUnpricedModel(sample) || sample.issues?.includes('missingPrice'));
-  const missingPrice = issues.delete('missingPrice') || unpricedEstimate || samples.some(hasUnpricedModel) ||
-    !!recordedUsage?.models?.some(model => model.unknownCost);
-  if (conflict) issues.delete('readingConflict');
-  const missingTokens = !expired && (evidenceSamples.some(sample => !sample.tokenExcluded && sample.tokens === undefined && (sample.costMicros ?? 0) > 0) ||
-    !!recordedUsage?.models?.some(model => !model.tokens && model.costMicros > 0));
+  // This window's usage cannot explain a missing dimension in a borrowed estimate.
+  const dimensionSamples = historical ? inputs : evidenceSamples;
+  const recordedModels = historical ? undefined : recordedUsage?.models;
+  const hasMissingPrice = (!historical && issues.has('missingPrice')) ||
+    dimensionSamples.some(sample => sample.issues?.includes('missingPrice') || hasUnpricedModel(sample)) ||
+    !!recordedModels?.some(model => model.unknownCost);
+  const hasMissingTokens = dimensionSamples.some(sample =>
+    (!sample.tokenExcluded && sample.tokens === undefined && (sample.costMicros ?? 0) > 0) ||
+    (sample.issues?.includes('missingUsage') &&
+      ((sample.tokenExcluded && !sample.costExcluded) || sample.models?.some(hasUnreportedModelTokens)))) ||
+    !!recordedModels?.some(hasUnreportedModelTokens);
+  const missingDimensions: MessageKey[] = [];
+  if (valuation?.costMicros === undefined && hasMissingPrice) missingDimensions.push('apiUnknown');
+  if (valuation?.tokens === undefined && hasMissingTokens) missingDimensions.push('tokensMissing');
+  const summary = usable ? quotaSummary(issues, estimated, missingDimensions) : { warnings: [], note: undefined };
+  const showPartialBadge = usable && !!window.incomplete && !estimated && summary.warnings.length === 0 && !summary.note;
   const comparison = valuation?.segmentComparison;
   const fullCost = valuation?.fullCostMicros;
   const segmentComparison = !historical && comparison && fullCost !== undefined && fullCost >= 0 && Number.isFinite(fullCost) &&
     comparison.previousFullCostMicros > 0 && Number.isFinite(comparison.previousFullCostMicros) && Number.isFinite(comparison.deltaPercent)
     ? { ...comparison, currentFullCostMicros: fullCost } : undefined;
-  const first = usable && !missingPrice && !missingTokens && !estimated && !previous && !window.basis?.previous &&
-    !window.basis?.earlier?.length && !issues.size && context?.kind === 'first';
+  const first = usable && !hasMissingPrice && !hasMissingTokens && !estimated && !previous && !window.basis?.previous &&
+    !window.basis?.earlier?.length && issues.size === 0 && context?.kind === 'first';
   return {
-    expired, conflict, estimated, historical, valuation, first, reading, recordedUsage, samples, missingPrice, missingTokens,
-    issueMessages: quotaIssueMessages(issues), segmentComparison,
-    onlyCurrentUnpriced: historical && missingPrice && !unpricedEstimate,
+    expired, conflict, estimated, historical, valuation, first, reading, recordedUsage, samples, summary, segmentComparison,
+    showPartialBadge,
     from: historical ? context?.from ?? inputs[0]?.fromAt : undefined,
     through: historical ? context?.through ?? inputs.at(-1)?.toAt : undefined,
   };

@@ -737,10 +737,15 @@ private struct QuotaWindowDetails: View {
             if expired { MeterMeta(tr("重置后尚未收到新读数")) }
             else if window.resetDate == nil { MeterMeta(tr("重置时间未知")) }
             if !expired {
-                let warnings = quotaIssueLabels(window.issueCodes)
-                if !warnings.isEmpty {
-                    Label(warnings.joined(separator: " · "), systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(MeterColors.warning)
+                let notices = quotaIssueLabels(window.summaryIssueCodes)
+                if !notices.isEmpty {
+                    let text = notices.joined(separator: " · ")
+                    if window.isMutedSummaryIssue {
+                        Text(text).font(.footnote).foregroundStyle(MeterColors.muted)
+                    } else {
+                        Label(text, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(MeterColors.warning)
+                    }
                 }
             }
         }
@@ -1291,8 +1296,9 @@ private struct SampleActivityRow: View {
             }
             if inProgress || !issues.isEmpty {
                 let progress = inProgress ? [mobileText("进行中", "In progress")] : []
+                let hasFault = row.issues.contains(where: QuotaEstimateIssue.isActionableFault)
                 Text((progress + issues).joined(separator: " · "))
-                    .font(.caption2).foregroundStyle(issues.isEmpty ? MeterColors.muted : MeterColors.warning)
+                    .font(.caption2).foregroundStyle(hasFault ? MeterColors.warning : MeterColors.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let summary, type.isAccessibilitySize {

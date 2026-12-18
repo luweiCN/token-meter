@@ -222,7 +222,9 @@ struct PopoverQuotaEstimate {
     let previous: PopoverQuotaReport.EstimateContext.Previous?
     let collecting: Bool
     let unknownPrice: Bool
+    let unknownTokens: Bool
     let issueCodes: [String]
+    let summaryIssueCodes: [String]
     let stepBasis: QuotaEstimateBasis?
     let comparison: QuotaSegmentComparison?
     let source: Source
@@ -232,6 +234,7 @@ struct PopoverQuotaEstimate {
     var tokens: Int64? { projection?.tokens }
     var planName: String? { projection?.planName }
     var models: [Model] { projection?.models ?? [] }
+    var isMutedSummaryIssue: Bool { !summaryIssueCodes.contains(where: QuotaEstimateIssue.isActionableFault) }
 
     init?(
         window: PopoverQuotaReport.Window, label: String, exhausted: Bool, account: PopoverQuotaReport.Account,
@@ -248,17 +251,29 @@ struct PopoverQuotaEstimate {
         let hasEstimate = windowTokens != nil || windowCostMicros != nil || fullTokens != nil || fullCostMicros != nil
         let samples = value?.samples ?? window.basis?.current.samples ?? []
         let borrowed = samples.filter(\.usedHistory)
-        historical = hasEstimate && (context?.kind == "historical" || (context == nil && !borrowed.isEmpty))
+        let usesHistory = hasEstimate && (context?.kind == "historical" || (context == nil && !borrowed.isEmpty))
+        historical = usesHistory
         let dates = [context?.from, context?.through].compactMap(PopoverQuotaReport.timestamp)
         historyDates = dates.isEmpty
             ? borrowed.flatMap { [$0.fromAt, $0.toAt] }.compactMap(PopoverQuotaReport.timestamp).sorted() : dates
         self.shortWindow = shortWindow
         let issues = context?.issues ?? window.basis?.current.samples?.flatMap { $0.issues ?? [] } ?? []
         issueCodes = conflict ? issues + [QuotaEstimateIssue.readingConflict.rawValue] : issues
+        summaryIssueCodes = QuotaEstimateIssue.summaryCodes(from: issueCodes, hasEstimate: hasEstimate)
         let missingPrice = QuotaEstimateIssue.missingPrice.rawValue
-        unknownPrice = value?.costMicros == nil && (issues.contains(missingPrice) || samples.contains { sample in
+        let hasMissingPrice = issues.contains(missingPrice) || samples.contains { sample in
             sample.issues?.contains(missingPrice) == true || sample.models?.contains { ($0.unknownCost ?? 0) > 0 } == true
-        })
+        }
+        unknownPrice = value?.costMicros == nil && hasMissingPrice && (hasEstimate || summaryIssueCodes.isEmpty)
+        let missingUsage = QuotaEstimateIssue.missingUsage.rawValue
+        unknownTokens = value != nil && windowTokens == nil && (value?.samples ?? []).contains { sample in
+            guard (sample.historical == true) == usesHistory, sample.costExcluded != true,
+                  let cost = sample.costMicros else { return false }
+            if let from = context?.from, let through = context?.through,
+               sample.fromAt != from || sample.toAt != through { return false }
+            return sample.tokenExcluded == true ? sample.issues?.contains(missingUsage) == true
+                : sample.tokens == nil && cost > 0
+        }
         let lastReading = context == nil ? window.basis?.previous?.readings?.last : context?.previous
         previous = hasEstimate ? nil : lastReading
         collecting = fresh && !exhausted && context?.kind == "first" && window.incomplete != true &&
@@ -275,7 +290,7 @@ struct PopoverQuotaEstimate {
             projection = Projection(valuation: value, plan: window.modelPlan)
             source = exhausted ? .exhausted : .window
         }
-        guard exhausted || hasEstimate || collecting || unknownPrice || !issueCodes.isEmpty ||
+        guard exhausted || hasEstimate || collecting || unknownPrice || !summaryIssueCodes.isEmpty ||
                 PopoverQuotaReport.timestamp(previous?.at) != nil else { return nil }
         windowLabel = label
         if let context, context.kind == "current", let value {

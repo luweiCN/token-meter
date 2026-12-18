@@ -63,8 +63,10 @@ struct QuotaSampleInterval: Identifiable {
         costMicros = sample.costMicros
         cacheHitRate = sample.cacheHitRate.flatMap { (0...1).contains($0) ? $0 : nil }
         models = sample.models
-        issues = sample.resultIssueCodes
-        hasPartialCost = QuotaEstimateIssue.costMayBePartial(issues, costExcluded: sample.costExcluded == true)
+        let codes = sample.resultIssueCodes
+        issues = sample.costExcluded == true || sample.tokenExcluded == true
+            ? codes : codes.filter { $0 != QuotaEstimateIssue.dayBoundary.rawValue }
+        hasPartialCost = QuotaEstimateIssue.costMayBePartial(codes, costExcluded: sample.costExcluded == true)
     }
 
     static func intervals(_ samples: [QuotaValuation.Sample]) -> [Self] {
@@ -136,6 +138,12 @@ extension UsageReport.Quota.Window {
         return issues
     }
 
+    var summaryIssueCodes: [String] {
+        QuotaEstimateIssue.summaryCodes(from: issueCodes, hasEstimate: projection != nil)
+    }
+
+    var isMutedSummaryIssue: Bool { !summaryIssueCodes.contains(where: QuotaEstimateIssue.isActionableFault) }
+
     func segmentComparison(at date: Date) -> QuotaSegmentComparison? {
         guard !hasReset(at: date), !usesHistory, projection?.fullCostMicros != nil,
               !issueCodes.contains(QuotaEstimateIssue.readingConflict.rawValue),
@@ -144,9 +152,24 @@ extension UsageReport.Quota.Window {
     }
 
     var hasUnknownPrice: Bool {
+        guard projection?.costMicros == nil else { return false }
         let code = QuotaEstimateIssue.missingPrice.rawValue
         let samples = projection?.samples ?? basis?.current.samples ?? []
         return issueCodes.contains(code) || samples.contains { $0.resultIssueCodes.contains(code) }
+    }
+
+    var hasMissingTokens: Bool {
+        guard let projection, projection.tokens == nil else { return false }
+        let historical = usesHistory
+        let missingUsage = QuotaEstimateIssue.missingUsage.rawValue
+        return projection.samples.contains { sample in
+            guard (sample.historical == true) == historical, sample.costExcluded != true,
+                  let cost = sample.costMicros else { return false }
+            if let from = estimateContext?.from, let through = estimateContext?.through,
+               sample.fromAt != from || sample.toAt != through { return false }
+            return sample.tokenExcluded == true ? sample.resultIssueCodes.contains(missingUsage)
+                : sample.tokens == nil && cost > 0
+        }
     }
 
     var collecting: Bool {

@@ -112,6 +112,24 @@ public struct QuotaEstimateBasis {
 public enum QuotaEstimateIssue: String {
     case syncGap, scanFailed, dayBoundary, bucketBoundary, unassigned, missingPrice, missingUsage, multiStep, readingConflict
 
+    private static let actionableFaults: [Self] = [.readingConflict, .syncGap, .scanFailed]
+    private static let noEstimateReasons: [Self] = [.unassigned, .missingUsage]
+
+    public static func isActionableFault(_ code: String) -> Bool {
+        actionableFaults.contains { $0.rawValue == code }
+    }
+
+    public static func summaryCodes(from codes: [String], hasEstimate: Bool) -> [String] {
+        let issues = Set(codes)
+        let faults = actionableFaults.map(\.rawValue).filter(issues.contains)
+        if hasEstimate { return faults }
+
+        // Pricing is shown alongside amounts. Boundary and apportionment notes belong to the samples.
+        let reason = faults.first ?? noEstimateReasons.map(\.rawValue).first(where: issues.contains)
+            ?? codes.first { Self(rawValue: $0) == nil }
+        return reason.map { [$0] } ?? []
+    }
+
     public static func labels(for codes: [String], chinese: Bool) -> [String] {
         var seen = Set<String>()
         return codes.compactMap { code in

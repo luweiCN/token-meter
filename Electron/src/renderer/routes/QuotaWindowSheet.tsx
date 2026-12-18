@@ -8,6 +8,7 @@ import { Sheet } from '../components/ui/sheet.js';
 import { TabList, Tabs } from '../components/ui/tabs.js';
 import { parseUtcTimestamp } from '../format.js';
 import { useI18n } from '../i18n/index.js';
+import type { MessageKey } from '../i18n/messages.js';
 import { CreditQuota, EstimateWarnings, PlanBreakdown, QuotaBalance, useQuotaNow } from './ProviderQuotaCard.js';
 import { historicalReferenceSegments, isCompleteQuotaSegment, QUOTA_SEGMENT_PERCENT, sampleRange } from './quotaComparison.js';
 import { creditSpending, isShort, orderedQuotaWindows, quotaBalances, remainingPercent, windowName } from './quotaData.js';
@@ -91,7 +92,7 @@ export function QuotaWindowSheet({
           </div>)}
         </div>}
         <EstimateWarnings forecast={forecast} />
-        {selected.incomplete && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
+        {forecast.showPartialBadge && <span className="tm-badge" data-tone="warn">{i18n.t('partial')}</span>}
         {!spending && <PlanBreakdown forecast={forecast} view="detail" />}
         {reading && <section className="tm-detail-section">
           <h3>{i18n.t('pastReading')}</h3>
@@ -177,6 +178,8 @@ function WindowSamples({ current, devices, ongoing, basis, history }: {
   </section>;
 }
 
+const sampleNoteMessages = new Set<MessageKey>(['quotaBucketBoundary', 'quotaMultiStep', 'quotaDayBoundary']);
+
 function QuotaSample({ sample, device, deviceNames, ongoing, reference }: {
   sample: MeterSample; device?: string; deviceNames?: string; ongoing: boolean; reference: boolean;
 }) {
@@ -193,6 +196,9 @@ function QuotaSample({ sample, device, deviceNames, ongoing, reference }: {
   if (!issues.length && (sample.costExcluded || sample.tokenExcluded || sample.costMicros === undefined || sample.tokens === undefined)) {
     issues.push('quotaNeedsReview');
   }
+  const warnings = issues.filter(issue => !sampleNoteMessages.has(issue));
+  const notes = issues.filter(issue => sampleNoteMessages.has(issue) &&
+    (issue !== 'quotaDayBoundary' || sample.costExcluded || sample.tokenExcluded));
   const recordedCost = sample.costExcluded || unpriced || issues.includes('quotaNeedsReview') || issues.includes('quotaBucketBoundary');
   return <li className="tm-quota-sample">
     <div className="tm-quota-sample-heading">
@@ -205,7 +211,10 @@ function QuotaSample({ sample, device, deviceNames, ongoing, reference }: {
         </span>
       </div>
     </div>
-    {issues.length > 0 && <p className="tm-warn text-xs">{issues.map(issue => t(reference && issue === 'quotaMultiStep' ? 'quotaReferencePoint' : issue)).join(' · ')}</p>}
+    {warnings.length > 0 && <p className="tm-warn text-xs">{warnings.map(issue => t(issue)).join(' · ')}</p>}
+    {notes.length > 0 && <p className="tm-muted text-xs">
+      {notes.map(issue => t(reference && issue === 'quotaMultiStep' ? 'quotaReferencePoint' : issue)).join(' · ')}
+    </p>}
     <dl className="tm-quota-sample-metrics">
       <div><dt className="tm-muted">{t(recordedCost ? 'quotaRecordedCost' : 'apiEquivalent')}</dt><dd className="tm-cost">{money(sample.costMicros)}</dd></div>
       <div><dt className="tm-muted">{t(sample.tokenExcluded ? 'quotaRecordedTokens' : 'tokens')}</dt>

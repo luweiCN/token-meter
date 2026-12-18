@@ -2005,10 +2005,10 @@ private struct QuotaEstimateStrip: View {
                     VStack(alignment: .leading, spacing: 4) { fullWindow; basis }
                 }
             }
-            let warnings = QuotaEstimateIssue.labels(for: estimate.issueCodes, chinese: strings.isChinese)
-            if !warnings.isEmpty {
-                Text(verbatim: warnings.joined(separator: " · "))
-                    .foregroundStyle(theme.warn)
+            let notices = QuotaEstimateIssue.labels(for: estimate.summaryIssueCodes, chinese: strings.isChinese)
+            if !notices.isEmpty {
+                Text(verbatim: notices.joined(separator: " · "))
+                    .foregroundStyle(estimate.isMutedSummaryIssue ? theme.fg2 : theme.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if estimate.source == .credits {
@@ -2049,8 +2049,12 @@ private struct QuotaEstimateStrip: View {
             let prefix = estimate.windowTokens == nil
                 ? strings("可用 API 等值", "Available API eq.") : strings("API 等值", "API eq.")
             Text(verbatim: prefix + " ≈ " + money(cost)).foregroundStyle(theme.cost)
+            if estimate.unknownTokens {
+                Text(verbatim: strings("Token 未上报", "Tokens not reported"))
+                    .foregroundStyle(theme.fg2)
+            }
         } else if estimate.unknownPrice {
-            Text(verbatim: strings("API 价格未知", "API price unknown")).foregroundStyle(theme.warn)
+            Text(verbatim: strings("API 价格未知", "API price unknown")).foregroundStyle(theme.fg2)
         } else if estimate.windowTokens != nil {
             Text(verbatim: strings("暂无 API 等值估算", "API estimate unavailable")).foregroundStyle(theme.fg2)
         } else if estimate.source == .exhausted {
