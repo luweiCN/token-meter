@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -15,8 +17,10 @@ import (
 	"github.com/aymanbagabas/go-pty"
 )
 
+const agyQueryTimeout = 8 * time.Second
+
 func agyUsage(ctx context.Context, e Environment, executable string) (*agyObservation, error) {
-	query, cancel := context.WithTimeout(ctx, 8*time.Second)
+	query, cancel := context.WithTimeout(ctx, agyQueryTimeout)
 	defer cancel()
 	cmd := agyQueryCommand(query, e, executable, "usage", "--json")
 	stdout, err := cmd.StdoutPipe()
@@ -31,6 +35,79 @@ func agyUsage(ctx context.Context, e Environment, executable string) (*agyObserv
 		return nil, agyQueryError(string(data), errors.Is(query.Err(), context.DeadlineExceeded))
 	}
 	return parseAGYUsage(data, time.Now())
+}
+
+var agyStatusUnsupported = errors.New("Antigravity CLI 不支持登录状态查询")
+
+// Only an explicit parser diagnostic permits the legacy credential path.
+var agyUnsupportedLoginOption = regexp.MustCompile(`(?im)^[ \t]*(?:error:[ \t]*)?(?:` +
+	`(?:unknown|unrecognized|unsupported) (?:flag|option|argument)s?[ \t]*:?[ \t]*["']?(?:--?status|status)|` +
+	`flag provided but not defined:[ \t]*["']?-status|` +
+	`(?:unknown|unrecognized|invalid) (?:sub)?command[ \t]*:?[ \t]*["']?login)["']?(?:[ \t\r]|$)`)
+
+func agyLoginStatus(ctx context.Context, e Environment, executable string) (hash, email string, err error) {
+	query, cancel := context.WithTimeout(ctx, agyQueryTimeout)
+	defer cancel()
+	cmd := agyQueryCommand(query, e, executable, "login", "--status")
+	cmd.WaitDelay = time.Second
+	var stdout, stderr agyLoginOutput
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	defer clear(stdout.data)
+	defer clear(stderr.data)
+	if query.Err() != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		return "", "", agyTimeout
+	}
+	if stdout.overflow || stderr.overflow {
+		return "", "", agyIdentityUnknown
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if agyUnsupportedLoginOption.Match(stderr.data) || agyUnsupportedLoginOption.Match(stdout.data) {
+				return "", "", agyStatusUnsupported
+			}
+			if exit.ExitCode() == 1 {
+				return "", "", agySignIn
+			}
+		}
+		return "", "", agyIdentityUnknown
+	}
+	line := strings.TrimSuffix(strings.TrimSuffix(string(stdout.data), "\n"), "\r")
+	email, ok := strings.CutPrefix(line, "Signed in as ")
+	if !ok {
+		return "", "", agyIdentityUnknown
+	}
+	email, ok = strings.CutSuffix(email, " (Google OAuth).")
+	if !ok || strings.ContainsAny(email, "\r\n") {
+		return "", "", agyIdentityUnknown
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Name != "" || address.Address != email {
+		return "", "", agyIdentityUnknown
+	}
+	hash, email = agyEmailIdentity(email)
+	if hash == "" {
+		return "", "", agyIdentityUnknown
+	}
+	return hash, email, nil
+}
+
+// Bound both streams without blocking the child or retaining unexpected output.
+type agyLoginOutput struct {
+	data     []byte
+	overflow bool
+}
+
+func (out *agyLoginOutput) Write(p []byte) (int, error) {
+	const limit = 8 << 10
+	n := min(len(p), limit-len(out.data))
+	out.data = append(out.data, p[:n]...)
+	out.overflow = out.overflow || n < len(p)
+	return len(p), nil
 }
 
 func parseAGYUsage(data []byte, now time.Time) (*agyObservation, error) {

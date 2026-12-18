@@ -1,8 +1,11 @@
 package account
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,38 +31,120 @@ func agyEmailIdentity(email string) (string, string) {
 // Only the official ID token email identifies the login.
 func agyCredentialEmail(data []byte, err error) (hash, email string) {
 	defer clear(data)
+	if err != nil || len(data) > agyCredentialLimit {
+		return "", ""
+	}
+	data = bytes.TrimSpace(data)
+	if encoded, ok := bytes.CutPrefix(data, []byte("go-keyring-base64:")); ok {
+		decoded := make([]byte, base64.StdEncoding.DecodedLen(len(encoded)))
+		defer clear(decoded)
+		n, err := base64.StdEncoding.Decode(decoded, encoded)
+		if err != nil {
+			return "", ""
+		}
+		data = decoded[:n]
+	}
 	var identity struct {
 		IDTokenEmail string `json:"id_token_email"`
 	}
-	if err != nil || len(data) > agyCredentialLimit || json.Unmarshal(data, &identity) != nil {
+	if json.Unmarshal(data, &identity) != nil {
 		return "", ""
 	}
 	return agyEmailIdentity(identity.IDTokenEmail)
 }
 
-func agyCredentialIdentity(ctx context.Context, e Environment) (hash, email string) {
-	actualHome, err := os.UserHomeDir()
-	if runtime.GOOS == "darwin" && err == nil && filepath.Clean(e.Home) == filepath.Clean(actualHome) {
-		run, cancel := context.WithTimeout(ctx, 5*time.Second)
-		cmd := exec.CommandContext(run, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w")
-		hash, email = agyCredentialEmail(cmd.Output())
-		cancel()
-		if hash != "" {
-			return hash, email
-		}
+var agyKeychainItemMissing = errors.New("Antigravity 登录条目不在钥匙串中")
+
+func agyKeychainIdentity(ctx context.Context) (hash, email string, err error) {
+	run, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(run, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w")
+	cmd.WaitDelay = time.Second
+	data, runErr := cmd.Output()
+	hash, email = agyCredentialEmail(data, runErr)
+	var exit *exec.ExitError
+	const itemNotFound = 44 // The low byte of errSecItemNotFound.
+	switch {
+	case ctx.Err() != nil:
+		return "", "", ctx.Err()
+	case run.Err() != nil:
+		return "", "", agyTimeout
+	case errors.As(runErr, &exit) && exit.ExitCode() == itemNotFound:
+		return "", "", agyKeychainItemMissing
+	case hash == "":
+		return "", "", agyIdentityUnknown
 	}
-	f, err := os.Open(filepath.Join(e.Home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
+	return hash, email, nil
+}
+
+func agyFileIdentity(ctx context.Context, home string) (hash, email string, err error) {
+	f, err := os.Open(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
 	if err != nil {
-		return "", ""
+		return "", "", agyIdentityUnknown
 	}
 	defer f.Close()
-	return agyCredentialEmail(readLimited(f, agyCredentialLimit))
+	hash, email = agyCredentialEmail(readLimited(f, agyCredentialLimit))
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	if hash == "" {
+		return "", "", agyIdentityUnknown
+	}
+	return hash, email, nil
+}
+
+// Select the login method once per refresh. Probe again next time in case AGY
+// was upgraded.
+type agyLoginReader struct {
+	environment  Environment
+	executable   string
+	readIdentity func(context.Context) (string, string, error)
+}
+
+func (r *agyLoginReader) read(ctx context.Context) (hash, email string, err error) {
+	if r.readIdentity != nil {
+		return r.readIdentity(ctx)
+	}
+	home := r.environment.Home
+	r.readIdentity = func(ctx context.Context) (string, string, error) {
+		return agyLoginStatus(ctx, r.environment, r.executable)
+	}
+	hash, email, err = r.readIdentity(ctx)
+	if !errors.Is(err, agyStatusUnsupported) {
+		return hash, email, err
+	}
+	actualHome, homeErr := os.UserHomeDir()
+	if runtime.GOOS == "darwin" && homeErr == nil && filepath.Clean(home) == filepath.Clean(actualHome) {
+		keychainSeen := false
+		r.readIdentity = func(ctx context.Context) (string, string, error) {
+			hash, email, err := agyKeychainIdentity(ctx)
+			if err == nil {
+				keychainSeen = true
+			}
+			// Recheck the keychain even if the last read fell back to the file.
+			// Once a keychain login was read, its disappearance could be a logout.
+			if errors.Is(err, agyKeychainItemMissing) && !keychainSeen {
+				return agyFileIdentity(ctx, home)
+			}
+			return hash, email, err
+		}
+	} else {
+		r.readIdentity = func(ctx context.Context) (string, string, error) { return agyFileIdentity(ctx, home) }
+	}
+	return r.readIdentity(ctx)
 }
 
 // A switch stops Orca's single-account attribution even when the quota
 // query fails or has to be discarded. Record each login at observation time.
-func observeAGYCredential(ctx context.Context, e Environment) (hash, email string, err error) {
-	hash, email = agyCredentialIdentity(ctx, e)
+func (r *agyLoginReader) observe(ctx context.Context) (hash, email string, err error) {
+	e := r.environment
+	hash, email, err = r.read(ctx)
+	if errors.Is(err, agyStatusUnsupported) || errors.Is(err, agyKeychainItemMissing) {
+		err = agyIdentityUnknown
+	}
+	if err != nil {
+		return "", "", err
+	}
 	if hash != "" {
 		at := time.Now()
 		identityErr := RememberIdentity(e.Home, "antigravity", hash, email, at)

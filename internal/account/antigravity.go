@@ -450,11 +450,12 @@ func agySnapshot(p Provider, obs *agyObservation, now time.Time, failure error) 
 }
 
 var (
-	agyMissing     = errors.New("找不到 Antigravity CLI（agy）。")
-	agySignIn      = errors.New("请在终端打开 agy，完成 Google 账号登录。")
-	agyTimeout     = errors.New("Google 额度查询超时，稍后会自动重试。")
-	agyUnavailable = errors.New("暂时无法读取 AGY 额度，稍后会自动重试。")
-	agyUnconfirmed = errors.New("Google 返回的额度变化暂未确认，保留上次查询结果。")
+	agyMissing         = errors.New("找不到 Antigravity CLI（agy）。")
+	agySignIn          = errors.New("请在终端打开 agy，完成 Google 账号登录。")
+	agyTimeout         = errors.New("Google 额度查询超时，稍后会自动重试。")
+	agyUnavailable     = errors.New("暂时无法读取 AGY 额度，稍后会自动重试。")
+	agyUnconfirmed     = errors.New("Google 返回的额度变化暂未确认，保留上次查询结果。")
+	agyIdentityUnknown = errors.New("无法确认 Antigravity 的 Google 登录账号，请检查 agy 登录状态。")
 )
 
 func agyQueryError(log string, timedOut bool) error {
@@ -480,9 +481,17 @@ func agyQueryError(log string, timedOut bool) error {
 func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapshot, error) {
 	started := time.Now()
 	executable, lookupErr := e.LookPath("agy")
-	beforeHash, _, identityErr := observeAGYCredential(ctx, e)
+	login := agyLoginReader{environment: e, executable: executable}
+	var beforeHash string
+	identityErr := agyMissing
+	if lookupErr == nil {
+		beforeHash, _, identityErr = login.observe(ctx)
+	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
+	}
+	if errors.Is(identityErr, agySignIn) {
+		return agySignedOutSnapshot(e.Home, p), nil
 	}
 	state := readAGYAccount(e.Home)
 	previous := agyTrustedReading(e.Home, state, beforeHash)
@@ -507,14 +516,10 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	if identityErr != nil {
 		return agySnapshot(p, previous, now, identityErr), nil
 	}
-	if lookupErr != nil {
-		return agySnapshot(p, previous, now, agyMissing), nil
-	}
-
-	obs, seenHash, err := agyVerifiedUsage(ctx, e, executable, beforeHash)
+	obs, seenHash, err := login.verifiedUsage(ctx, beforeHash)
 	if suspect := agyRecoveryBuckets(previous, obs); len(suspect) > 0 {
 		first := obs
-		obs, seenHash, err = agyVerifiedUsage(ctx, e, executable, first.LoginHash)
+		obs, seenHash, err = login.verifiedUsage(ctx, first.LoginHash)
 		if err == nil && obs.LoginHash == first.LoginHash && !agyRecheckConfirmed(previous, first, obs, suspect) {
 			obs, err = nil, agyUnconfirmed
 		}
@@ -523,14 +528,11 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 		return Snapshot{}, ctx.Err()
 	}
 	if errors.Is(err, agySignIn) {
-		obs = &agyObservation{ObservedAt: time.Now().UTC(), Buckets: map[string]agyBucket{}, Authenticating: true}
+		return agySignedOutSnapshot(e.Home, p), nil
 	}
 	if obs != nil {
 		obs.ActiveQuery = true
 		if saveErr := agySave(e.Home, obs, started, false); saveErr != nil {
-			if errors.Is(err, agySignIn) {
-				return agySnapshot(p, nil, time.Now(), err), nil
-			}
 			err = agyUnavailable
 		}
 	}
@@ -544,47 +546,48 @@ func collectAntigravity(ctx context.Context, e Environment, p Provider) (Snapsho
 	return snapshot, nil
 }
 
-// The first credential read also checks whether the five-minute cache is reusable.
-func agyVerifiedUsage(ctx context.Context, e Environment, executable, beforeHash string) (*agyObservation, string, error) {
+func agySignedOutSnapshot(home string, p Provider) Snapshot {
+	now := time.Now()
+	obs := &agyObservation{
+		ObservedAt: now.UTC(), Buckets: map[string]agyBucket{}, Authenticating: true, ActiveQuery: true,
+	}
+	_ = agySave(home, obs, now, false)
+	return agySnapshot(p, obs, now, agySignIn)
+}
+
+// On a switch, the just-observed login is the starting identity for the retry.
+func (r *agyLoginReader) verifiedUsage(ctx context.Context, beforeHash string) (*agyObservation, string, error) {
 	seenHash := beforeHash
 	for attempt := range 2 {
-		if attempt > 0 {
-			var err error
-			beforeHash, _, err = observeAGYCredential(ctx, e)
-			if beforeHash != "" {
-				seenHash = beforeHash
-			}
-			if err != nil {
-				return nil, seenHash, err
-			}
-		}
-		obs, usageErr := agyUsage(ctx, e, executable)
+		obs, usageErr := agyUsage(ctx, r.environment, r.executable)
 		if err := ctx.Err(); err != nil {
 			return nil, seenHash, err
 		}
-		afterHash, afterEmail, err := observeAGYCredential(ctx, e)
+		afterHash, afterEmail, err := r.observe(ctx)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, seenHash, ctxErr
+		}
 		if afterHash != "" {
 			seenHash = afterHash
 		}
 		if err != nil {
+			if errors.Is(usageErr, agySignIn) {
+				return nil, seenHash, agySignIn
+			}
 			return nil, seenHash, err
 		}
-		if attempt == 0 && afterHash != "" && afterHash != beforeHash {
+		if afterHash != beforeHash {
+			if attempt > 0 {
+				break
+			}
+			beforeHash = afterHash
 			continue
-		}
-		if errors.Is(usageErr, agySignIn) {
-			return nil, seenHash, agySignIn
-		}
-		if beforeHash == "" {
-			return nil, seenHash, errors.New("无法确认 Antigravity 登录账号，请检查 agy 登录状态和本机凭据。")
 		}
 		if usageErr != nil {
 			return nil, seenHash, usageErr
 		}
-		if beforeHash == afterHash {
-			obs.LoginHash, obs.email, obs.IdentityObserved = afterHash, afterEmail, true
-			return obs, seenHash, nil
-		}
+		obs.LoginHash, obs.email, obs.IdentityObserved = afterHash, afterEmail, true
+		return obs, seenHash, nil
 	}
 	return nil, seenHash, errors.New("Antigravity 登录账号在刷新期间变化或无法确认，请稍后重试。")
 }
